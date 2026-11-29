@@ -1,291 +1,202 @@
 <script lang="ts">
     import { createEventDispatcher } from 'svelte';
-    import { slide } from 'svelte/transition';
-    import { type AdjustmentState, type MaskLayer, type MaskType, defaultAdjustments } from '../adjustments';
-    import BasicPanel from './BasicPanel.svelte';
-    import DetailPanel from './DetailPanel.svelte';
+    import type { AdjustmentState, MaskLayer, MaskType } from '../adjustments';
+    import SliderRow from '../SliderRow.svelte';
+    import {
+        Plus,
+        Eye,
+        EyeOff,
+        Trash2,
+        FlipHorizontal2,
+        Sparkles,
+        Paintbrush,
+        Circle,
+        Minus,
+        SunMedium,
+        Palette,
+    } from 'lucide-svelte';
 
     export let adjustments: AdjustmentState;
-    export let activeMaskId: string | null = null;
-    export let activeNewType: string | null = null;
+    export let selectedMaskId: string | null = null;
 
-    const dispatch = createEventDispatcher();
+    const dispatch = createEventDispatcher<{
+        change: { key: keyof AdjustmentState; value: unknown };
+        scrub: { key: keyof AdjustmentState; value: unknown };
+        selectMask: string | null;
+    }>();
 
-    $: masks = adjustments.masks || [];
-    $: activeMask = activeMaskId ? masks.find(m => m.id === activeMaskId) : null;
+    $: activeMask = adjustments.masks.find((m) => m.id === selectedMaskId) ?? null;
 
-    // Create a fully-populated AdjustmentState object for the child panels
-    // filling missing localized keys with their natural defaults 
-    $: mockState = activeMask 
-        ? { ...defaultAdjustments, ...activeMask.adjustments } 
-        : defaultAdjustments;
+    const MASK_CREATORS: Array<{ type: MaskType; label: string; icon: typeof Sparkles }> = [
+        { type: 'ai_subject', label: 'AI Subject', icon: Sparkles },
+        { type: 'ai_sky', label: 'AI Sky', icon: Sparkles },
+        { type: 'ai_background', label: 'AI Background', icon: Sparkles },
+        { type: 'brush', label: 'Brush', icon: Paintbrush },
+        { type: 'linear_gradient', label: 'Linear', icon: Minus },
+        { type: 'radial_gradient', label: 'Radial', icon: Circle },
+        { type: 'luminance_range', label: 'Lum Range', icon: SunMedium },
+        { type: 'color_range', label: 'Color Range', icon: Palette },
+    ];
 
-    function startAdd(type: MaskType) {
-        activeNewType = activeNewType === type ? null : type;
-        dispatch('activeNewType', activeNewType);
+    function addMask(type: MaskType) {
+        const meta = MASK_CREATORS.find((m) => m.type === type);
+        const mask: MaskLayer = {
+            id: `mask-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            name: `${meta?.label ?? 'Mask'} ${adjustments.masks.length + 1}`,
+            type,
+            active: true,
+            inverted: false,
+            x1: type === 'linear_gradient' ? 0.5 : 0.5,
+            y1: type === 'linear_gradient' ? 0.15 : 0.45,
+            x2: 0.5,
+            y2: 0.65,
+            radius: 0.28,
+            feather: 0.12,
+            strokes: type === 'brush' ? [] : undefined,
+            rangeMin: 25,
+            rangeMax: 85,
+            rangeHue: 210,
+            rangeTolerance: 35,
+            adjustments: {
+                exposure: type === 'ai_sky' ? -0.45 : type === 'ai_subject' ? 0.25 : 0,
+                contrast: 0,
+                saturation: 0,
+                temperature: 6500,
+            },
+        };
+        const updated = [...adjustments.masks, mask];
+        dispatch('change', { key: 'masks', value: updated });
+        dispatch('selectMask', mask.id);
     }
 
-    function removeMask(id: string, e: Event) {
-        e.stopPropagation();
-        if (activeMaskId === id) activeMaskId = null;
-        adjustments.masks = masks.filter(m => m.id !== id);
-        dispatch('change', { masks: adjustments.masks });
+    function updateMask(id: string, patch: Partial<MaskLayer>, isScrub = false) {
+        const updated = adjustments.masks.map((m) => (m.id === id ? { ...m, ...patch } : m));
+        dispatch(isScrub ? 'scrub' : 'change', { key: 'masks', value: updated });
     }
 
-    function selectMask(id: string) {
-        activeMaskId = activeMaskId === id ? null : id;
-        if (activeNewType) {
-            activeNewType = null;
-            dispatch('activeNewType', null);
-        }
-        dispatch('select', activeMaskId);
+    function updateLocalAdj(id: string, key: keyof AdjustmentState, value: number, isScrub = false) {
+        const updated = adjustments.masks.map((m) =>
+            m.id === id ? { ...m, adjustments: { ...m.adjustments, [key]: value } } : m,
+        );
+        dispatch(isScrub ? 'scrub' : 'change', { key: 'masks', value: updated });
     }
 
-    function toggleActive(m: MaskLayer, e: Event) {
-        e.stopPropagation();
-        const i = masks.findIndex(x => x.id === m.id);
-        if (i < 0) return;
-        masks[i].active = !masks[i].active;
-        dispatch('change', { masks });
-    }
-
-    function toggleInverted(m: MaskLayer, e: Event) {
-        e.stopPropagation();
-        const i = masks.findIndex(x => x.id === m.id);
-        if (i < 0) return;
-        masks[i].inverted = !masks[i].inverted;
-        dispatch('change', { masks });
-    }
-
-    function onPanelChange(e: CustomEvent<Partial<AdjustmentState>>) {
-        if (!activeMask) return;
-        const i = masks.findIndex(m => m.id === activeMaskId);
-        if (i < 0) return;
-        
-        masks[i].adjustments = { ...masks[i].adjustments, ...e.detail };
-        dispatch('change', { masks });
+    function deleteMask(id: string) {
+        const updated = adjustments.masks.filter((m) => m.id !== id);
+        dispatch('change', { key: 'masks', value: updated });
+        if (selectedMaskId === id) dispatch('selectMask', updated[0]?.id ?? null);
     }
 </script>
 
-<div class="masking-panel-root">
-    <div class="mask-header">
-        <div class="panel-title">Masking</div>
-        <div class="add-buttons">
-            <button class="add-btn" class:active={activeNewType === 'linear_gradient'} on:click={() => startAdd('linear_gradient')} title="Linear Gradient">
-                <span class="icon">█</span> Line
-            </button>
-            <button class="add-btn" class:active={activeNewType === 'radial_gradient'} on:click={() => startAdd('radial_gradient')} title="Radial Gradient">
-                <span class="icon">●</span> Radial
-            </button>
+<div class="space-y-4">
+    <!-- Add Mask Grid -->
+    <div>
+        <span class="mb-2 block text-[11px] font-semibold uppercase tracking-wider" style="color: var(--text-tertiary);">
+            Add Mask
+        </span>
+        <div class="grid grid-cols-2 gap-1.5">
+            {#each MASK_CREATORS as mc (mc.type)}
+                <button
+                    type="button"
+                    data-mask-create={mc.type}
+                    class="flex items-center gap-2 rounded-xl border px-2.5 py-2 text-[11.5px] font-medium transition-all hover:opacity-95"
+                    style="background: var(--bg-surface); border-color: var(--border-subtle); color: var(--text-primary);"
+                    on:click={() => addMask(mc.type)}
+                >
+                    <svelte:component this={mc.icon} size={13} style="color: var(--accent);" />
+                    <span class="truncate">{mc.label}</span>
+                </button>
+            {/each}
         </div>
-        {#if activeNewType}
-            <div class="help-text" transition:slide|local>
-                Click and drag on the image to draw your new mask.
-            </div>
-        {/if}
     </div>
 
-    <!-- List of active masks -->
-    <div class="mask-list">
-        {#each masks as m}
-            <button 
-                class="mask-item" 
-                class:selected={activeMaskId === m.id}
-                on:click={() => selectMask(m.id)}
-            >
-                <div class="mask-info">
-                    <span class="mask-icon">{m.type === 'linear_gradient' ? '█' : '●'}</span>
-                    <span class="mask-name" class:disabled={!m.active}>{m.name}</span>
-                </div>
-                
-                <div class="mask-actions">
-                    <button class="action-icon" class:active={m.inverted} on:click={(e) => toggleInverted(m, e)} title="Invert Mask">◪</button>
-                    <button class="action-icon" class:active={m.active} on:click={(e) => toggleActive(m, e)} title="Toggle Visibility">👁</button>
-                    <button class="action-icon destruct" on:click={(e) => removeMask(m.id, e)} title="Delete Mask">⨉</button>
-                </div>
-            </button>
-        {/each}
+    <!-- Active Masks Stack -->
+    {#if adjustments.masks.length > 0}
+        <div class="space-y-1.5 border-t pt-3" style="border-color: var(--border-subtle);">
+            <span class="block text-[11px] font-semibold uppercase tracking-wider" style="color: var(--text-tertiary);">
+                Layers ({adjustments.masks.length})
+            </span>
 
-        {#if masks.length === 0}
-            <div class="empty-state">
-                No masks created. Select a tool above to begin.
-            </div>
-        {/if}
-    </div>
-
-    {#if activeMask}
-        <div class="local-adjustments" transition:slide|local>
-            <div class="local-header">
-                Local Adjustments for {activeMask.name}
-            </div>
-            <!-- Embedded standard panels acting on the mockState -->
-            <BasicPanel adjustments={mockState} expanded={true} on:change={onPanelChange} />
-            <DetailPanel adjustments={mockState} expanded={false} on:change={onPanelChange} />
+            {#each adjustments.masks as mask (mask.id)}
+                {@const isSel = mask.id === selectedMaskId}
+                <div
+                    class="flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs transition-colors"
+                    style="background: {isSel ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; border-color: {isSel ? 'var(--accent)' : 'var(--border-subtle)'};"
+                >
+                    <button
+                        type="button"
+                        class="min-w-0 flex-1 truncate text-left font-medium"
+                        style="color: var(--text-primary);"
+                        on:click={() => dispatch('selectMask', mask.id)}
+                    >
+                        {mask.name}
+                    </button>
+                    <div class="flex shrink-0 items-center gap-1">
+                        <button
+                            type="button"
+                            class="p-1 opacity-70 hover:opacity-100"
+                            style="color: {mask.inverted ? 'var(--accent)' : 'var(--text-secondary)'};"
+                            title="Invert Mask"
+                            on:click={() => updateMask(mask.id, { inverted: !mask.inverted })}
+                        >
+                            <FlipHorizontal2 size={12} />
+                        </button>
+                        <button
+                            type="button"
+                            class="p-1 opacity-70 hover:opacity-100"
+                            style="color: var(--text-secondary);"
+                            title={mask.active ? 'Hide Mask' : 'Show Mask'}
+                            on:click={() => updateMask(mask.id, { active: !mask.active })}
+                        >
+                            {#if mask.active}<Eye size={12} />{:else}<EyeOff size={12} />{/if}
+                        </button>
+                        <button
+                            type="button"
+                            class="p-1 opacity-70 hover:opacity-100"
+                            style="color: var(--danger);"
+                            title="Delete Mask"
+                            on:click={() => deleteMask(mask.id)}
+                        >
+                            <Trash2 size={12} />
+                        </button>
+                    </div>
+                </div>
+            {/each}
         </div>
     {/if}
+
+    <!-- Selected Mask Local Adjustments -->
+    {#if activeMask}
+        <div class="space-y-1 border-t pt-3" style="border-color: var(--border-subtle);">
+            <div class="mb-1 flex items-center justify-between gap-2">
+                <span class="text-[11px] font-semibold uppercase tracking-wider" style="color: var(--accent-text);">
+                    {activeMask.name}
+                </span>
+                {#if activeMask.type === 'brush'}
+                    <span class="text-[10px]" style="color: var(--text-tertiary);">Paint on photo</span>
+                {:else if activeMask.type === 'radial_gradient'}
+                    <span class="text-[10px]" style="color: var(--text-tertiary);">Drag dots to resize</span>
+                {:else if activeMask.type === 'linear_gradient'}
+                    <span class="text-[10px]" style="color: var(--text-tertiary);">Drag endpoints</span>
+                {/if}
+            </div>
+
+            {#if activeMask.type === 'luminance_range'}
+                <SliderRow label="Lum Min" value={activeMask.rangeMin ?? 25} min={0} max={100} step={1} defaultValue={25} on:scrub={(e) => updateMask(activeMask.id, { rangeMin: e.detail }, true)} on:change={(e) => updateMask(activeMask.id, { rangeMin: e.detail })} />
+                <SliderRow label="Lum Max" value={activeMask.rangeMax ?? 85} min={0} max={100} step={1} defaultValue={85} on:scrub={(e) => updateMask(activeMask.id, { rangeMax: e.detail }, true)} on:change={(e) => updateMask(activeMask.id, { rangeMax: e.detail })} />
+            {:else if activeMask.type === 'color_range'}
+                <SliderRow label="Target Hue" value={activeMask.rangeHue ?? 210} min={0} max={360} step={1} defaultValue={210} on:scrub={(e) => updateMask(activeMask.id, { rangeHue: e.detail }, true)} on:change={(e) => updateMask(activeMask.id, { rangeHue: e.detail })} />
+                <SliderRow label="Tolerance" value={activeMask.rangeTolerance ?? 35} min={5} max={100} step={1} defaultValue={35} on:scrub={(e) => updateMask(activeMask.id, { rangeTolerance: e.detail }, true)} on:change={(e) => updateMask(activeMask.id, { rangeTolerance: e.detail })} />
+            {/if}
+
+            <SliderRow label="Exposure" value={activeMask.adjustments.exposure ?? 0} min={-4} max={4} step={0.05} defaultValue={0} on:scrub={(e) => updateLocalAdj(activeMask.id, 'exposure', e.detail, true)} on:change={(e) => updateLocalAdj(activeMask.id, 'exposure', e.detail)} />
+            <SliderRow label="Contrast" value={activeMask.adjustments.contrast ?? 0} min={-100} max={100} step={1} defaultValue={0} on:scrub={(e) => updateLocalAdj(activeMask.id, 'contrast', e.detail, true)} on:change={(e) => updateLocalAdj(activeMask.id, 'contrast', e.detail)} />
+            <SliderRow label="Temp" value={activeMask.adjustments.temperature ?? 6500} min={3000} max={10000} step={50} defaultValue={6500} on:scrub={(e) => updateLocalAdj(activeMask.id, 'temperature', e.detail, true)} on:change={(e) => updateLocalAdj(activeMask.id, 'temperature', e.detail)} />
+            <SliderRow label="Saturation" value={activeMask.adjustments.saturation ?? 0} min={-100} max={100} step={1} defaultValue={0} on:scrub={(e) => updateLocalAdj(activeMask.id, 'saturation', e.detail, true)} on:change={(e) => updateLocalAdj(activeMask.id, 'saturation', e.detail)} />
+        </div>
+    {:else}
+        <p class="py-3 text-center text-[11px]" style="color: var(--text-tertiary);">
+            Choose an AI, Brush, Gradient, or Range mask above to sculpt local tone and color.
+        </p>
+    {/if}
 </div>
-
-<style>
-    .masking-panel-root {
-        padding: 12px;
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
-    }
-
-    .mask-header {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-    }
-
-    .panel-title {
-        font-family: 'Instrument Sans', sans-serif;
-        font-size: 14px;
-        font-weight: 600;
-        color: var(--md-sys-color-on-surface);
-    }
-
-    .add-buttons {
-        display: flex;
-        gap: 8px;
-    }
-
-    .add-btn {
-        flex: 1;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: 6px;
-        padding: 6px 12px;
-        border-radius: 8px;
-        border: 1px solid rgba(255,255,255,0.1);
-        background: rgba(255,255,255,0.05);
-        color: rgba(255,255,255,0.8);
-        font-family: 'Inter', sans-serif;
-        font-size: 12px;
-        cursor: pointer;
-        transition: all 150ms ease;
-    }
-
-    .add-btn:hover {
-        background: rgba(255,255,255,0.1);
-    }
-
-    .add-btn.active {
-        background: var(--md-sys-color-primary, #60a5fa);
-        color: var(--md-sys-color-on-primary, #003258);
-        border-color: transparent;
-    }
-
-    .help-text {
-        font-size: 11px;
-        color: var(--md-sys-color-primary, #60a5fa);
-        background: rgba(96, 165, 250, 0.1);
-        padding: 6px 10px;
-        border-radius: 6px;
-        text-align: center;
-    }
-
-    .mask-list {
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
-        background: rgba(0,0,0,0.2);
-        padding: 6px;
-        border-radius: 12px;
-    }
-
-    .empty-state {
-        text-align: center;
-        font-size: 11px;
-        color: rgba(255,255,255,0.4);
-        padding: 12px;
-    }
-
-    .mask-item {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        padding: 8px 10px;
-        border-radius: 8px;
-        background: transparent;
-        border: 1px solid transparent;
-        color: rgba(255,255,255,0.8);
-        cursor: pointer;
-        transition: all 150ms ease;
-    }
-
-    .mask-item:hover {
-        background: rgba(255,255,255,0.05);
-    }
-
-    .mask-item.selected {
-        background: rgba(255,255,255,0.1);
-        border-color: rgba(255,255,255,0.2);
-    }
-
-    .mask-info {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        font-size: 13px;
-        font-weight: 500;
-    }
-
-    .mask-name.disabled {
-        opacity: 0.4;
-        text-decoration: line-through;
-    }
-
-    .mask-actions {
-        display: flex;
-        align-items: center;
-        gap: 4px;
-    }
-
-    .action-icon {
-        width: 24px;
-        height: 24px;
-        border-radius: 4px;
-        border: none;
-        background: transparent;
-        color: rgba(255,255,255,0.4);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        cursor: pointer;
-    }
-
-    .action-icon:hover {
-        background: rgba(255,255,255,0.1);
-        color: rgba(255,255,255,0.9);
-    }
-
-    .action-icon.active {
-        color: var(--md-sys-color-primary, #60a5fa);
-    }
-
-    .action-icon.destruct:hover {
-        color: #ef4444;
-        background: rgba(239, 68, 68, 0.1);
-    }
-
-    .local-adjustments {
-        margin-top: 8px;
-        border-top: 1px solid rgba(255,255,255,0.06);
-        padding-top: 12px;
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
-    }
-
-    .local-header {
-        font-size: 11px;
-        text-transform: uppercase;
-        letter-spacing: 0.5px;
-        color: rgba(255,255,255,0.5);
-        margin-bottom: 4px;
-        padding-left: 4px;
-    }
-</style>

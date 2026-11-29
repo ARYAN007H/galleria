@@ -329,3 +329,13 @@ commands.allow = ["write_xmp_sidecar"]
 identifier = "read-xmp-sidecar"
 description = "Read develop settings from the photo's XMP sidecar"
 commands.allow = ["read_xmp_sidecar"]
+
+[[permission]]
+identifier = "process-image-binary"
+description = "Zero-base64 binary GLRF preview frame from LightCraft v0.21"
+commands.allow = ["process_image_binary"]
+
+[[permission]]
+identifier = "import-lightroom-catalog"
+description = "Import Lightroom catalog archives via LightCraft v0.21"
+commands.allow = ["import_lightroom_catalog"]

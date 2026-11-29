@@ -1,1165 +1,711 @@
-<script context="module" lang="ts">
-    import { icons } from "../lib/icons";
-    import { writable } from 'svelte/store';
-    import type { Photo } from "../lib/store";
-    // Export scroll direction so BottomPill can react
-    export const scrollingDown = writable(false);
-    // Export long-press photo for FullBleedPreview
-    export const longPressPhoto = writable<Photo | null>(null);
-</script>
-
 <script lang="ts">
-    import { onMount, onDestroy, tick } from "svelte";
-    import { get } from "svelte/store";
+    import { createEventDispatcher } from 'svelte';
     import {
-        groupedPhotos,
         filteredPhotos,
-        selectedPhoto,
-        focusedPhotoId,
+        photos,
+        searchQuery,
         appSettings,
-        viewMode,
-        updateSettings,
-        isMultiSelectMode,
+        toggleTheme,
+        showSettings,
+        showChronicleAtlas,
+        showCuratorDesk,
+        galleryViewMode,
+        cullFilter,
+        photoRatings,
+        photoFlags,
+        setPhotoRating,
+        togglePhotoFlag,
         selectedPhotoIds,
         togglePhotoSelection,
-        loadMorePhotos,
-        hasMorePhotos,
-        isLoadingMore,
-        getThumbnail,
+        clearSelection,
+        surveyPhotoIds,
+        showSurveyCompare,
+        editedPreviewCache,
+        developClipboard,
+        showBatchSyncModal,
+        batchSyncTargetIds,
         convertFileSource,
-    } from "../lib/store";
+        toggleFavorite,
+        pushToast,
+        type Photo,
+        type GalleryViewMode,
+        type CullFilter,
+    } from '../lib/store';
+    import { getCuratedRecord } from '../lib/tauriMock';
+    import {
+        Search,
+        SlidersHorizontal,
+        Sun,
+        Moon,
+        Settings,
+        LayoutGrid,
+        GalleryHorizontalEnd,
+        Grid3x3,
+        List,
+        Star,
+        Flag,
+        Heart,
+        Frame,
+        Columns2,
+        Copy,
+        Check,
+        X,
+        Compass,
+        Sparkles,
+        Pencil,
+    } from 'lucide-svelte';
 
-    export let useMosaic = true;
-    import { getCachedThumb, cacheThumb } from "../lib/thumbnailCache";
-    import { calculateMosaicLayout, getMosaicTotalHeight, isMosaicDateBreak, type MosaicItem, type MosaicRow, type PhotoLike } from "../lib/mosaicLayout";
-    import DateBreak from "./DateBreak.svelte";
-    import { updateAmbientFromThumb, resetAmbientColor } from "../lib/ambientColor";
+    const dispatch = createEventDispatcher<{
+        openDetail: Photo;
+        openDarkroom: Photo;
+        openAtelier: Photo;
+        startExhibition: number;
+    }>();
 
-    // Type alias: Photo satisfies PhotoLike, cast back when needed
-    type MosaicItemP = MosaicItem<Photo>;
+    let selectedCategory: string | null = null;
+    let showPopover = false;
 
-    $: columnCount = getColumnCount($appSettings.gridZoom);
-    $: isMosaicMode = useMosaic && $appSettings.layoutMode === "expressive";
-    $: allowAmbient =
-        $appSettings.expressiveTier === "full" ||
-        ($appSettings.expressiveTier === "balanced" && !prefersReduced);
+    $: categoryNames = Array.from(
+        new Set($photos.map((p) => getCuratedRecord(p.id)?.category || p.folderRel || 'Archive')),
+    );
 
-    function getColumnCount(zoom: number): number {
-        switch (zoom) {
-            case 1:
-                return 10;
-            case 2:
-                return 7;
-            case 3:
-                return 5;
-            case 4:
-                return 4;
-            case 5:
-                return 3;
-            default:
-                return 5;
+    $: visiblePhotos = $filteredPhotos.filter((p) => {
+        if (selectedCategory) {
+            const cat = getCuratedRecord(p.id)?.category || p.folderRel || 'Archive';
+            if (cat !== selectedCategory) return false;
         }
+        const rating = $photoRatings[p.id] ?? 0;
+        const flag = $photoFlags[p.id] ?? 'none';
+        if ($cullFilter === 'picked') return flag === 'pick';
+        if ($cullFilter === 'rated') return rating >= 4;
+        if ($cullFilter === 'rejected') return flag === 'reject';
+        return true;
+    });
+
+    $: selectedCount = $selectedPhotoIds.size;
+    $: hasActiveFilter = selectedCategory !== null || $cullFilter !== 'all' || $searchQuery.trim().length > 0;
+
+    const VIEW_MODES: Array<{ id: GalleryViewMode; label: string; icon: typeof LayoutGrid }> = [
+        { id: 'mosaic', label: 'Mosaic', icon: LayoutGrid },
+        { id: 'wall', label: 'Museum Wall', icon: GalleryHorizontalEnd },
+        { id: 'contact', label: 'Contact Sheet', icon: Grid3x3 },
+        { id: 'list', label: 'List', icon: List },
+    ];
+
+    const CULL_FILTERS: Array<{ id: CullFilter; label: string }> = [
+        { id: 'all', label: 'All' },
+        { id: 'picked', label: 'Picked' },
+        { id: 'rated', label: '4★+' },
+        { id: 'rejected', label: 'Rejected' },
+    ];
+
+    function getSrc(p: Photo): string {
+        return $editedPreviewCache[p.id] || convertFileSource(p.path);
     }
 
-    $: itemSize = getItemSize($appSettings.gridZoom);
-
-    function getItemSize(zoom: number): number {
-        switch (zoom) {
-            case 1:
-                return 100;
-            case 2:
-                return 140;
-            case 3:
-                return 190;
-            case 4:
-                return 240;
-            case 5:
-                return 320;
-            default:
-                return 190;
-        }
-    }
-
-    /** Load a thumbnail for a photo with LRU caching */
-    async function getPhotoUrl(photo: Photo): Promise<string> {
-        // Check LRU cache first
-        const cached = getCachedThumb(photo.path);
-        if (cached) return cached;
-
-        try {
-            const thumbPath = await getThumbnail(photo.path);
-            if (thumbPath) {
-                const url = convertFileSource(thumbPath);
-                cacheThumb(photo.path, url);
-                return url;
-            }
-        } catch {}
-        // Fallback: serve original via asset protocol
-        const fallback = convertFileSource(photo.path);
-        cacheThumb(photo.path, fallback);
-        return fallback;
-    }
-
-    function openPhoto(photo: Photo) {
-        if ($isMultiSelectMode) {
-            togglePhotoSelection(photo.id);
+    function openSurvey() {
+        showPopover = false;
+        const ids = Array.from($selectedPhotoIds);
+        if (ids.length >= 2) {
+            surveyPhotoIds.set(ids.slice(0, 4));
+            showSurveyCompare.set(true);
+        } else if (visiblePhotos.length >= 2) {
+            surveyPhotoIds.set(visiblePhotos.slice(0, 2).map((p) => p.id));
+            showSurveyCompare.set(true);
         } else {
-            selectedPhoto.set(photo);
+            pushToast('Select at least 2 photos to compare side-by-side', 'info');
         }
     }
 
-    function getPhotoAspect(photo: Photo): number {
-        if (photo.width && photo.height) {
-            return photo.width / photo.height;
+    function openBatchSync() {
+        if (!$developClipboard) {
+            pushToast('Copy edits in Darkroom first to batch sync', 'info');
+            return;
         }
-        return 1;
+        batchSyncTargetIds.set(Array.from($selectedPhotoIds));
+        showBatchSyncModal.set(true);
     }
 
-    // Pinch-to-zoom: Ctrl+wheel (trackpad pinch gesture)
-    function handleWheel(e: WheelEvent) {
-        if (e.ctrlKey) {
+    function handleTileClick(e: MouseEvent, photo: Photo) {
+        if (e.metaKey || e.ctrlKey || e.shiftKey) {
             e.preventDefault();
-            const currentZoom = $appSettings.gridZoom;
-            if (e.deltaY < 0 && currentZoom < 5) {
-                updateSettings({ gridZoom: currentZoom + 1 });
-            } else if (e.deltaY > 0 && currentZoom > 1) {
-                updateSettings({ gridZoom: currentZoom - 1 });
-            }
-        }
-    }
-
-    // ── Virtual Scroll State ──
-    let scrollContainer: HTMLDivElement;
-    let containerWidth = 800;
-    let scrollTop = 0;
-    let containerHeight = 600;
-
-    // Flat list of renderable items (sections + rows of photos)
-    interface VirtualRow {
-        type: 'header' | 'photos';
-        height: number;
-        offsetTop: number;
-        // header fields
-        label?: string;
-        dateKey?: string;
-        count?: number;
-        // photos fields
-        photos?: Photo[];
-        groupDateKey?: string;
-    }
-
-    let virtualRows: VirtualRow[] = [];
-    let totalHeight = 0;
-    let visibleRows: VirtualRow[] = [];
-
-    // ── Build virtual rows from grouped photos ──
-    function buildVirtualRows(
-        groups: { label: string; dateKey: string; photos: Photo[] }[],
-        cols: number,
-        size: number,
-        cWidth: number,
-        isList: boolean = false
-    ) {
-        const rows: VirtualRow[] = [];
-        const isExpressive = !isList && isMosaicMode;
-        const gap = $appSettings.layoutMode === 'compact' ? 2 : isExpressive ? 6 : 4;
-        const headerHeight = $appSettings.layoutMode === 'compact' ? 30 : 40;
-        const sectionGap = $appSettings.layoutMode === 'compact' ? 8 : isExpressive ? 0 : 32;
-
-        const effectiveCols = isList ? 1 : (isExpressive ? 6 : cols);
-        const chunkSize = isList ? 1 : (isExpressive ? 12 : effectiveCols);
-
-        // Calculate actual dynamically sized width to prevent overlap
-        // normal mode has padding: 0 var(--sp-5) -> 20px padding each side = 40px
-        const padding = $appSettings.layoutMode === 'compact' ? 4 : isExpressive ? 0 : 40;
-        const availableW = Math.max(0, cWidth - padding);
-        const colW = (availableW - gap * (effectiveCols - 1)) / effectiveCols;
-        const zoom = $appSettings.gridZoom;
-
-        let currentOffset = 0;
-
-        for (const group of groups) {
-            // Date header row
-            rows.push({
-                type: 'header',
-                height: headerHeight,
-                offsetTop: currentOffset,
-                label: group.label,
-                dateKey: group.dateKey,
-                count: group.photos.length,
-            });
-            currentOffset += headerHeight;
-
-            // Pack photos into rows
-            for (let i = 0; i < group.photos.length; i += chunkSize) {
-                const chunk = group.photos.slice(i, i + chunkSize);
-                
-                let rowH = isList ? 72 : (isExpressive ? (180 * 2 + gap) : colW);
-                
-                if (!isList && !isExpressive && zoom >= 4) {
-                    let maxH = 0;
-                    for (const p of chunk) {
-                        const aspect = getPhotoAspect(p);
-                        const h = colW / aspect;
-                        if (h > maxH) maxH = h;
-                    }
-                    rowH = maxH;
-                }
-                
-                const finalRowHeight = rowH + gap;
-
-                rows.push({
-                    type: 'photos',
-                    height: finalRowHeight,
-                    offsetTop: currentOffset,
-                    photos: chunk,
-                    groupDateKey: group.dateKey,
-                });
-                currentOffset += finalRowHeight;
-            }
-
-            currentOffset += sectionGap;
-        }
-
-        return { rows, totalHeight: currentOffset };
-    }
-
-    // ── Compute visible rows ──
-    function computeVisibleRows() {
-        if (!virtualRows.length) {
-            visibleRows = [];
+            togglePhotoSelection(photo.id);
             return;
         }
-
-        const top = scrollTop;
-        const bottom = scrollTop + containerHeight;
-        const buffer = containerHeight; // 1 viewport buffer above/below
-
-        const bufferedTop = Math.max(0, top - buffer);
-        const bufferedBottom = bottom + buffer;
-
-        visibleRows = virtualRows.filter(row => {
-            const rowBottom = row.offsetTop + row.height;
-            return rowBottom > bufferedTop && row.offsetTop < bufferedBottom;
-        });
+        dispatch('openDetail', photo);
     }
 
-    // ── Mosaic layout state for expressive mode ──
-    let mosaicItems: MosaicItemP[] = [];
-    let mosaicTotalHeight = 0;
-    let visibleMosaicItems: MosaicItemP[] = [];
-
-    function buildMosaicLayout(photos: Photo[], width: number) {
-        if (width <= 0 || photos.length === 0) {
-            mosaicItems = [];
-            mosaicTotalHeight = 0;
-            return;
-        }
-        const padding = 16; // padding on each side
-        const effectiveWidth = width - padding * 2;
-        mosaicItems = calculateMosaicLayout(photos, effectiveWidth, 280, 4);
-        mosaicTotalHeight = getMosaicTotalHeight(mosaicItems) + 40;
+    function clearAllFilters() {
+        selectedCategory = null;
+        cullFilter.set('all');
+        searchQuery.set('');
     }
 
-    function computeVisibleMosaic() {
-        if (!mosaicItems.length) { visibleMosaicItems = []; return; }
-        const top = scrollTop;
-        const bottom = scrollTop + containerHeight;
-        const buffer = containerHeight;
-        const bTop = Math.max(0, top - buffer);
-        const bBottom = bottom + buffer;
-        visibleMosaicItems = mosaicItems.filter(item => {
-            const h = isMosaicDateBreak(item) ? item.height : (item as MosaicRow<Photo>).rowHeight;
-            const y = isMosaicDateBreak(item) ? item.yOffset : (item as MosaicRow<Photo>).yOffset;
-            return (y + h) > bTop && y < bBottom;
-        });
-    }
-
-    // Rebuild layout when data or settings change
-    $: {
-        if (isMosaicMode) {
-            buildMosaicLayout($filteredPhotos, containerWidth);
-            computeVisibleMosaic();
-        } else {
-            const result = buildVirtualRows($groupedPhotos, columnCount, itemSize, containerWidth, $viewMode === 'list');
-            virtualRows = result.rows;
-            totalHeight = result.totalHeight;
-            computeVisibleRows();
-        }
-    }
-
-    // Effective total height for virtual scroll spacer
-    $: effectiveTotalHeight = isMosaicMode ? mosaicTotalHeight : totalHeight;
-
-    // ── Scroll handler (rAF-throttled) ──
-    let rafId: number = 0;
-    let lastScrollY = 0;
-    const prefersReduced = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-    function handleScroll() {
-        if (rafId) return;
-        rafId = requestAnimationFrame(() => {
-            rafId = 0;
-            if (!scrollContainer) return;
-            const newTop = scrollContainer.scrollTop;
-            // Track scroll direction for pill
-            scrollingDown.set(newTop > lastScrollY && newTop > 100);
-            lastScrollY = newTop;
-            scrollTop = newTop;
-
-            if (isMosaicMode) {
-                computeVisibleMosaic();
-                sampleAmbientColor();
-                if (scrollTop + containerHeight >= mosaicTotalHeight - 600 && $hasMorePhotos && !$isLoadingMore) {
-                    loadMorePhotos();
-                }
-            } else {
-                computeVisibleRows();
-                if (scrollTop + containerHeight >= totalHeight - 600 && $hasMorePhotos && !$isLoadingMore) {
-                    loadMorePhotos();
-                }
-            }
-        });
-    }
-
-    // Ambient color: sample center-viewport photo's thumbnail
-    function sampleAmbientColor() {
-        if (!mosaicItems.length || !scrollContainer) return;
-        const centerY = scrollTop + containerHeight / 2;
-        // Find the mosaic row closest to center
-        for (const item of visibleMosaicItems) {
-            if (isMosaicDateBreak(item)) continue;
-            const row = item as MosaicRow<Photo>;
-            if (row.yOffset <= centerY && row.yOffset + row.rowHeight >= centerY) {
-                // Pick the center photo in this row
-                const centerPhoto = row.photos[Math.floor(row.photos.length / 2)];
-                if (centerPhoto) {
-                    const cached = getCachedThumb(centerPhoto.photo.path);
-                    if (cached && allowAmbient) updateAmbientFromThumb(cached);
-                }
-                break;
-            }
-        }
-    }
-
-    // Long-press handler for mosaic photos
-    let longPressTimer: ReturnType<typeof setTimeout> | null = null;
-
-    function handlePointerDown(photo: Photo) {
-        if (longPressTimer) clearTimeout(longPressTimer);
-        longPressTimer = setTimeout(() => {
-            longPressPhoto.set(photo);
-        }, 500);
-    }
-
-    function handlePointerUp() {
-        if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; }
-        longPressPhoto.set(null);
-    }
-
-    // Parallax offset (5% scroll lag, only in expressive mode)
-    $: parallaxOffset =
-        isMosaicMode && $appSettings.expressiveTier === "full" && !prefersReduced
-            ? scrollTop * 0.05
-            : 0;
-
-    // ── Viewport-Aware Lazy Loading (Single Shared Observer) ──
-    const cardPhotoMap = new Map<Element, Photo>();
-    let lazyObserver: IntersectionObserver;
-
-    function createLazyObserver() {
-        return new IntersectionObserver(
-            (entries) => {
-                for (const entry of entries) {
-                    const card = entry.target as HTMLElement;
-                    const img = card.querySelector("img.lazy-photo") as HTMLImageElement;
-                    if (!img) continue;
-
-                    if (entry.isIntersecting) {
-                        // Use getAttribute to correctly detect truly unset src
-                        const currentSrc = img.getAttribute('src');
-                        if (!currentSrc) {
-                            const photo = cardPhotoMap.get(card);
-                            if (photo) {
-                                getPhotoUrl(photo).then((url) => {
-                                    if (cardPhotoMap.has(card)) {
-                                        img.src = url;
-                                    }
-                                });
-                            }
-                        }
-                    } else {
-                        // Unload when very far from viewport to free memory
-                        const rect = entry.boundingClientRect;
-                        const vh = entry.rootBounds?.height || window.innerHeight;
-                        const dist = Math.max(
-                            rect.top - (entry.rootBounds?.bottom || vh),
-                            (entry.rootBounds?.top || 0) - rect.bottom,
-                        );
-                        if (dist > vh * 4 && img.getAttribute('src')) {
-                            img.removeAttribute("src");
-                            card.classList.remove("img-loaded");
-                        }
-                    }
-                }
-            },
-            { root: scrollContainer, rootMargin: "200% 0px 200% 0px" },
-        );
-    }
-
-    function lazyLoad(node: HTMLElement, photo: Photo) {
-        cardPhotoMap.set(node, photo);
-
-        // Eagerly set src from cache if available (no async wait needed)
-        const cached = getCachedThumb(photo.path);
-        if (cached) {
-            const img = node.querySelector("img.lazy-photo") as HTMLImageElement;
-            if (img) img.src = cached;
-        }
-
-        if (lazyObserver) lazyObserver.observe(node);
-
-        return {
-            destroy() {
-                cardPhotoMap.delete(node);
-                if (lazyObserver) lazyObserver.unobserve(node);
-            },
-        };
-    }
-
-    // ── ResizeObserver ──
-    let resizeObserver: ResizeObserver;
-
-    onMount(() => {
-        lazyObserver = createLazyObserver();
-        cardPhotoMap.forEach((_, node) => lazyObserver.observe(node as Element));
-
-        if (scrollContainer) {
-            containerWidth = scrollContainer.clientWidth;
-            containerHeight = scrollContainer.clientHeight;
-            scrollContainer.addEventListener('scroll', handleScroll, { passive: true });
-        }
-
-        resizeObserver = new ResizeObserver((entries) => {
-            for (const entry of entries) {
-                containerWidth = entry.contentRect.width;
-                containerHeight = entry.contentRect.height;
-                // Rebuild layout on resize
-                const result = buildVirtualRows($groupedPhotos, columnCount, itemSize, containerWidth, $viewMode === 'list');
-                virtualRows = result.rows;
-                totalHeight = result.totalHeight;
-                computeVisibleRows();
-            }
-        });
-        if (scrollContainer) resizeObserver.observe(scrollContainer);
-    });
-
-    onDestroy(() => {
-        lazyObserver?.disconnect();
-        resizeObserver?.disconnect();
-        cardPhotoMap.clear();
-        if (scrollContainer) {
-            scrollContainer.removeEventListener('scroll', handleScroll);
-        }
-        if (rafId) cancelAnimationFrame(rafId);
-    });
-
-    // getSpanClass is no longer used — mosaic layout handles positioning
-
-    function handleImgError(e: Event) {
-        const target = e.currentTarget as HTMLImageElement | null;
-        if (target) {
-            target.style.display = "none";
-            target.nextElementSibling?.classList.add("show");
-        }
-    }
-
-    function handleImgLoad(e: Event) {
-        const target = e.currentTarget as HTMLImageElement | null;
-        if (target) {
-            const card = target.closest(".photo-card, .mosaic-photo");
-            if (card) card.classList.add("img-loaded");
-        }
-    }
-
-    function scrollPhotoIntoView(photoId: number) {
-        const el = scrollContainer?.querySelector(`[data-photo-id="${photoId}"]`);
-        if (el) el.scrollIntoView({ block: "nearest", behavior: "smooth" });
-    }
-
-    function moveFocus(delta: number) {
-        const list = get(filteredPhotos);
-        if (!list.length) return;
-        let idx = list.findIndex((p) => p.id === get(focusedPhotoId));
-        if (idx < 0) idx = 0;
-        else idx = Math.max(0, Math.min(list.length - 1, idx + delta));
-        focusedPhotoId.set(list[idx].id);
-        scrollPhotoIntoView(list[idx].id);
-    }
-
-    // ── Keyboard Navigation ──
-    function handleKeydown(e: KeyboardEvent) {
-        if ((e.target as HTMLElement)?.closest?.("input, textarea, select")) return;
-        const list = get(filteredPhotos);
-        if (e.key === "j" || e.key === "k" || e.key === "ArrowDown" || e.key === "ArrowUp") {
-            if (list.length) {
-                e.preventDefault();
-                const d =
-                    e.key === "j" || e.key === "ArrowDown" ? 1 : -1;
-                moveFocus(d);
-                return;
-            }
-        }
-        if (e.key === "Enter" && get(focusedPhotoId)) {
-            const p = list.find((x) => x.id === get(focusedPhotoId));
-            if (p) openPhoto(p);
-            return;
-        }
-        if (!scrollContainer) return;
-        const step = itemSize + 4;
-        switch (e.key) {
-            case "PageDown":
-                e.preventDefault();
-                scrollContainer.scrollTop += containerHeight * 0.8;
-                break;
-            case "PageUp":
-                e.preventDefault();
-                scrollContainer.scrollTop -= containerHeight * 0.8;
-                break;
-            case "Home":
-                e.preventDefault();
-                scrollContainer.scrollTop = 0;
-                break;
-            case "End":
-                e.preventDefault();
-                scrollContainer.scrollTop = totalHeight;
-                break;
-            case "ArrowDown":
-                if (!list.length) {
-                    e.preventDefault();
-                    scrollContainer.scrollTop += step;
-                }
-                break;
-            case "ArrowUp":
-                if (!list.length) {
-                    e.preventDefault();
-                    scrollContainer.scrollTop -= step;
-                }
-                break;
-        }
+    function handleWindowClick() {
+        if (showPopover) showPopover = false;
     }
 </script>
 
-<svelte:window on:keydown={handleKeydown} />
+<svelte:window on:click={handleWindowClick} />
 
-<!-- svelte-ignore a11y-no-static-element-interactions -->
-<div
-    class="photo-grid-container"
-    class:layout-compact={$appSettings.layoutMode === "compact" && $viewMode !== "list"}
-    class:layout-expressive={isMosaicMode}
-    class:layout-list={$viewMode === "list" && !isMosaicMode}
-    on:wheel={handleWheel}
-    bind:this={scrollContainer}
->
-    <!-- Virtual scroll wrapper -->
-    <div class="virtual-scroll-spacer" style="height: {effectiveTotalHeight}px; position: relative;">
-        {#if isMosaicMode}
-            <!-- Mosaic layout for expressive mode -->
-            {#each visibleMosaicItems as item, idx (isMosaicDateBreak(item) ? `db-${item.yOffset}` : `mr-${item.yOffset}`)}
-                {#if isMosaicDateBreak(item)}
-                    <div
-                        style="position: absolute; top: {item.yOffset}px; left: 0; right: 0; height: {item.height}px; padding: 0 16px;"
+<div class="relative flex h-full flex-col overflow-hidden" style="background: var(--bg-base);">
+    <!-- Single Scrollable Canvas: Airy Apple Photos Header + Edge-to-Edge Photography -->
+    <div class="flex-1 overflow-y-auto px-6 pb-28 pt-6 md:px-9">
+        <!-- Minimal, Quiet Top Title Row (Zero Stacked Toolbars) -->
+        <header class="mb-6 flex flex-wrap items-center justify-between gap-4">
+            <div class="flex items-baseline gap-3">
+                <h1
+                    class="text-[28px] font-semibold tracking-[-0.03em] leading-none"
+                    style="color: var(--text-primary);"
+                >
+                    {selectedCategory || 'Photos'}
+                </h1>
+                <span class="text-sm font-medium tabular-nums" style="color: var(--text-tertiary);">
+                    {visiblePhotos.length}
+                </span>
+                {#if hasActiveFilter}
+                    <button
+                        type="button"
+                        class="ml-1 text-xs font-medium hover:underline"
+                        style="color: var(--accent-text);"
+                        on:click={clearAllFilters}
                     >
-                        <DateBreak month={item.month} year={item.year} />
-                    </div>
-                {:else}
-                    <!-- Mosaic photo row: absolutely positioned photos -->
-                    {#each item.photos as lp (lp.photo.id)}
+                        Reset
+                    </button>
+                {/if}
+            </div>
+
+            <!-- Compact M3 Expressive Utility Cluster -->
+            <div class="relative flex items-center gap-2">
+                <!-- Soft Tonal Search Pill -->
+                <div class="relative hidden sm:flex items-center w-52 focus-within:w-64 transition-all duration-200">
+                    <Search
+                        size={14}
+                        class="pointer-events-none absolute left-3.5"
+                        style="color: var(--text-tertiary);"
+                    />
+                    <input
+                        type="text"
+                        bind:value={$searchQuery}
+                        placeholder="Search"
+                        aria-label="Search photographs"
+                        class="h-10 w-full rounded-full pl-9 pr-8 text-[13px] outline-none transition-colors"
+                        style="background: var(--bg-surface); color: var(--text-primary);"
+                    />
+                    {#if $searchQuery}
                         <button
-                            class="mosaic-photo"
-                            class:mosaic-hero={item.isHero}
-                            class:selected={$selectedPhotoIds.has(lp.photo.id)}
-                            class:focus-halo={$focusedPhotoId === lp.photo.id}
-                            data-photo-id={lp.photo.id}
-                            on:click={() => openPhoto(lp.photo)}
-                            on:pointerdown={() => handlePointerDown(lp.photo)}
-                            on:pointerup={handlePointerUp}
-                            on:pointerleave={handlePointerUp}
-                            title={lp.photo.filename}
-                            use:lazyLoad={lp.photo}
-                            style="position: absolute; top: {item.yOffset}px; left: {lp.x + 16}px; width: {lp.width}px; height: {lp.height}px; animation-delay: {Math.min(idx * 40, 400)}ms; {parallaxOffset > 0 ? `transform: translateY(${-parallaxOffset}px);` : ''}"
+                            type="button"
+                            class="absolute right-3 opacity-60 hover:opacity-100"
+                            style="color: var(--text-secondary);"
+                            aria-label="Clear search"
+                            on:click={() => searchQuery.set('')}
                         >
-                            {#if $isMultiSelectMode}
-                                <div class="select-checkbox" class:checked={$selectedPhotoIds.has(lp.photo.id)}>
-                                    {#if $selectedPhotoIds.has(lp.photo.id)}
-                                        <svg viewBox="0 0 24 24" width="14" height="14" fill="white">
-                                            <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z" />
-                                        </svg>
-                                    {/if}
-                                </div>
-                            {/if}
-                            <div class="photo-thumb">
-                                <img
-                                    class="lazy-photo"
-                                    alt={lp.photo.filename}
-                                    loading="lazy"
-                                    decoding="async"
-                                    draggable="false"
-                                    on:load={handleImgLoad}
-                                    on:error={handleImgError}
-                                />
-                                <div class="placeholder">
-                                    <span class="placeholder-icon">{@html icons.image || ""}</span>
-                                </div>
+                            <X size={13} />
+                        </button>
+                    {/if}
+                </div>
+
+                <!-- View, Filter & Tools Popover Trigger -->
+                <button
+                    type="button"
+                    aria-label="View and filter options"
+                    aria-expanded={showPopover}
+                    class="flex h-10 w-10 items-center justify-center rounded-full transition-colors"
+                    style="background: {showPopover || hasActiveFilter ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; color: {showPopover || hasActiveFilter ? 'var(--accent-text)' : 'var(--text-primary)'};"
+                    title="Layout, Filters & Tools"
+                    on:click|stopPropagation={() => (showPopover = !showPopover)}
+                >
+                    <SlidersHorizontal size={16} strokeWidth={1.9} />
+                </button>
+
+                <!-- Theme Toggle -->
+                <button
+                    type="button"
+                    aria-label="Toggle Light and Dark Theme"
+                    class="flex h-10 w-10 items-center justify-center rounded-full transition-colors"
+                    style="background: var(--bg-surface); color: var(--text-primary);"
+                    title={$appSettings.theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+                    on:click={toggleTheme}
+                >
+                    {#if $appSettings.theme === 'dark'}
+                        <Sun size={16} strokeWidth={1.9} />
+                    {:else}
+                        <Moon size={16} strokeWidth={1.9} />
+                    {/if}
+                </button>
+
+                <!-- Settings -->
+                <button
+                    type="button"
+                    aria-label="Open Studio Settings"
+                    class="flex h-10 w-10 items-center justify-center rounded-full transition-colors"
+                    style="background: var(--bg-surface); color: var(--text-primary);"
+                    title="Settings"
+                    on:click={() => showSettings.set(true)}
+                >
+                    <Settings size={16} strokeWidth={1.9} />
+                </button>
+
+                <!-- Floating Material 3 Expressive Filter & View Popover -->
+                {#if showPopover}
+                    <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-noninteractive-element-interactions -->
+                    <div
+                        class="absolute right-0 top-12 z-[150] w-72 rounded-3xl border p-4 shadow-2xl backdrop-blur-2xl"
+                        style="background: var(--bg-glass-strong); border-color: var(--border-subtle); box-shadow: var(--shadow-lg);"
+                        on:click|stopPropagation
+                        role="dialog"
+                        aria-label="Gallery Options"
+                    >
+                        <!-- Layout Style -->
+                        <div class="mb-4">
+                            <p class="mb-2 text-[11px] font-semibold tracking-wide" style="color: var(--text-tertiary);">
+                                Layout
+                            </p>
+                            <div class="grid grid-cols-2 gap-1.5" role="tablist" aria-label="Gallery View Mode">
+                                {#each VIEW_MODES as vm (vm.id)}
+                                    {@const active = $galleryViewMode === vm.id}
+                                    <button
+                                        type="button"
+                                        role="tab"
+                                        aria-selected={active}
+                                        data-viewmode={vm.id}
+                                        class="flex items-center gap-2 rounded-2xl px-3 py-2 text-xs font-medium transition-colors"
+                                        style="background: {active ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; color: {active ? 'var(--accent-text)' : 'var(--text-primary)'};"
+                                        on:click={() => {
+                                            galleryViewMode.set(vm.id);
+                                            showPopover = false;
+                                        }}
+                                    >
+                                        <svelte:component this={vm.icon} size={14} />
+                                        <span>{vm.label}</span>
+                                    </button>
+                                {/each}
                             </div>
-                            {#if lp.photo.mediaType === "video"}
-                                <div class="badge-video"><span>▶</span></div>
-                            {/if}
-                            {#if lp.photo.isFavorite}
-                                <div class="badge-fav">
-                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="#ff2d55">
-                                        <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
-                                    </svg>
-                                </div>
+                        </div>
+
+                        <!-- Category -->
+                        <div class="mb-4 border-t pt-3.5" style="border-color: var(--border-subtle);">
+                            <p class="mb-2 text-[11px] font-semibold tracking-wide" style="color: var(--text-tertiary);">
+                                Collection
+                            </p>
+                            <div class="flex flex-wrap gap-1.5">
+                                <button
+                                    type="button"
+                                    class="rounded-full px-3 py-1 text-xs font-medium transition-colors"
+                                    style="background: {!selectedCategory ? 'var(--accent)' : 'var(--bg-surface)'}; color: {!selectedCategory ? 'var(--accent-on)' : 'var(--text-secondary)'};"
+                                    on:click={() => (selectedCategory = null)}
+                                >
+                                    All
+                                </button>
+                                {#each categoryNames as cat (cat)}
+                                    <button
+                                        type="button"
+                                        class="rounded-full px-3 py-1 text-xs font-medium transition-colors"
+                                        style="background: {selectedCategory === cat ? 'var(--accent)' : 'var(--bg-surface)'}; color: {selectedCategory === cat ? 'var(--accent-on)' : 'var(--text-secondary)'};"
+                                        on:click={() => (selectedCategory = selectedCategory === cat ? null : cat)}
+                                    >
+                                        {cat}
+                                    </button>
+                                {/each}
+                            </div>
+                        </div>
+
+                        <!-- Culling -->
+                        <div class="mb-4 border-t pt-3.5" style="border-color: var(--border-subtle);">
+                            <p class="mb-2 text-[11px] font-semibold tracking-wide" style="color: var(--text-tertiary);">
+                                Culling
+                            </p>
+                            <div class="grid grid-cols-4 gap-1">
+                                {#each CULL_FILTERS as cf (cf.id)}
+                                    <button
+                                        type="button"
+                                        class="rounded-xl py-1.5 text-[11.5px] font-medium transition-colors"
+                                        style="background: {$cullFilter === cf.id ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; color: {$cullFilter === cf.id ? 'var(--accent-text)' : 'var(--text-secondary)'};"
+                                        on:click={() => cullFilter.set(cf.id)}
+                                    >
+                                        {cf.label}
+                                    </button>
+                                {/each}
+                            </div>
+                        </div>
+
+                        <!-- Utilities -->
+                        <div class="space-y-1 border-t pt-3" style="border-color: var(--border-subtle);">
+                            <button
+                                type="button"
+                                class="flex w-full items-center gap-2.5 rounded-2xl px-3 py-2 text-left text-xs font-medium transition-colors hover:opacity-85"
+                                style="color: var(--text-primary); background: var(--bg-surface);"
+                                on:click={openSurvey}
+                            >
+                                <Columns2 size={14} style="color: var(--accent-text);" />
+                                <span>Compare Side-by-Side</span>
+                            </button>
+                            <button
+                                type="button"
+                                class="flex w-full items-center gap-2.5 rounded-2xl px-3 py-2 text-left text-xs font-medium transition-colors hover:opacity-85"
+                                style="color: var(--text-primary); background: var(--bg-surface);"
+                                on:click={() => {
+                                    showPopover = false;
+                                    showChronicleAtlas.set(true);
+                                }}
+                            >
+                                <Compass size={14} style="color: var(--accent-text);" />
+                                <span>Chronicle Atlas</span>
+                            </button>
+                            <button
+                                type="button"
+                                class="flex w-full items-center gap-2.5 rounded-2xl px-3 py-2 text-left text-xs font-medium transition-colors hover:opacity-85"
+                                style="color: var(--text-primary); background: var(--bg-surface);"
+                                on:click={() => {
+                                    showPopover = false;
+                                    showCuratorDesk.set(true);
+                                }}
+                            >
+                                <Sparkles size={14} style="color: var(--accent-text);" />
+                                <span>Curator Desk</span>
+                            </button>
+                        </div>
+                    </div>
+                {/if}
+            </div>
+        </header>
+
+        <!-- Empty Filter State -->
+        {#if visiblePhotos.length === 0}
+            <div class="flex h-72 flex-col items-center justify-center text-center">
+                <p class="text-lg font-semibold" style="color: var(--text-primary);">No matching photos</p>
+                <p class="mt-1 text-sm" style="color: var(--text-tertiary);">
+                    Clear your search or collection filter to see your library.
+                </p>
+                <button
+                    type="button"
+                    class="mt-5 rounded-full px-5 py-2 text-xs font-semibold transition-opacity hover:opacity-90"
+                    style="background: var(--accent); color: var(--accent-on);"
+                    on:click={clearAllFilters}
+                >
+                    Show All Photos
+                </button>
+            </div>
+
+        <!-- VIEW 1: EXPRESSIVE MOSAIC (Pure Apple Photos × M3 Expressive Squircle Masonry) -->
+        {:else if $galleryViewMode === 'mosaic'}
+            <div class="columns-1 gap-3.5 sm:columns-2 lg:columns-3 xl:columns-4">
+                {#each visiblePhotos as photo (photo.id)}
+                    {@const rec = getCuratedRecord(photo.id)}
+                    {@const isSel = $selectedPhotoIds.has(photo.id)}
+                    {@const flag = $photoFlags[photo.id] ?? 'none'}
+                    <article
+                        class="group relative mb-3.5 break-inside-avoid overflow-hidden rounded-[20px] transition-all duration-300"
+                        style="background: var(--bg-surface); box-shadow: {isSel ? '0 0 0 3px var(--accent)' : 'var(--shadow-sm)'}; opacity: {flag === 'reject' ? 0.45 : 1};"
+                    >
+                        <button
+                            type="button"
+                            class="block w-full text-left focus-visible:outline-none"
+                            on:click={(e) => handleTileClick(e, photo)}
+                        >
+                            <img
+                                src={getSrc(photo)}
+                                alt={rec?.title || photo.filename}
+                                loading="lazy"
+                                class="block w-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.022]"
+                            />
+                        </button>
+
+                        <!-- Top-left Select Circle (only visible on hover or when selected) -->
+                        <button
+                            type="button"
+                            class="absolute left-3 top-3 flex h-7 w-7 items-center justify-center rounded-full backdrop-blur-md transition-all duration-150 {isSel ? 'opacity-100 scale-100' : 'opacity-0 scale-90 group-hover:opacity-100 group-hover:scale-100'}"
+                            style="background: {isSel ? 'var(--accent)' : 'rgba(15, 18, 25, 0.48)'}; color: {isSel ? 'var(--accent-on)' : '#fff'}; border: 1.5px solid {isSel ? 'var(--accent)' : 'rgba(255,255,255,0.65)'};"
+                            aria-label="Select photograph"
+                            aria-pressed={isSel}
+                            on:click|stopPropagation={() => togglePhotoSelection(photo.id)}
+                        >
+                            {#if isSel}
+                                <Check size={13} strokeWidth={2.8} />
                             {/if}
                         </button>
-                    {/each}
-                {/if}
-            {/each}
-        {:else}
-            <!-- Standard grid layout -->
-            {#each visibleRows as row (row.type === 'header' ? `h-${row.dateKey}` : `r-${row.groupDateKey}-${row.offsetTop}`)}
-                {#if row.type === 'header'}
-                    <div
-                        class="date-section-header"
-                        style="position: absolute; top: {row.offsetTop}px; left: 0; right: 0; height: {row.height}px; padding: 0 var(--sp-5);"
-                    >
-                        <div class="date-header-pill">
-                            <h2 class="date-label">{row.label}</h2>
-                            <span class="date-dot">·</span>
-                            <span class="date-count">{row.count}</span>
+
+                        <!-- Top-right Quiet Frosted Hover Actions -->
+                        <div class="absolute right-3 top-3 flex items-center gap-1.5 opacity-0 transition-opacity duration-200 group-hover:opacity-100">
+                            <button
+                                type="button"
+                                class="flex h-8 w-8 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-md transition-transform hover:scale-105 hover:bg-black/70"
+                                title="Edit in Darkroom"
+                                aria-label="Develop in Darkroom"
+                                on:click|stopPropagation={() => dispatch('openDarkroom', photo)}
+                            >
+                                <Pencil size={13} />
+                            </button>
+                            <button
+                                type="button"
+                                class="flex h-8 w-8 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-md transition-transform hover:scale-105 hover:bg-black/70"
+                                title="Frame & Watermark"
+                                aria-label="Open in Frame Atelier"
+                                on:click|stopPropagation={() => dispatch('openAtelier', photo)}
+                            >
+                                <Frame size={13} />
+                            </button>
+                            <button
+                                type="button"
+                                class="flex h-8 w-8 items-center justify-center rounded-full bg-black/50 backdrop-blur-md transition-transform hover:scale-105 hover:bg-black/70"
+                                style="color: {photo.isFavorite ? '#FF5E7E' : '#FFFFFF'};"
+                                title="Favorite"
+                                aria-label="Toggle Favorite"
+                                on:click|stopPropagation={() => toggleFavorite(photo.id)}
+                            >
+                                <Heart size={13} fill={photo.isFavorite ? 'currentColor' : 'none'} />
+                            </button>
                         </div>
-                    </div>
-                {:else if row.photos}
-                    <div
-                        class="photo-row"
-                        style="position: absolute; top: {row.offsetTop}px; left: 0; right: 0; min-height: {row.height}px; padding: 0 var(--sp-5); contain: layout style; will-change: transform;"
-                    >
-                        <div
-                            class="photo-grid"
-                            style="--col-count: {columnCount}; --item-size: {itemSize}px;"
+
+                        <!-- Bottom Whisper Hover Caption -->
+                        <div class="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 via-black/25 to-transparent px-4 pb-3 pt-10 opacity-0 transition-opacity duration-200 group-hover:opacity-100">
+                            <p class="truncate text-[13.5px] font-medium text-white">
+                                {rec?.title || photo.filename}
+                            </p>
+                            <p class="mt-0.5 truncate text-[11px] text-white/75">
+                                {rec ? `${rec.location} · ${rec.camera}` : `${photo.width} × ${photo.height}`}
+                            </p>
+                        </div>
+                    </article>
+                {/each}
+            </div>
+
+        <!-- VIEW 2: MUSEUM WALL -->
+        {:else if $galleryViewMode === 'wall'}
+            <div class="mx-auto grid max-w-6xl grid-cols-1 gap-10 py-2 md:grid-cols-2">
+                {#each visiblePhotos as photo, idx (photo.id)}
+                    {@const rec = getCuratedRecord(photo.id)}
+                    <article class="group flex flex-col">
+                        <button
+                            type="button"
+                            class="relative overflow-hidden rounded-[22px] p-6 text-left transition-transform duration-300 group-hover:-translate-y-0.5"
+                            style="background: var(--bg-elevated); box-shadow: var(--shadow-md);"
+                            on:click={() => dispatch('openDetail', photo)}
                         >
-                            {#each row.photos as photo, photoIdx (photo.id)}
+                            <div class="aspect-[4/3] w-full overflow-hidden rounded-xl bg-black/5">
+                                <img
+                                    src={getSrc(photo)}
+                                    alt={rec?.title || photo.filename}
+                                    loading="lazy"
+                                    class="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.02]"
+                                />
+                            </div>
+                        </button>
+
+                        <div class="mt-3.5 flex items-baseline justify-between gap-4 px-2">
+                            <div class="min-w-0">
+                                <h3 class="truncate font-display text-[17px] font-normal" style="color: var(--text-primary);">
+                                    {rec?.title || photo.filename}
+                                </h3>
+                                <p class="mt-0.5 truncate text-xs" style="color: var(--text-tertiary);">
+                                    {String(idx + 1).padStart(2, '0')} · {rec ? `${rec.location} · ${rec.camera}` : photo.filename}
+                                </p>
+                            </div>
+                            <div class="flex shrink-0 items-center gap-1.5">
                                 <button
-                                    class="photo-card group relative"
-                                    class:selected={$selectedPhotoIds.has(photo.id)}
-                                    class:focus-halo={$focusedPhotoId === photo.id}
-                                    data-photo-id={photo.id}
-                                    on:click={() => openPhoto(photo)}
-                                    title={photo.filename}
-                                    use:lazyLoad={photo}
-                                    style="aspect-ratio: {$appSettings.gridZoom >= 4 ? getPhotoAspect(photo) : '1'};"
+                                    type="button"
+                                    class="rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors"
+                                    style="background: var(--bg-surface); color: var(--text-primary);"
+                                    on:click={() => dispatch('openDarkroom', photo)}
                                 >
-                                    {#if $isMultiSelectMode}
-                                        <div class="select-checkbox" class:checked={$selectedPhotoIds.has(photo.id)}>
-                                            {#if $selectedPhotoIds.has(photo.id)}
-                                                <svg viewBox="0 0 24 24" width="14" height="14" fill="white">
-                                                    <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z" />
-                                                </svg>
-                                            {/if}
-                                        </div>
-                                    {/if}
-                                    <div class="photo-thumb">
-                                        <img
-                                            class="lazy-photo"
-                                            alt={photo.filename}
-                                            loading="lazy"
-                                            decoding="async"
-                                            draggable="false"
-                                            on:load={handleImgLoad}
-                                            on:error={handleImgError}
-                                        />
-                                        <div class="placeholder">
-                                            <span class="placeholder-icon">{@html icons.image || ""}</span>
-                                        </div>
-                                    </div>
-                                    <div class="list-details">
-                                        <div class="list-filename" title={photo.filename}>{photo.filename}</div>
-                                        <div class="list-meta">
-                                            <span class="list-date">{new Date(photo.takenAt || photo.modifiedAt).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
-                                            <span class="list-size">{(photo.sizeBytes / 1048576).toFixed(1)} MB</span>
-                                        </div>
-                                    </div>
-                                    {#if photo.mediaType === "video"}
-                                        <div class="badge-video"><span>▶</span></div>
-                                    {/if}
-                                    {#if photo.isFavorite}
-                                        <div class="badge-fav">
-                                            <svg width="16" height="16" viewBox="0 0 24 24" fill="#ff2d55">
-                                                <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
-                                            </svg>
-                                        </div>
-                                    {/if}
+                                    Edit
                                 </button>
-                            {/each}
+                                <button
+                                    type="button"
+                                    class="rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors"
+                                    style="background: var(--accent-subtle); color: var(--accent-text);"
+                                    on:click={() => dispatch('openAtelier', photo)}
+                                >
+                                    Frame
+                                </button>
+                            </div>
                         </div>
-                    </div>
-                {/if}
-            {/each}
+                    </article>
+                {/each}
+            </div>
+
+        <!-- VIEW 3: ANALOG CONTACT SHEET -->
+        {:else if $galleryViewMode === 'contact'}
+            <div class="mx-auto max-w-7xl rounded-[28px] bg-[#121318] p-6 text-[#EDEBE5] shadow-2xl">
+                <div class="mb-5 flex items-center justify-between border-b border-white/10 pb-3 font-mono-tech text-[11px] uppercase tracking-[0.16em] text-white/55">
+                    <span>Galleria Proof Sheet · 120 / 35mm</span>
+                    <span>{visiblePhotos.length} Frames</span>
+                </div>
+                <div class="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-4">
+                    {#each visiblePhotos as photo, idx (photo.id)}
+                        {@const rec = getCuratedRecord(photo.id)}
+                        <div class="group flex flex-col">
+                            <div class="mb-1.5 flex items-center justify-between font-mono-tech text-[10px] text-[#7EB2FF]">
+                                <span>{String(idx + 1).padStart(2, '0')}A</span>
+                                <span class="text-white/45">{rec?.filmStock || 'RAW'}</span>
+                            </div>
+                            <button
+                                type="button"
+                                class="aspect-[3/2] overflow-hidden rounded-xl border border-white/10 bg-black transition-all group-hover:border-[#7EB2FF]/70"
+                                on:click={() => dispatch('openDetail', photo)}
+                            >
+                                <img
+                                    src={getSrc(photo)}
+                                    alt={rec?.title || photo.filename}
+                                    loading="lazy"
+                                    class="h-full w-full object-cover"
+                                />
+                            </button>
+                            <div class="mt-2 flex items-center justify-between text-[11px] text-white/75">
+                                <span class="truncate">{rec?.title || photo.filename}</span>
+                                <button
+                                    type="button"
+                                    class="ml-2 shrink-0 text-[10px] text-[#A8CCFF] hover:underline"
+                                    on:click={() => dispatch('openDarkroom', photo)}
+                                >
+                                    Edit
+                                </button>
+                            </div>
+                        </div>
+                    {/each}
+                </div>
+            </div>
+
+        <!-- VIEW 4: PRO METADATA LIST -->
+        {:else}
+            <div class="mx-auto max-w-6xl overflow-hidden rounded-3xl" style="background: var(--bg-elevated); box-shadow: var(--shadow-sm);">
+                <table class="w-full border-collapse text-left text-xs">
+                    <thead>
+                        <tr class="border-b text-[11px] font-medium" style="border-color: var(--border-subtle); color: var(--text-tertiary);">
+                            <th class="px-5 py-3.5">Work</th>
+                            <th class="px-3 py-3.5">Camera &amp; Lens</th>
+                            <th class="px-3 py-3.5">Exposure</th>
+                            <th class="px-3 py-3.5">Rating</th>
+                            <th class="px-5 py-3.5 text-right">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {#each visiblePhotos as photo (photo.id)}
+                            {@const rec = getCuratedRecord(photo.id)}
+                            {@const rating = $photoRatings[photo.id] ?? 0}
+                            {@const flag = $photoFlags[photo.id] ?? 'none'}
+                            <tr class="border-b transition-colors hover:bg-black/[0.025] dark:hover:bg-white/[0.025]" style="border-color: var(--border-subtle);">
+                                <td class="px-5 py-3">
+                                    <button
+                                        type="button"
+                                        class="flex items-center gap-3.5 text-left"
+                                        on:click={() => dispatch('openDetail', photo)}
+                                    >
+                                        <img
+                                            src={getSrc(photo)}
+                                            alt={rec?.title || photo.filename}
+                                            class="h-11 w-14 shrink-0 rounded-xl object-cover"
+                                        />
+                                        <div>
+                                            <div class="text-[13px] font-medium" style="color: var(--text-primary);">
+                                                {rec?.title || photo.filename}
+                                            </div>
+                                            <div class="text-[11px]" style="color: var(--text-tertiary);">
+                                                {rec?.location || photo.folderRel}
+                                            </div>
+                                        </div>
+                                    </button>
+                                </td>
+                                <td class="px-3 py-3" style="color: var(--text-secondary);">
+                                    <div>{rec?.camera || '—'}</div>
+                                    <div class="text-[11px]" style="color: var(--text-tertiary);">{rec?.lens || ''}</div>
+                                </td>
+                                <td class="font-mono-tech px-3 py-3 text-[11px]" style="color: var(--text-secondary);">
+                                    {rec ? `${rec.focalLength} · ${rec.aperture} · ${rec.shutterSpeed}` : '—'}
+                                </td>
+                                <td class="px-3 py-3">
+                                    <div class="flex items-center gap-1">
+                                        {#each [1, 2, 3, 4, 5] as star}
+                                            <button
+                                                type="button"
+                                                aria-label="Rate {star} stars"
+                                                on:click={() => setPhotoRating(photo.id, rating === star ? 0 : star)}
+                                            >
+                                                <Star
+                                                    size={13}
+                                                    fill={star <= rating ? 'var(--accent)' : 'none'}
+                                                    style="color: {star <= rating ? 'var(--accent)' : 'var(--text-tertiary)'};"
+                                                />
+                                            </button>
+                                        {/each}
+                                        <button
+                                            type="button"
+                                            class="ml-2 opacity-70 hover:opacity-100"
+                                            style="color: {flag === 'pick' ? 'var(--accent)' : 'var(--text-tertiary)'};"
+                                            aria-label="Pick photograph"
+                                            on:click={() => togglePhotoFlag(photo.id, 'pick')}
+                                        >
+                                            <Flag size={13} />
+                                        </button>
+                                    </div>
+                                </td>
+                                <td class="px-5 py-3 text-right">
+                                    <div class="inline-flex items-center gap-1.5">
+                                        <button
+                                            type="button"
+                                            class="rounded-full px-3 py-1.5 text-[11.5px] font-medium"
+                                            style="background: var(--bg-surface); color: var(--text-primary);"
+                                            on:click={() => dispatch('openDarkroom', photo)}
+                                        >
+                                            Edit
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="rounded-full px-3 py-1.5 text-[11.5px] font-medium"
+                                            style="background: var(--accent-subtle); color: var(--accent-text);"
+                                            on:click={() => dispatch('openAtelier', photo)}
+                                        >
+                                            Frame
+                                        </button>
+                                    </div>
+                                </td>
+                            </tr>
+                        {/each}
+                    </tbody>
+                </table>
+            </div>
         {/if}
     </div>
 
-    {#if $filteredPhotos.length === 0}
-        <div class="no-results">
-            <p class="no-results-text">No photos found</p>
-            <p class="no-results-hint">
-                Try adjusting your filters or search query
-            </p>
-        </div>
-    {/if}
-
-    {#if $isLoadingMore}
-        <div class="load-more-bar">
-            <div class="load-more-spinner"></div>
-            <span class="load-more-text">Loading more photos…</span>
+    <!-- Floating Multi-Select Action Pill (only appears when selecting photos) -->
+    {#if selectedCount > 0}
+        <div
+            class="fixed bottom-20 left-1/2 z-[125] flex -translate-x-1/2 items-center gap-2 rounded-full border px-4 py-2 backdrop-blur-2xl"
+            style="background: var(--m3-pill-bg); border-color: var(--border-subtle); box-shadow: var(--m3-pill-shadow);"
+        >
+            <span class="text-xs font-semibold tabular-nums" style="color: var(--text-primary);">
+                {selectedCount} selected
+            </span>
+            <span class="h-3.5 w-px" style="background: var(--border-default);" />
+            <button
+                type="button"
+                class="flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium"
+                style="background: var(--bg-surface); color: var(--text-primary);"
+                on:click={openSurvey}
+            >
+                <Columns2 size={12} />
+                Compare
+            </button>
+            {#if $developClipboard}
+                <button
+                    type="button"
+                    class="flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium"
+                    style="background: var(--accent); color: var(--accent-on);"
+                    on:click={openBatchSync}
+                >
+                    <Copy size={12} />
+                    Batch Sync
+                </button>
+            {/if}
+            <button
+                type="button"
+                class="rounded-full p-1 opacity-70 hover:opacity-100"
+                style="color: var(--text-secondary);"
+                aria-label="Clear selection"
+                on:click={clearSelection}
+            >
+                <X size={14} />
+            </button>
         </div>
     {/if}
 </div>
-
-<style>
-    /* ── M3 Photo Grid Container ── */
-    .photo-grid-container {
-        flex: 1;
-        overflow-y: auto;
-        overflow-x: hidden;
-        scroll-behavior: smooth;
-        contain: strict;
-        will-change: scroll-position;
-    }
-
-    .virtual-scroll-spacer {
-        width: 100%;
-    }
-
-    .date-section-header {
-        display: flex;
-        align-items: center;
-    }
-
-    .date-header-pill {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        padding: 6px 16px;
-        position: sticky;
-        top: 4px;
-        z-index: 10;
-        background: var(--md-sys-color-secondary-container);
-        border-radius: 20px;
-        border: 1px solid rgba(255, 255, 255, 0.04);
-    }
-
-    .date-label {
-        font-size: 13px;
-        font-weight: 600;
-        letter-spacing: 0.01em;
-        color: var(--md-sys-color-on-secondary-container);
-    }
-
-    .date-dot {
-        font-size: 12px;
-        color: var(--md-sys-color-on-secondary-container);
-        opacity: 0.5;
-    }
-
-    .date-count {
-        font-size: 12px;
-        color: var(--md-sys-color-on-secondary-container);
-        font-weight: 600;
-        opacity: 0.7;
-    }
-
-    /* ── M3 Grid ── */
-    .photo-grid {
-        display: grid;
-        grid-template-columns: repeat(var(--col-count), 1fr);
-        gap: 4px;
-        height: 100%;
-    }
-
-    .photo-row {
-        contain: layout style;
-    }
-
-    /* ── Photo Card ── */
-    .photo-card {
-        position: relative;
-        cursor: pointer;
-        border-radius: var(--radius-lg);
-        overflow: hidden;
-        transition:
-            transform var(--duration-fast) var(--ease-emphasized),
-            border-radius var(--duration-fast) var(--ease-standard);
-    }
-
-    .photo-card:hover {
-        transform: scale(1.02);
-        z-index: 5;
-        border-radius: var(--radius-xl);
-        outline: 2px solid var(--accent-subtle);
-        outline-offset: -2px;
-    }
-
-    .photo-card:active {
-        transform: scale(0.98);
-    }
-
-    /* ── Photo Thumb Container ── */
-    .photo-thumb {
-        position: relative;
-        width: 100%;
-        height: 100%;
-        overflow: hidden;
-        border-radius: inherit;
-        background: var(--md-sys-color-surface-container-high);
-    }
-
-    /* ── Lazy Photo ── */
-    .photo-card .lazy-photo {
-        width: 100%;
-        height: 100%;
-        object-fit: cover;
-        display: block;
-        transition: opacity var(--duration-base) var(--ease-standard);
-        position: relative;
-        z-index: 1;
-    }
-
-    /* ── Placeholder / Fallback Shimmer ── */
-    .placeholder {
-        position: absolute;
-        inset: 0;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        background: linear-gradient(
-            110deg,
-            var(--md-sys-color-surface-container-high) 8%,
-            var(--md-sys-color-surface-container-highest) 18%,
-            var(--md-sys-color-surface-container-high) 33%
-        );
-        background-size: 200% 100%;
-        animation: shimmer 1.5s linear infinite;
-        transition: opacity var(--duration-base) var(--ease-standard);
-    }
-
-    .photo-card:global(.img-loaded) .placeholder,
-    .mosaic-photo:global(.img-loaded) .placeholder,
-    :global(.mosaic-photo .lazy-photo[src]:not([src=""])) ~ .placeholder {
-        opacity: 0;
-        pointer-events: none;
-        animation: none;
-    }
-
-    .placeholder-icon {
-        color: var(--text-quaternary);
-        opacity: 0.5;
-    }
-
-    .placeholder-icon :global(svg) {
-        width: 24px;
-        height: 24px;
-    }
-
-    /* ── Badges (no backdrop-filter — solid bg for perf) ── */
-    .badge-video {
-        position: absolute;
-        bottom: 8px;
-        left: 8px;
-        background: var(--md-sys-color-surface-container-high);
-        border-radius: var(--radius-full);
-        padding: 4px 8px;
-        font-size: 11px;
-        color: var(--md-sys-color-on-surface);
-        z-index: 3;
-    }
-
-    .badge-fav {
-        position: absolute;
-        top: 8px;
-        right: 8px;
-        background: var(--md-sys-color-surface-container-high);
-        border-radius: var(--radius-full);
-        padding: 4px;
-        z-index: 3;
-    }
-
-    /* Compact mode */
-    .layout-compact {
-        padding: 2px;
-    }
-
-    .layout-compact .photo-grid {
-        gap: 2px;
-    }
-
-    .layout-compact .photo-card {
-        border-radius: var(--radius-xs);
-    }
-
-    .layout-compact .photo-card:hover {
-        border-radius: var(--radius-sm);
-    }
-
-    .layout-compact .date-header-pill {
-        padding: 4px 12px;
-    }
-
-    /* ── List Mode Layout ── */
-    .layout-list .photo-grid {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-    }
-
-    .layout-list .photo-card {
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        aspect-ratio: auto !important;
-        height: 72px;
-        padding: 8px;
-        background: var(--md-sys-color-surface-container-low);
-        border: 1px solid rgba(255, 255, 255, 0.04);
-        border-radius: var(--radius-md);
-        text-align: left;
-    }
-
-    .layout-list .photo-card:hover {
-        transform: scale(1.01);
-        z-index: 5;
-    }
-
-    .layout-list .photo-thumb {
-        width: 56px;
-        height: 56px;
-        flex-shrink: 0;
-        border-radius: var(--radius-sm);
-    }
-    
-    .list-details {
-        display: none;
-    }
-
-    .layout-list .list-details {
-        display: flex;
-        flex: 1;
-        margin-left: 16px;
-        margin-right: 16px;
-        flex-direction: row;
-        align-items: center;
-        justify-content: space-between;
-        min-width: 0;
-    }
-
-    .list-filename {
-        font-size: var(--text-base);
-        color: var(--text-primary);
-        font-weight: 500;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        flex: 1;
-        margin-right: 16px;
-    }
-
-    .list-meta {
-        font-size: var(--text-sm);
-        color: var(--text-secondary);
-        display: flex;
-        gap: 32px;
-        align-items: center;
-        flex-shrink: 0;
-    }
-
-    .list-size {
-        font-variant-numeric: tabular-nums;
-        width: 80px;
-        text-align: right;
-    }
-
-    .list-date {
-        min-width: 140px;
-    }
-
-    .layout-list .badge-video {
-        bottom: 12px;
-        left: 36px;
-        padding: 2px 4px;
-        font-size: 9px;
-    }
-
-    .layout-list .badge-fav {
-        top: 12px;
-        right: auto;
-        left: 44px;
-        padding: 2px;
-        transform: scale(0.8);
-    }
-
-    /* ── Expressive Mode — Justified Mosaic Layout ── */
-    .layout-expressive {
-        padding: 0;
-    }
-
-    /* Row entrance animation */
-    @keyframes photo-rise {
-        from { opacity: 0; transform: translateY(16px); }
-        to { opacity: 1; transform: translateY(0); }
-    }
-
-    /* Mosaic photo tiles (absolute positioned) */
-    .mosaic-photo {
-        overflow: hidden;
-        border-radius: 6px;
-        border: none;
-        padding: 0;
-        cursor: pointer;
-        background: var(--md-sys-color-surface-container, rgba(255,255,255,0.04));
-        animation: photo-rise 400ms cubic-bezier(0.2, 0, 0, 1) both;
-    }
-
-    @media (prefers-reduced-motion: reduce) {
-        .mosaic-photo {
-            animation: none;
-            opacity: 1;
-        }
-    }
-
-    .mosaic-photo .photo-thumb {
-        border-radius: 6px;
-        width: 100%;
-        height: 100%;
-    }
-
-    .mosaic-photo :global(.lazy-photo) {
-        object-fit: cover;
-        width: 100%;
-        height: 100%;
-        transition: transform 0.4s var(--ease-emphasized);
-    }
-
-    .mosaic-photo:hover {
-        z-index: 10;
-    }
-
-    .mosaic-photo:hover :global(.lazy-photo) {
-        transform: scale(1.03);
-    }
-
-    /* Cinematic gradient overlay on hover */
-    .mosaic-photo::after {
-        content: "";
-        position: absolute;
-        inset: 0;
-        background: linear-gradient(to top, rgba(0,0,0,0.25) 0%, transparent 40%);
-        opacity: 0;
-        transition: opacity 0.25s ease;
-        pointer-events: none;
-        border-radius: inherit;
-        z-index: 2;
-    }
-
-    .mosaic-photo:hover::after {
-        opacity: 1;
-    }
-
-    .mosaic-hero {
-        border-radius: 8px;
-    }
-
-    /* Mosaic entrance: fade-in on load */
-    .mosaic-photo :global(.lazy-photo) {
-        opacity: 0;
-        transition: opacity 0.3s var(--ease-emphasized-decel);
-    }
-
-    .mosaic-photo:global(.img-loaded) :global(.lazy-photo),
-    .mosaic-photo :global(.lazy-photo[src]:not([src=""])) {
-        opacity: 1;
-    }
-
-    /* ── No Results ── */
-    .no-results {
-        text-align: center;
-        padding: var(--sp-16) var(--sp-8);
-        animation: fadeIn var(--duration-base) var(--ease-emphasized-decel);
-    }
-
-    .no-results-text {
-        font-size: var(--text-lg);
-        font-weight: 600;
-        color: var(--text-secondary);
-        margin-bottom: var(--sp-2);
-    }
-
-    .no-results-hint {
-        font-size: var(--text-base);
-        color: var(--text-tertiary);
-    }
-
-    /* ── M3 Multi-Select ── */
-    .photo-card.selected {
-        outline: 3px solid var(--accent);
-        outline-offset: -3px;
-        border-radius: var(--radius-lg);
-    }
-
-    .select-checkbox {
-        position: absolute;
-        top: 6px;
-        left: 6px;
-        width: 22px;
-        height: 22px;
-        border-radius: var(--radius-full);
-        border: 2px solid rgba(255, 255, 255, 0.8);
-        background: rgba(0, 0, 0, 0.25);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        z-index: 5;
-        transition: all var(--duration-fast) var(--ease-standard);
-        pointer-events: none;
-    }
-
-    .select-checkbox.checked {
-        background: var(--accent);
-        border-color: var(--accent);
-    }
-
-    /* ── Load More ── */
-    .load-more-bar {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: var(--sp-3);
-        padding: var(--sp-8) 0;
-        position: sticky;
-        bottom: 0;
-    }
-
-    .load-more-spinner {
-        width: 22px;
-        height: 22px;
-        border-radius: 50%;
-        border: 2.5px solid var(--md-sys-color-outline-variant);
-        border-top-color: var(--accent);
-        animation: spin 0.8s linear infinite;
-    }
-
-    .load-more-text {
-        font-size: var(--text-sm);
-        color: var(--text-tertiary);
-        font-weight: 500;
-    }
-</style>

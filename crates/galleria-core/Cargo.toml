@@ -1,0 +1,35 @@
+[package]
+name = "galleria-core"
+version = "0.21.0"
+edition = "2021"
+rust-version = "1.78"
+description = "UI-agnostic Rust core for Galleria Expressive: LightCraft v0.21 GPU develop session, framing recipes, XMP & Lightroom catalog interop."
+
+[features]
+default = []
+# Enable LightCraft v0.21 AI subject/sky/object masking (SAM ONNX runtime)
+ai-masks = ["lightcraft-engine/sam"]
+# Enable LightCraft v0.21 neural denoise
+denoise = ["lightcraft-engine/denoise"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+bytemuck = "1"
+base64 = "0.22"
+
+# LightCraft v0.21 develop engine (https://github.com/storytold/lightcraft), MIT OR Apache-2.0.
+# Upgraded from v0.14.0 -> v0.21.0 (HDR mode, Lens Blur + AI focus, Point Color,
+# Process V4 film grain, 4x faster GPU median filter, Lightroom catalog ZIP import,
+# hot pixel removal, security budgets on presets/XMP/HEIF).
+# Consume from sibling checkout `../../../lightcraft/crates/*` (or switch to git = "https://github.com/storytold/lightcraft", tag = "v0.21.0").
+avif-serialize = "=0.8.9"
+lightcraft-engine = { path = "../../../lightcraft/crates/engine", default-features = false }
+lightcraft-gpu = { path = "../../../lightcraft/crates/gpu" }
+lightcraft-pipeline = { path = "../../../lightcraft/crates/pipeline" }
+lightcraft-develop = { path = "../../../lightcraft/crates/develop" }
+lightcraft-codecs = { path = "../../../lightcraft/crates/codecs" }
+lightcraft-raster = { path = "../../../lightcraft/crates/raster" }
+lightcraft-raw = { path = "../../../lightcraft/crates/raw" }
+lightcraft-meta = { path = "../../../lightcraft/crates/meta" }
+lightcraft-catalog = { path = "../../../lightcraft/crates/catalog" }

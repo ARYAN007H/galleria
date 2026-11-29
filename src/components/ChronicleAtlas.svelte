@@ -1,212 +1,210 @@
 <script lang="ts">
-    import { onMount } from "svelte";
-    import {
-        filters,
-        photos,
-        invokeCommand,
-        activeSection,
-    } from "../lib/store";
+    import { onMount } from 'svelte';
+    import { invokeCommand, filters, showChronicleAtlas, selectedPhoto, photos } from '../lib/store';
+    import { X, MapPin, Calendar } from 'lucide-svelte';
 
-    export let onClose: () => void = () => {};
-
-    interface MonthDensity {
-        year: number;
-        month: number;
+    interface TimelineBucket {
+        month_key: string;
         count: number;
     }
 
-    interface PhotoLocation {
+    interface PhotoPin {
         id: number;
-        gpsLat: number;
-        gpsLon: number;
+        filename: string;
+        title?: string;
+        location?: string;
+        lat: number;
+        lon: number;
+        path: string;
     }
 
-    let density: MonthDensity[] = [];
-    let locations: PhotoLocation[] = [];
-    let selectedYear: number | null = null;
-    let canvasEl: HTMLCanvasElement;
-    const monthNames = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
+    let density: TimelineBucket[] = [];
+    let locations: PhotoPin[] = [];
+    let chartCanvas: HTMLCanvasElement;
 
-    onMount(async () => {
-        try {
-            density = await invokeCommand<MonthDensity[]>("get_timeline_density", {
-                year: selectedYear,
-            });
-            locations = await invokeCommand<PhotoLocation[]>("get_photo_locations", {
-                limit: 1500,
-            });
-        } catch (e) {
-            console.warn("ChronicleAtlas load failed", e);
-        }
-        drawMap();
-    });
+    function resolveCssVar(name: string, fallback: string): string {
+        if (typeof window === 'undefined') return fallback;
+        const val = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+        return val || fallback;
+    }
 
-    $: if (canvasEl && locations.length) drawMap();
-
-    function drawMap() {
-        if (!canvasEl || !locations.length) return;
-        const ctx = canvasEl.getContext("2d");
+    function drawTimelineChart() {
+        if (!chartCanvas || density.length === 0) return;
+        const ctx = chartCanvas.getContext('2d');
         if (!ctx) return;
-        const w = canvasEl.width;
-        const h = canvasEl.height;
-        ctx.clearRect(0, 0, w, h);
-        ctx.fillStyle = "var(--md-sys-color-surface-container-low, #1a1a2e)";
-        ctx.fillRect(0, 0, w, h);
 
-        let minLat = 90,
-            maxLat = -90,
-            minLon = 180,
-            maxLon = -180;
-        for (const p of locations) {
-            minLat = Math.min(minLat, p.gpsLat);
-            maxLat = Math.max(maxLat, p.gpsLat);
-            minLon = Math.min(minLon, p.gpsLon);
-            maxLon = Math.max(maxLon, p.gpsLon);
-        }
-        const pad = 0.1;
-        const latSpan = (maxLat - minLat) || 1;
-        const lonSpan = (maxLon - minLon) || 1;
+        const dpr = window.devicePixelRatio || 1;
+        const cssW = chartCanvas.clientWidth || 640;
+        const cssH = chartCanvas.clientHeight || 150;
+        chartCanvas.width = Math.round(cssW * dpr);
+        chartCanvas.height = Math.round(cssH * dpr);
+        ctx.scale(dpr, dpr);
 
-        ctx.fillStyle = "var(--accent, #3b82f6)";
-        for (const p of locations) {
-            const x = ((p.gpsLon - minLon) / lonSpan) * (w - 20) + 10;
-            const y = (1 - (p.gpsLat - minLat) / latSpan) * (h - 20) + 10;
-            ctx.globalAlpha = 0.55;
+        ctx.clearRect(0, 0, cssW, cssH);
+
+        // Resolve actual computed colors (fixes Canvas2D invalid `var(--...)` bug!)
+        const accent = resolveCssVar('--accent', '#C9A25B');
+        const muted = resolveCssVar('--text-tertiary', '#6E6C66');
+        const border = resolveCssVar('--border-subtle', 'rgba(255,255,255,0.08)');
+
+        const maxVal = Math.max(1, ...density.map((d) => d.count));
+        const padX = 20;
+        const padTop = 18;
+        const padBottom = 28;
+        const chartH = cssH - padTop - padBottom;
+        const barSlot = (cssW - padX * 2) / density.length;
+        const barW = Math.min(44, Math.max(14, barSlot * 0.56));
+
+        // Baseline rule
+        ctx.strokeStyle = border;
+        ctx.beginPath();
+        ctx.moveTo(padX, cssH - padBottom);
+        ctx.lineTo(cssW - padX, cssH - padBottom);
+        ctx.stroke();
+
+        density.forEach((bucket, i) => {
+            const cx = padX + barSlot * i + barSlot / 2;
+            const h = Math.max(6, (bucket.count / maxVal) * chartH);
+            const y = cssH - padBottom - h;
+
+            ctx.fillStyle = accent;
             ctx.beginPath();
-            ctx.arc(x, y, 3, 0, Math.PI * 2);
+            ctx.roundRect(cx - barW / 2, y, barW, h, [4, 4, 0, 0]);
             ctx.fill();
+
+            ctx.fillStyle = muted;
+            ctx.font = '500 10px "JetBrains Mono", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillText(bucket.month_key, cx, cssH - 10);
+            ctx.fillText(String(bucket.count), cx, y - 5);
+        });
+    }
+
+    async function loadAtlasData() {
+        try {
+            density = (await invokeCommand<TimelineBucket[]>('get_timeline_density')) ?? [];
+            locations = (await invokeCommand<PhotoPin[]>('get_photo_locations')) ?? [];
+        } catch (err) {
+            console.error('Atlas load failed:', err);
         }
-        ctx.globalAlpha = 1;
+        requestAnimationFrame(drawTimelineChart);
     }
 
-    function selectMonth(year: number, month: number) {
-        filters.update((f) => ({
-            ...f,
-            selectedYear: year,
-            selectedMonth: month,
-        }));
-        activeSection.set("all");
-        onClose();
+    function openPin(pin: PhotoPin) {
+        const match = $photos.find((p) => p.id === pin.id);
+        if (match) {
+            selectedPhoto.set(match);
+            showChronicleAtlas.set(false);
+        }
     }
 
-    async function loadYear(year: number) {
-        selectedYear = year;
-        density = await invokeCommand<MonthDensity[]>("get_timeline_density", { year });
+    function filterByMonth(mk: string) {
+        const [y, m] = mk.split('-').map(Number);
+        filters.update((f) => ({ ...f, selectedYear: y || null, selectedMonth: m || null }));
+        showChronicleAtlas.set(false);
     }
+
+    function handleKeydown(e: KeyboardEvent) {
+        if (e.key === 'Escape') showChronicleAtlas.set(false);
+    }
+
+    onMount(() => {
+        loadAtlasData();
+    });
 </script>
 
-<div class="atlas-overlay" role="dialog" aria-label="Chronicle Atlas">
-    <header class="atlas-header">
-        <h2>Chronicle Atlas</h2>
-        <button class="close-btn" on:click={onClose} aria-label="Close">×</button>
-    </header>
-    <div class="atlas-body">
-        <section class="timeline-spine">
-            <h3>Timeline</h3>
-            <div class="density-bars">
-                {#each density as d}
-                    <button
-                        class="bar-wrap"
-                        title="{monthNames[d.month]} {d.year} — {d.count}"
-                        on:click={() => selectMonth(d.year, d.month)}
-                    >
-                        <div
-                            class="bar"
-                            style="height: {Math.min(100, d.count)}px"
-                        ></div>
-                        <span class="bar-label">{monthNames[d.month]}</span>
-                    </button>
-                {/each}
+<svelte:window on:keydown={handleKeydown} />
+
+<div
+    class="fixed inset-0 z-[960] flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
+    role="dialog"
+    aria-modal="true"
+    aria-label="Chronicle Atlas"
+>
+    <div
+        class="flex max-h-[86vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border shadow-2xl"
+        style="background: var(--bg-elevated); border-color: var(--border-default);"
+    >
+        <header
+            class="flex items-center justify-between border-b px-6 py-4"
+            style="border-color: var(--border-subtle);"
+        >
+            <div>
+                <h2 class="font-display text-lg font-medium" style="color: var(--text-primary);">
+                    Chronicle Atlas
+                </h2>
+                <p class="font-mono-tech text-[11px]" style="color: var(--text-tertiary);">
+                    Temporal Cadence & Geographic Field Notes · {locations.length} Mapped Works
+                </p>
             </div>
-        </section>
-        <section class="map-panel">
-            <h3>Places ({locations.length} geotagged)</h3>
-            <canvas bind:this={canvasEl} width="400" height="220" class="map-canvas"
-            ></canvas>
-        </section>
+            <button
+                type="button"
+                class="rounded-md p-1.5 opacity-75 hover:opacity-100"
+                style="color: var(--text-secondary);"
+                aria-label="Close Atlas"
+                on:click={() => showChronicleAtlas.set(false)}
+            >
+                <X size={16} />
+            </button>
+        </header>
+
+        <div class="flex-1 space-y-6 overflow-y-auto p-6">
+            <!-- Timeline Cadence -->
+            <section>
+                <div class="mb-3 flex items-center justify-between">
+                    <span class="flex items-center gap-1.5 font-mono-tech text-[11px] uppercase tracking-[0.14em]" style="color: var(--text-tertiary);">
+                        <Calendar size={12} /> Capture Timeline
+                    </span>
+                    <div class="flex flex-wrap gap-2">
+                        {#each density as d (d.month_key)}
+                            <button
+                                type="button"
+                                class="font-mono-tech text-[11px] hover:underline"
+                                style="color: var(--accent-text);"
+                                on:click={() => filterByMonth(d.month_key)}
+                            >
+                                {d.month_key} ({d.count})
+                            </button>
+                        {/each}
+                    </div>
+                </div>
+                <div
+                    class="rounded-lg border p-3"
+                    style="background: var(--bg-surface); border-color: var(--border-subtle);"
+                >
+                    <canvas bind:this={chartCanvas} class="h-40 w-full" />
+                </div>
+            </section>
+
+            <!-- Field Locations -->
+            <section>
+                <div class="mb-3 flex items-center gap-1.5 font-mono-tech text-[11px] uppercase tracking-[0.14em]" style="color: var(--text-tertiary);">
+                    <MapPin size={12} /> Geographic Coordinates
+                </div>
+                <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                    {#each locations as pin (pin.id)}
+                        <button
+                            type="button"
+                            class="flex items-center gap-3 rounded-lg border p-2.5 text-left transition-colors hover:opacity-90"
+                            style="background: var(--bg-surface); border-color: var(--border-subtle);"
+                            on:click={() => openPin(pin)}
+                        >
+                            <img src={pin.path} alt={pin.title || pin.filename} class="h-11 w-14 shrink-0 rounded object-cover" />
+                            <div class="min-w-0">
+                                <p class="truncate text-xs font-medium" style="color: var(--text-primary);">
+                                    {pin.title || pin.filename}
+                                </p>
+                                <p class="truncate text-[11px]" style="color: var(--text-secondary);">
+                                    {pin.location || 'Field Location'}
+                                </p>
+                                <p class="font-mono-tech text-[10px]" style="color: var(--text-tertiary);">
+                                    {pin.lat.toFixed(2)}°, {pin.lon.toFixed(2)}°
+                                </p>
+                            </div>
+                        </button>
+                    {/each}
+                </div>
+            </section>
+        </div>
     </div>
 </div>
-
-<style>
-    .atlas-overlay {
-        position: absolute;
-        inset: 0;
-        z-index: 30;
-        background: var(--md-sys-color-surface);
-        display: flex;
-        flex-direction: column;
-        padding: var(--sp-4);
-    }
-
-    .atlas-header {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        margin-bottom: var(--sp-4);
-    }
-
-    .atlas-header h2 {
-        font-size: var(--text-xl);
-        font-weight: 700;
-    }
-
-    .close-btn {
-        width: 40px;
-        height: 40px;
-        border-radius: var(--radius-full);
-        font-size: 24px;
-        line-height: 1;
-        color: var(--text-secondary);
-    }
-
-    .atlas-body {
-        flex: 1;
-        overflow: auto;
-        display: grid;
-        gap: var(--sp-6);
-    }
-
-    @media (min-width: 768px) {
-        .atlas-body {
-            grid-template-columns: 1fr 1fr;
-        }
-    }
-
-    .density-bars {
-        display: flex;
-        align-items: flex-end;
-        gap: var(--sp-2);
-        min-height: 120px;
-        padding-top: var(--sp-4);
-    }
-
-    .bar-wrap {
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        gap: var(--sp-1);
-    }
-
-    .bar {
-        width: 20px;
-        min-height: 4px;
-        background: var(--accent);
-        border-radius: var(--radius-sm) var(--radius-sm) 0 0;
-        transition: height 0.2s;
-    }
-
-    .bar-label {
-        font-size: 10px;
-        color: var(--text-secondary);
-    }
-
-    .map-canvas {
-        width: 100%;
-        max-width: 100%;
-        border-radius: var(--radius-lg);
-        border: 1px solid var(--md-sys-color-outline-variant);
-    }
-</style>

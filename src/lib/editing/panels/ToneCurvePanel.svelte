@@ -7,18 +7,16 @@
 
     export let adjustments: AdjustmentState;
     export let histogramData: HistogramData | null = null;
-    export let expanded: boolean = false;
 
     const dispatch = createEventDispatcher<{ change: Partial<AdjustmentState>; scrub: Partial<AdjustmentState> }>();
 
-    let activeChannel: 'rgb' | 'r' | 'g' | 'b' = 'rgb';
     $: activeChannel = adjustments.toneCurveChannel;
 
     const channels: { id: 'rgb' | 'r' | 'g' | 'b'; label: string; color: string }[] = [
-        { id: 'rgb', label: 'RGB', color: '#fff' },
-        { id: 'r', label: 'R', color: '#ef4444' },
-        { id: 'g', label: 'G', color: '#22c55e' },
-        { id: 'b', label: 'B', color: '#3b82f6' },
+        { id: 'rgb', label: 'RGB', color: '#F3F4F6' },
+        { id: 'r', label: 'R', color: '#EF4444' },
+        { id: 'g', label: 'G', color: '#22C55E' },
+        { id: 'b', label: 'B', color: '#3B82F6' },
     ];
 
     function getPoints(ch: string): ToneCurvePoint[] {
@@ -74,154 +72,58 @@
             toneCurveR: [{ x: 0, y: 0 }, { x: 255, y: 255 }],
             toneCurveG: [{ x: 0, y: 0 }, { x: 255, y: 255 }],
             toneCurveB: [{ x: 0, y: 0 }, { x: 255, y: 255 }],
+            tcParametricHighlights: 0,
+            tcParametricLights: 0,
+            tcParametricDarks: 0,
+            tcParametricShadows: 0,
         });
     }
-
-    function toggle() { expanded = !expanded; }
 </script>
 
-<script context="module">
-    import { slide } from 'svelte/transition';
-</script>
+<div class="space-y-3">
+    <div class="flex items-center justify-between gap-2">
+        <div class="grid flex-1 grid-cols-4 gap-1">
+            {#each channels as ch}
+                <button
+                    type="button"
+                    class="rounded-lg border py-1 font-mono-tech text-[11px] font-semibold transition-all"
+                    style="border-color: {activeChannel === ch.id ? ch.color : 'var(--border-subtle)'}; color: {ch.color}; opacity: {activeChannel === ch.id ? 1 : 0.55}; background: {activeChannel === ch.id ? 'var(--bg-elevated)' : 'transparent'};"
+                    on:click={() => setChannel(ch.id)}
+                >
+                    {ch.label}
+                </button>
+            {/each}
+        </div>
+        <button
+            type="button"
+            class="shrink-0 text-[11px] font-medium opacity-70 hover:opacity-100"
+            style="color: var(--accent-text);"
+            on:click={resetPanel}
+        >
+            Reset
+        </button>
+    </div>
 
-<div class="panel-card">
-    <button class="panel-header" on:click={toggle}>
-        <span class="panel-icon">⟋</span>
-        <span class="panel-title">Tone Curve</span>
-        <button class="reset-btn" on:click|stopPropagation={resetPanel} title="Reset Curves">↺</button>
-        <span class="expand-icon" class:rotated={expanded}>▾</span>
-    </button>
-    {#if expanded}
-        <div class="panel-body" transition:slide|local={{ duration: 250 }}>
-            <div class="channel-tabs">
-                {#each channels as ch}
-                    <button
-                        class="ch-tab"
-                        class:active={activeChannel === ch.id}
-                        style="--ch-color: {ch.color}"
-                        on:click={() => setChannel(ch.id)}
-                    >{ch.label}</button>
-                {/each}
-            </div>
+    <ToneCurve
+        points={getPoints(activeChannel)}
+        channel={activeChannel}
+        {histogramData}
+        on:change={onCurveChange}
+    />
 
-            <ToneCurve
-                points={getPoints(activeChannel)}
-                channel={activeChannel}
-                {histogramData}
-                on:change={onCurveChange}
-            />
+    <div class="grid grid-cols-4 gap-1.5">
+        <button type="button" class="rounded-lg py-1.5 text-[11px] font-medium transition-opacity hover:opacity-90" style="background: var(--bg-elevated); color: var(--text-secondary);" on:click={() => applyPreset('linear')}>Linear</button>
+        <button type="button" class="rounded-lg py-1.5 text-[11px] font-medium transition-opacity hover:opacity-90" style="background: var(--bg-elevated); color: var(--text-secondary);" on:click={() => applyPreset('medium')}>Medium</button>
+        <button type="button" class="rounded-lg py-1.5 text-[11px] font-medium transition-opacity hover:opacity-90" style="background: var(--bg-elevated); color: var(--text-secondary);" on:click={() => applyPreset('strong')}>Strong</button>
+        <button type="button" class="rounded-lg py-1.5 text-[11px] font-medium transition-opacity hover:opacity-90" style="background: var(--bg-elevated); color: var(--text-secondary);" on:click={() => applyPreset('faded')}>Faded</button>
+    </div>
 
-            <div class="preset-row">
-                <button class="preset-btn" on:click={() => applyPreset('linear')}>Linear</button>
-                <button class="preset-btn" on:click={() => applyPreset('medium')}>Medium</button>
-                <button class="preset-btn" on:click={() => applyPreset('strong')}>Strong</button>
-                <button class="preset-btn" on:click={() => applyPreset('faded')}>Faded</button>
-            </div>
-
-            <!-- Parametric Sliders -->
-            {#if activeChannel === 'rgb'}
-                <div class="parametric-section">
-                    <SliderRow label="Highlights" value={adjustments.tcParametricHighlights} min={-100} max={100} defaultValue={0} on:change={(e) => dispatch('change', { tcParametricHighlights: e.detail })} on:scrub={(e) => dispatch('scrub', { tcParametricHighlights: e.detail })} />
-                    <SliderRow label="Lights" value={adjustments.tcParametricLights} min={-100} max={100} defaultValue={0} on:change={(e) => dispatch('change', { tcParametricLights: e.detail })} on:scrub={(e) => dispatch('scrub', { tcParametricLights: e.detail })} />
-                    <SliderRow label="Darks" value={adjustments.tcParametricDarks} min={-100} max={100} defaultValue={0} on:change={(e) => dispatch('change', { tcParametricDarks: e.detail })} on:scrub={(e) => dispatch('scrub', { tcParametricDarks: e.detail })} />
-                    <SliderRow label="Shadows" value={adjustments.tcParametricShadows} min={-100} max={100} defaultValue={0} on:change={(e) => dispatch('change', { tcParametricShadows: e.detail })} on:scrub={(e) => dispatch('scrub', { tcParametricShadows: e.detail })} />
-                </div>
-            {/if}
+    {#if activeChannel === 'rgb'}
+        <div class="space-y-0.5 border-t pt-2.5" style="border-color: var(--border-subtle);">
+            <SliderRow label="Highlights" value={adjustments.tcParametricHighlights} min={-100} max={100} defaultValue={0} on:change={(e) => dispatch('change', { tcParametricHighlights: e.detail })} on:scrub={(e) => dispatch('scrub', { tcParametricHighlights: e.detail })} />
+            <SliderRow label="Lights" value={adjustments.tcParametricLights} min={-100} max={100} defaultValue={0} on:change={(e) => dispatch('change', { tcParametricLights: e.detail })} on:scrub={(e) => dispatch('scrub', { tcParametricLights: e.detail })} />
+            <SliderRow label="Darks" value={adjustments.tcParametricDarks} min={-100} max={100} defaultValue={0} on:change={(e) => dispatch('change', { tcParametricDarks: e.detail })} on:scrub={(e) => dispatch('scrub', { tcParametricDarks: e.detail })} />
+            <SliderRow label="Shadows" value={adjustments.tcParametricShadows} min={-100} max={100} defaultValue={0} on:change={(e) => dispatch('change', { tcParametricShadows: e.detail })} on:scrub={(e) => dispatch('scrub', { tcParametricShadows: e.detail })} />
         </div>
     {/if}
 </div>
-
-<style>
-    .panel-card {
-        background: var(--md-sys-color-surface-container, #22222a);
-        border-radius: 16px;
-        overflow: hidden;
-        margin-bottom: 8px;
-    }
-
-    .panel-header {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        width: 100%;
-        padding: 12px 14px;
-        background: none;
-        border: none;
-        color: var(--md-sys-color-on-surface, rgba(255,255,255,0.85));
-        cursor: pointer;
-        transition: background 150ms ease;
-    }
-
-    .panel-header:hover { background: rgba(255,255,255,0.04); }
-    .panel-icon { font-size: 16px; width: 20px; text-align: center; }
-    .panel-title { flex: 1; text-align: left; font-family: 'Instrument Sans', sans-serif; font-size: 14px; font-weight: 600; }
-    .reset-btn { width: 24px; height: 24px; border-radius: 8px; background: transparent; border: none; color: rgba(255,255,255,0.4); font-size: 14px; cursor: pointer; opacity: 0; transition: opacity 150ms; }
-    .panel-header:hover .reset-btn { opacity: 1; }
-    .reset-btn:hover { background: rgba(255,255,255,0.08); color: rgba(255,255,255,0.8); }
-    .expand-icon { font-size: 12px; color: rgba(255,255,255,0.4); transition: transform 250ms cubic-bezier(0.2, 0, 0, 1); }
-    .expand-icon.rotated { transform: rotate(0deg); }
-    .expand-icon:not(.rotated) { transform: rotate(-90deg); }
-
-    .panel-body { padding: 0 14px 14px; }
-
-    .channel-tabs {
-        display: flex;
-        gap: 4px;
-        margin-bottom: 8px;
-    }
-
-    .ch-tab {
-        flex: 1;
-        padding: 5px 0;
-        border-radius: 8px;
-        font-family: 'DM Mono', monospace;
-        font-size: 11px;
-        font-weight: 600;
-        color: var(--ch-color);
-        background: transparent;
-        border: 1px solid rgba(255,255,255,0.08);
-        cursor: pointer;
-        opacity: 0.5;
-        transition: opacity 150ms, background 150ms;
-    }
-
-    .ch-tab.active {
-        opacity: 1;
-        background: color-mix(in srgb, var(--ch-color) 12%, transparent);
-        border-color: var(--ch-color);
-    }
-
-    .preset-row {
-        display: flex;
-        gap: 4px;
-        margin-top: 8px;
-    }
-
-    .preset-btn {
-        flex: 1;
-        padding: 5px 0;
-        border-radius: 8px;
-        background: var(--md-sys-color-surface-container-high, rgba(255,255,255,0.08));
-        border: none;
-        color: rgba(255,255,255,0.6);
-        font-family: 'Instrument Sans', sans-serif;
-        font-size: 10px;
-        font-weight: 500;
-        cursor: pointer;
-        transition: background 150ms, color 150ms;
-    }
-
-    .preset-btn:hover {
-        background: rgba(255,255,255,0.12);
-        color: rgba(255,255,255,0.9);
-    }
-
-    .parametric-section {
-        margin-top: 16px;
-        padding-top: 12px;
-        border-top: 1px solid rgba(255,255,255,0.06);
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-    }
-</style>

@@ -16,7 +16,8 @@
         "forceConsistentCasingInFileNames": true,
         "types": [
             "svelte",
-            "vite/client"
+            "vite/client",
+            "node"
         ],
         "verbatimModuleSyntax": true,
         "isolatedModules": true

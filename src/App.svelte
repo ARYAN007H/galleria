@@ -1,260 +1,168 @@
 <script lang="ts">
-    import { onMount } from "svelte";
+    import { onMount } from 'svelte';
     import {
-        appSettings,
+        photos,
+        filteredPhotos,
         selectedPhoto,
-        isIndexing,
-        showSettings,
-        showEditor,
+        activeWorkspace,
+        activeAtelierPhoto,
+        exhibitionIndex,
+        showChronicleAtlas,
+        showCuratorDesk,
+        showSurveyCompare,
+        surveyPhotoIds,
+        selectedPhotoIds,
+        setPhotoRating,
+        togglePhotoFlag,
         initAutoScan,
         loadTags,
         loadAlbums,
-        toggleMultiSelect,
-        activeSection,
-    } from "./lib/store";
-    import Toolbar from "./components/Toolbar.svelte";
-    import Sidebar from "./components/Sidebar.svelte";
-    import PhotoGrid from "./components/PhotoGrid.svelte";
-    import DetailView from "./components/DetailView.svelte";
-    import EmptyState from "./components/EmptyState.svelte";
-    import SettingsPanel from "./components/SettingsPanel.svelte";
-    import BottomPill from "./components/BottomPill.svelte";
-    import BatchActionBar from "./components/BatchActionBar.svelte";
-    import PhotoEditor from "./components/PhotoEditor.svelte";
-    import AlbumView from "./components/AlbumView.svelte";
-    import FullBleedPreview from "./components/FullBleedPreview.svelte";
-    import { longPressPhoto } from "./components/PhotoGrid.svelte";
-    import { ambientColor } from "./lib/ambientColor";
-    import { photos, libraryPath } from "./lib/store";
-    import IntentRail from "./components/IntentRail.svelte";
-    import ChronicleAtlas from "./components/ChronicleAtlas.svelte";
-    import CuratorDesk from "./components/CuratorDesk.svelte";
-    import {
-        showChronicleAtlas,
-        showCuratorDesk,
-    } from "./lib/store";
+        type Photo,
+        type StudioWorkspace,
+    } from './lib/store';
 
-    $: isDarkMode = $appSettings.theme === "dark";
+    import BottomPill from './components/BottomPill.svelte';
+    import PhotoGrid from './components/PhotoGrid.svelte';
+    import DetailView from './components/DetailView.svelte';
+    import PhotoEditor from './components/PhotoEditor.svelte';
+    import FrameAtelier from './components/FrameAtelier.svelte';
+    import StoryboardStudio from './components/StoryboardStudio.svelte';
+    import ExhibitionMode from './components/ExhibitionMode.svelte';
+    import SettingsPanel from './components/SettingsPanel.svelte';
+    import ChronicleAtlas from './components/ChronicleAtlas.svelte';
+    import CuratorDesk from './components/CuratorDesk.svelte';
+    import SurveyCompareModal from './components/SurveyCompareModal.svelte';
+    import BatchSyncModal from './components/BatchSyncModal.svelte';
+    import AppModalHost from './components/AppModalHost.svelte';
 
-    onMount(() => {
-        console.log("App mounted");
-        initAutoScan();
-        loadTags();
-        loadAlbums();
+    let darkroomPhoto: Photo | null = null;
+
+    $: activeDarkroomPhoto = darkroomPhoto ?? $selectedPhoto ?? $photos[0] ?? null;
+    $: currentAtelierPhoto = $activeAtelierPhoto ?? darkroomPhoto ?? $selectedPhoto ?? $photos[0] ?? null;
+
+    function openDarkroom(photo: Photo) {
+        darkroomPhoto = photo;
+        selectedPhoto.set(null);
+        activeWorkspace.set('darkroom');
+    }
+
+    function openAtelier(photo: Photo) {
+        activeAtelierPhoto.set(photo);
+        selectedPhoto.set(null);
+        activeWorkspace.set('atelier');
+    }
+
+    function startExhibition(index: number) {
+        exhibitionIndex.set(index);
+        selectedPhoto.set(null);
+        activeWorkspace.set('exhibition');
+    }
+
+    function handleWorkspaceSwitch(e: CustomEvent<StudioWorkspace>) {
+        const next = e.detail;
+        selectedPhoto.set(null);
+        if (next === 'darkroom' && !darkroomPhoto && $photos[0]) {
+            darkroomPhoto = $photos[0];
+        }
+        if (next === 'atelier' && !$activeAtelierPhoto && $photos[0]) {
+            activeAtelierPhoto.set(darkroomPhoto ?? $photos[0]);
+        }
+        activeWorkspace.set(next);
+    }
+
+    function handleGlobalKeydown(e: KeyboardEvent) {
+        if (
+            e.target instanceof HTMLInputElement ||
+            e.target instanceof HTMLTextAreaElement ||
+            e.target instanceof HTMLSelectElement
+        ) {
+            return;
+        }
+        if ($activeWorkspace === 'gallery' && !$selectedPhoto) {
+            const firstSelected = Array.from($selectedPhotoIds)[0];
+            if (e.key.toLowerCase() === 's' && !e.metaKey && !e.ctrlKey) {
+                const ids = Array.from($selectedPhotoIds);
+                surveyPhotoIds.set(
+                    ids.length >= 2 ? ids.slice(0, 4) : $filteredPhotos.slice(0, 2).map((p) => p.id),
+                );
+                showSurveyCompare.set(true);
+            } else if (firstSelected) {
+                if (e.key.toLowerCase() === 'p') togglePhotoFlag(firstSelected, 'pick');
+                else if (e.key.toLowerCase() === 'x') togglePhotoFlag(firstSelected, 'reject');
+                else if (e.key >= '1' && e.key <= '5') setPhotoRating(firstSelected, Number(e.key));
+            }
+        }
+    }
+
+    onMount(async () => {
+        await initAutoScan();
+        await Promise.all([loadTags(), loadAlbums()]);
     });
-
-    $: isExpressive = $appSettings.layoutMode === "expressive";
-    $: showSidebar = $appSettings.showSidebar && !isExpressive;
-
-    $: if (typeof document !== "undefined") {
-        document.body.setAttribute(
-            "data-perf-mode",
-            String($appSettings.performanceMode),
-        );
-        document.body.setAttribute(
-            "data-expressive-tier",
-            $appSettings.expressiveTier || "balanced",
-        );
-    }
-
-    $: useMosaic =
-        $appSettings.expressiveTier === "full" ||
-        ($appSettings.expressiveTier === "balanced" &&
-            $appSettings.layoutMode === "expressive");
-
-    // Keyboard shortcuts
-    function handleKeydown(e: KeyboardEvent) {
-        // Escape to close detail view or settings
-        if (e.key === "Escape") {
-            if ($showSettings) {
-                showSettings.set(false);
-                return;
-            }
-            if ($selectedPhoto) {
-                selectedPhoto.set(null);
-                return;
-            }
-        }
-        // Cmd/Ctrl + , for settings
-        if ((e.metaKey || e.ctrlKey) && e.key === ",") {
-            e.preventDefault();
-            showSettings.update((v) => !v);
-        }
-        // Cmd/Ctrl + F for search focus
-        if ((e.metaKey || e.ctrlKey) && e.key === "f") {
-            e.preventDefault();
-            const searchInput = document.querySelector(
-                ".search-input",
-            ) as HTMLInputElement;
-            if (searchInput) searchInput.focus();
-        }
-        // Cmd/Ctrl + Shift + A for multi-select
-        if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key === "A") {
-            e.preventDefault();
-            toggleMultiSelect();
-        }
-    }
 </script>
 
-<svelte:window on:keydown={handleKeydown} />
+<svelte:window on:keydown={handleGlobalKeydown} />
 
 <div
-    class="app-shell"
-    class:dark={isDarkMode}
-    style="--ambient-r: {$ambientColor.r}; --ambient-g: {$ambientColor.g}; --ambient-b: {$ambientColor.b};"
+    class="relative flex h-screen w-screen flex-col overflow-hidden"
+    style="background: var(--bg-base); color: var(--text-primary);"
 >
-    <Toolbar />
-
-    <div class="app-body">
-        {#if showSidebar}
-            <Sidebar />
+    <main class="relative min-h-0 flex-1 overflow-hidden">
+        {#if $activeWorkspace === 'gallery'}
+            <PhotoGrid
+                on:openDetail={(e) => selectedPhoto.set(e.detail)}
+                on:openDarkroom={(e) => openDarkroom(e.detail)}
+                on:openAtelier={(e) => openAtelier(e.detail)}
+                on:startExhibition={(e) => startExhibition(e.detail)}
+            />
+        {:else if $activeWorkspace === 'darkroom' && activeDarkroomPhoto}
+            <PhotoEditor
+                photo={activeDarkroomPhoto}
+                on:close={() => activeWorkspace.set('gallery')}
+                on:selectPhoto={(e) => (darkroomPhoto = e.detail)}
+                on:openAtelier={(e) => openAtelier(e.detail)}
+            />
+        {:else if $activeWorkspace === 'atelier' && currentAtelierPhoto}
+            <FrameAtelier
+                photo={currentAtelierPhoto}
+                on:selectPhoto={(e) => activeAtelierPhoto.set(e.detail)}
+                on:openDarkroom={(e) => openDarkroom(e.detail)}
+            />
+        {:else if $activeWorkspace === 'storyboards'}
+            <StoryboardStudio />
+        {:else if $activeWorkspace === 'exhibition'}
+            <ExhibitionMode
+                on:openDarkroom={(e) => openDarkroom(e.detail)}
+                on:openAtelier={(e) => openAtelier(e.detail)}
+            />
         {/if}
+    </main>
 
-        <main
-            class="app-main"
-            class:has-pill={isExpressive}
-            class:expressive-main={isExpressive}
-        >
-            {#if $activeSection === "albums"}
-                <AlbumView />
-            {:else if !$libraryPath}
-                <EmptyState />
-            {:else if $isIndexing}
-                <div class="indexing-state">
-                    <div class="indexing-spinner"></div>
-                    <p class="indexing-text">Scanning your photos...</p>
-                    <p class="indexing-subtext">
-                        This may take a moment for large libraries
-                    </p>
-                </div>
-            {:else if $photos.length === 0}
-                <EmptyState />
-            {:else if $showChronicleAtlas}
-                <ChronicleAtlas onClose={() => showChronicleAtlas.set(false)} />
-            {:else if $showCuratorDesk}
-                <CuratorDesk onClose={() => showCuratorDesk.set(false)} />
-            {:else}
-                <PhotoGrid useMosaic={useMosaic} />
-            {/if}
-        </main>
-    </div>
+    <!-- Simple Floating Material 3 Expressive Navigation Pill -->
+    <BottomPill on:switchWorkspace={handleWorkspaceSwitch} />
 
-    <IntentRail />
+    <!-- Overlays & Studio Modals -->
+    <DetailView
+        on:close={() => selectedPhoto.set(null)}
+        on:openDarkroom={(e) => openDarkroom(e.detail)}
+        on:openAtelier={(e) => openAtelier(e.detail)}
+        on:startExhibition={(e) => startExhibition(e.detail)}
+    />
 
-    {#if isExpressive}
-        <!-- Keep BottomPill but we might need to change its styling to match the new mobile nav -->
-        <BottomPill />
+    <SettingsPanel />
+
+    {#if $showChronicleAtlas}
+        <ChronicleAtlas />
     {/if}
 
-    {#if $selectedPhoto}
-        <DetailView />
+    {#if $showCuratorDesk}
+        <CuratorDesk />
     {/if}
 
-    {#if $showSettings}
-        <SettingsPanel />
-    {/if}
+    <SurveyCompareModal
+        on:develop={(e) => openDarkroom(e.detail)}
+        on:frame={(e) => openAtelier(e.detail)}
+    />
 
-    {#if $showEditor && $selectedPhoto}
-        <PhotoEditor onClose={() => showEditor.set(false)} />
-    {/if}
-
-    <BatchActionBar />
-
-    <!-- Long-press full-bleed preview -->
-    {#if $longPressPhoto}
-        <FullBleedPreview photo={$longPressPhoto} visible={true} />
-    {/if}
+    <BatchSyncModal />
+    <AppModalHost />
 </div>
-
-<style>
-    /* ── M3 App Shell ── */
-    .app-shell {
-        height: 100vh;
-        overflow: hidden;
-        display: flex;
-        flex-direction: column;
-        background: var(--bg-app);
-        color: var(--text-primary);
-        transition: background var(--duration-base) var(--ease-standard);
-    }
-
-    .app-body {
-        flex: 1;
-        min-height: 0; /* allow flex children to shrink & scroll */
-        width: 100%;
-        display: flex;
-        gap: var(--sp-3);
-        padding: var(--sp-3);
-        padding-bottom: 80px; /* space for mobile nav */
-    }
-
-    @media (min-width: 768px) {
-        .app-body {
-            gap: var(--sp-4);
-            padding: var(--sp-2) var(--sp-4);
-            padding-bottom: var(--sp-2);
-        }
-    }
-
-    .app-main {
-        flex: 1;
-        min-height: 0; /* critical: allows flex children to scroll */
-        overflow: hidden;
-        background: var(--md-sys-color-surface-container-low);
-        border-radius: var(--radius-2xl);
-        border: 1px solid var(--md-sys-color-outline-variant);
-        box-shadow: var(--shadow-md);
-        display: flex;
-        flex-direction: column;
-        position: relative;
-        transition:
-            background var(--duration-base) var(--ease-standard),
-            box-shadow var(--duration-base) var(--ease-standard);
-    }
-
-    /* Expressive mode: edge-to-edge immersive with ambient color */
-    .app-main.expressive-main {
-        border: none;
-        border-radius: var(--radius-lg);
-        box-shadow: none;
-        background: rgb(var(--ambient-r, 18), var(--ambient-g, 18), var(--ambient-b, 30));
-        transition: background 800ms ease;
-    }
-
-    /* ── M3 Indexing State ── */
-    .indexing-state {
-        flex: 1;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-        gap: var(--sp-4);
-        animation: fadeIn var(--duration-slow) var(--ease-emphasized-decel);
-    }
-
-    .indexing-spinner {
-        width: 36px;
-        height: 36px;
-        border-radius: 50%;
-        border: 3px solid var(--md-sys-color-outline-variant);
-        border-top-color: var(--accent);
-        animation: spin 0.8s linear infinite;
-    }
-
-    @keyframes spin {
-        to {
-            transform: rotate(360deg);
-        }
-    }
-
-    .indexing-text {
-        font-size: var(--text-md);
-        font-weight: 600;
-        color: var(--text-primary);
-    }
-
-    .indexing-subtext {
-        font-size: var(--text-sm);
-        color: var(--text-secondary);
-    }
-</style>

@@ -1,5 +1,5 @@
-// ── Editing Adjustment State ──
-// Type definitions and defaults for all editing parameters
+// ── Editing Adjustment State (LightCraft v0.21 Parity) ──
+// Type definitions, defaults, and curated film recipes for all develop parameters.
 
 import { toDevelopSettings } from './developSettings';
 
@@ -20,9 +20,95 @@ export interface ColorWheelState {
     luminance: number;  // -100 to 100
 }
 
+export interface PointColorSwatch {
+    id: string;
+    name: string;
+    enabled: boolean;
+    /** Target hue in degrees (0-360) */
+    srcHue: number;
+    /** Target saturation (0-100) */
+    srcSat: number;
+    /** Target luminance (0-100) */
+    srcLum: number;
+    /** Hue shift (-100 to 100) */
+    hueShift: number;
+    /** Saturation shift (-100 to 100) */
+    satShift: number;
+    /** Luminance shift (-100 to 100) */
+    lumShift: number;
+    /** Tolerance range (10-100) */
+    range: number;
+}
+
+export interface HealSpot {
+    id: string;
+    mode: 'heal' | 'clone';
+    /** Normalized target coordinates [0..1] */
+    x: number;
+    y: number;
+    /** Normalized source patch coordinates [0..1] */
+    srcX: number;
+    srcY: number;
+    /** Normalized radius [0.005..0.15] */
+    radius: number;
+    /** Feather [0..100] */
+    feather: number;
+    /** Opacity [0..100] */
+    opacity: number;
+}
+
+export interface BrushStroke {
+    points: Array<{ x: number; y: number }>;
+    size: number;
+    feather: number;
+    flow: number;
+    density: number;
+    erase: boolean;
+}
+
+export type MaskType =
+    | 'linear_gradient'
+    | 'radial_gradient'
+    | 'brush'
+    | 'luminance_range'
+    | 'color_range'
+    | 'ai_subject'
+    | 'ai_sky'
+    | 'ai_background';
+
+export interface MaskLayer {
+    id: string;
+    name: string;
+    type: MaskType;
+    active: boolean;
+    inverted: boolean;
+
+    // Linear / Radial geometry [0..1]
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+    radius: number;
+    feather: number;
+
+    // Brush strokes (when type === 'brush')
+    strokes?: BrushStroke[];
+
+    // Range mask parameters (luminance_range / color_range)
+    rangeMin?: number;    // 0-100
+    rangeMax?: number;    // 0-100
+    rangeHue?: number;    // 0-360
+    rangeTolerance?: number; // 0-100
+
+    // Isolated local adjustment overrides
+    adjustments: Partial<AdjustmentState>;
+}
+
+export type BokehShape = 'circle' | 'bubble' | 'pentagon' | 'ring' | 'catseye';
+export type UprightMode = 'off' | 'auto' | 'level' | 'vertical' | 'full';
+
 export interface AdjustmentState {
-    // ── Global Adjustments ──
-    // Basic
+    // ── Basic & White Balance ──
     wbMode: 'asShot' | 'auto' | 'daylight' | 'cloudy' | 'shade' | 'tungsten' | 'fluorescent' | 'flash' | 'custom';
     temperature: number; // 2000-50000K
     tint: number;        // -150 to 150
@@ -38,9 +124,15 @@ export interface AdjustmentState {
     vibrance: number;
     saturation: number;
 
-    // Treatment (Color / B&W) — B&W swaps the Color Mixer panel for the B&W Mix
+    // Treatment & HDR (LightCraft v0.21)
     treatment: 'color' | 'bw';
     bwMix: number[]; // 8 bands, -100 to 100
+    hdrEnabled: boolean;
+    hdrMaxBoost: number; // 1.0 to 4.0 stops
+
+    // Active Preset Amount Scaling
+    activePresetId: string | null;
+    presetAmount: number; // 0-200 (%)
 
     // Tone Curve
     toneCurveChannel: 'rgb' | 'r' | 'g' | 'b';
@@ -50,14 +142,17 @@ export interface AdjustmentState {
     toneCurveB: ToneCurvePoint[];
 
     // Parametric Tone Curve
-    tcParametricHighlights: number; // -100 to 100
-    tcParametricLights: number;     // -100 to 100
-    tcParametricDarks: number;      // -100 to 100
-    tcParametricShadows: number;    // -100 to 100
-    refineSaturation: number;       // 0-100 (curve saturation protection, 100 = keep)
+    tcParametricHighlights: number;
+    tcParametricLights: number;
+    tcParametricDarks: number;
+    tcParametricShadows: number;
+    refineSaturation: number;
 
     // HSL (8 color ranges)
     hsl: HSLChannelState[];
+
+    // Point Color (LightCraft v0.21)
+    pointColors: PointColorSwatch[];
 
     // Color Grading
     cgShadows: ColorWheelState;
@@ -67,7 +162,7 @@ export interface AdjustmentState {
     cgBlending: number;
     cgBalance: number;
 
-    // Detail
+    // Detail & Hot Pixels (LightCraft v0.21)
     sharpenAmount: number;
     sharpenRadius: number;
     sharpenDetail: number;
@@ -78,20 +173,31 @@ export interface AdjustmentState {
     nrColor: number;
     nrColorDetail: number;
     nrColorSmooth: number;
+    removeHotPixels: boolean;
 
     // Lens Corrections
     lensDistortion: number;
     lensVignetting: number;
     lensCaRed: number;
     lensCaBlue: number;
-    removeCA: boolean;           // automatic CA removal
-    lensProfileEnabled: boolean; // apply the file's embedded lens profile (DNG opcodes)
-    profileDistortion: number;   // 0-100 amount for the embedded profile's distortion
-    profileVignetting: number;   // 0-100 amount for the embedded profile's vignetting
-    defringePurple: number;      // 0-100 purple fringe removal
-    defringeGreen: number;       // 0-100 green fringe removal
+    removeCA: boolean;
+    lensProfileEnabled: boolean;
+    profileDistortion: number;
+    profileVignetting: number;
+    defringePurple: number;
+    defringeGreen: number;
 
-    // Effects
+    // Lens Blur Bokeh (LightCraft v0.21)
+    lensBlurEnabled: boolean;
+    lensBlurAmount: number;     // 0-100
+    lensBlurBokehShape: BokehShape;
+    lensBlurBokehBoost: number; // 0-100
+    lensBlurFocalRange: number; // 0-100 (depth band width)
+    lensBlurFocusX: number;     // 0-1 focal point X
+    lensBlurFocusY: number;     // 0-1 focal point Y
+    lensBlurAiFocus: boolean;
+
+    // Effects & Process V4 Film Grain (LightCraft v0.21)
     vignetteAmount: number;
     vignetteMidpoint: number;
     vignetteRoundness: number;
@@ -101,6 +207,8 @@ export interface AdjustmentState {
     grainAmount: number;
     grainSize: number;
     grainRoughness: number;
+    grainSeed: number;
+    grainVersion: 3 | 4;
 
     // Calibration
     calShadowTint: number;
@@ -111,38 +219,26 @@ export interface AdjustmentState {
     calBlueHue: number;
     calBlueSat: number;
 
-    // Crop & Geometry
+    // Crop & Upright Geometry (LightCraft v0.21)
     cropX: number;
     cropY: number;
     cropWidth: number;
     cropHeight: number;
     cropRotation: number;
+    flipH: boolean;
+    flipV: boolean;
+    uprightMode: UprightMode;
+    geomVertical: number;   // -100 to 100
+    geomHorizontal: number; // -100 to 100
+    geomRotate: number;     // -10 to 10 deg
+    geomAspect: number;     // -100 to 100
+    geomScale: number;      // 50 to 150
+    geomOffsetX: number;    // -100 to 100
+    geomOffsetY: number;    // -100 to 100
 
-    // ── Local Adjustments ──
+    // Local Adjustments & Retouching
     masks: MaskLayer[];
-}
-
-export type MaskType = 'linear_gradient' | 'radial_gradient' | 'brush';
-
-export interface MaskLayer {
-    id: string;             // Unique identifier for the mask
-    name: string;           // User-friendly name
-    type: MaskType;
-    active: boolean;        // Is this mask enabled?
-    inverted: boolean;      // Reverse the alpha map
-    
-    // Geometry logic for Linear Gradient: Start (p1) to End (p2)
-    // Geometry logic for Radial Gradient: Center (p1), Outer Radius (p2), Feather (radius)
-    // Coords are [0, 1] relative normalized across the cropped geometry
-    x1: number;
-    y1: number;
-    x2: number;
-    y2: number;
-    radius: number;         // Used for radial feather or brush width
-    feather: number;
-
-    // The isolated adjustments overriding or adding to the global image state in this local region
-    adjustments: Partial<AdjustmentState>;
+    spots: HealSpot[];
 }
 
 export const HSL_COLORS = ['Red', 'Orange', 'Yellow', 'Green', 'Aqua', 'Blue', 'Purple', 'Magenta'] as const;
@@ -184,6 +280,11 @@ export const defaultAdjustments: AdjustmentState = {
 
     treatment: 'color',
     bwMix: Array.from({ length: 8 }, () => 0),
+    hdrEnabled: false,
+    hdrMaxBoost: 2.0,
+
+    activePresetId: null,
+    presetAmount: 100,
 
     toneCurveChannel: 'rgb',
     toneCurveRgb: [{ x: 0, y: 0 }, { x: 255, y: 255 }],
@@ -198,6 +299,7 @@ export const defaultAdjustments: AdjustmentState = {
     refineSaturation: 100,
 
     hsl: makeDefaultHSL(),
+    pointColors: [],
 
     cgShadows: makeDefaultWheel(),
     cgMidtones: makeDefaultWheel(),
@@ -216,6 +318,7 @@ export const defaultAdjustments: AdjustmentState = {
     nrColor: 0,
     nrColorDetail: 50,
     nrColorSmooth: 50,
+    removeHotPixels: false,
 
     lensDistortion: 0,
     lensVignetting: 0,
@@ -228,6 +331,15 @@ export const defaultAdjustments: AdjustmentState = {
     defringePurple: 0,
     defringeGreen: 0,
 
+    lensBlurEnabled: false,
+    lensBlurAmount: 35,
+    lensBlurBokehShape: 'circle',
+    lensBlurBokehBoost: 25,
+    lensBlurFocalRange: 30,
+    lensBlurFocusX: 0.5,
+    lensBlurFocusY: 0.45,
+    lensBlurAiFocus: true,
+
     vignetteAmount: 0,
     vignetteMidpoint: 50,
     vignetteRoundness: 0,
@@ -237,6 +349,8 @@ export const defaultAdjustments: AdjustmentState = {
     grainAmount: 0,
     grainSize: 25,
     grainRoughness: 50,
+    grainSeed: 1337,
+    grainVersion: 4,
 
     calShadowTint: 0,
     calRedHue: 0,
@@ -251,8 +365,19 @@ export const defaultAdjustments: AdjustmentState = {
     cropWidth: 1.0,
     cropHeight: 1.0,
     cropRotation: 0,
+    flipH: false,
+    flipV: false,
+    uprightMode: 'off',
+    geomVertical: 0,
+    geomHorizontal: 0,
+    geomRotate: 0,
+    geomAspect: 0,
+    geomScale: 100,
+    geomOffsetX: 0,
+    geomOffsetY: 0,
 
     masks: [],
+    spots: [],
 };
 
 export function cloneAdjustments(adj: AdjustmentState): AdjustmentState {
@@ -260,85 +385,277 @@ export function cloneAdjustments(adj: AdjustmentState): AdjustmentState {
 }
 
 /**
- * Convert AdjustmentState to the payload expected by the Rust backend:
- * LightCraft `DevelopSettings` JSON (see developSettings.ts for the mapping).
- * Kept under the historical name — the editor's invoke sites use it.
+ * Convert AdjustmentState to LightCraft v0.21 DevelopSettings JSON.
  */
 export function toRustPayload(adj: AdjustmentState): Record<string, unknown> {
     return toDevelopSettings(adj) as unknown as Record<string, unknown>;
 }
 
-// ── Filter Presets ──
+// ── Curated Film Recipes & LUT Presets ──
 
 export interface FilterPreset {
     id: string;
     name: string;
+    category: 'film' | 'monochrome' | 'editorial' | 'custom';
+    stockCode?: string;
+    swatch: [string, string, string];
     adjustments: Partial<AdjustmentState>;
 }
 
 export const filterPresets: FilterPreset[] = [
     {
-        id: 'auto', name: 'Auto',
-        adjustments: { exposure: 0.3, contrast: 10, highlights: -15, shadows: 15, vibrance: 15 },
+        id: 'portra-400',
+        name: 'Kodak Portra 400',
+        category: 'film',
+        stockCode: 'K400',
+        swatch: ['#d9a87e', '#8e6c56', '#3d332c'],
+        adjustments: {
+            temperature: 6950,
+            tint: 6,
+            exposure: 0.15,
+            contrast: 8,
+            highlights: -18,
+            shadows: 22,
+            blacks: 8,
+            vibrance: 14,
+            saturation: -4,
+            cgShadows: { hue: 198, saturation: 10, luminance: 2 },
+            cgHighlights: { hue: 36, saturation: 14, luminance: 0 },
+            grainAmount: 18,
+            grainSize: 22,
+            grainRoughness: 48,
+            grainVersion: 4,
+        },
     },
     {
-        id: 'vivid', name: 'Vivid',
-        adjustments: { saturation: 25, contrast: 15, vibrance: 30, clarity: 10 },
+        id: 'classic-chrome',
+        name: 'Classic Chrome',
+        category: 'film',
+        stockCode: 'CCHR',
+        swatch: ['#698791', '#b59d82', '#262b30'],
+        adjustments: {
+            temperature: 6250,
+            tint: -4,
+            contrast: 22,
+            highlights: -20,
+            shadows: -10,
+            blacks: -8,
+            clarity: 10,
+            vibrance: -10,
+            saturation: -16,
+            cgShadows: { hue: 205, saturation: 16, luminance: -4 },
+            cgMidtones: { hue: 38, saturation: 8, luminance: 0 },
+            grainAmount: 14,
+            grainSize: 20,
+            grainVersion: 4,
+        },
     },
     {
-        id: 'vivid-warm', name: 'Vivid Warm',
-        adjustments: { saturation: 20, contrast: 12, vibrance: 25, temperature: 7000 },
+        id: 'cinestill-800t',
+        name: 'CineStill 800T',
+        category: 'film',
+        stockCode: '800T',
+        swatch: ['#3c99a8', '#e06944', '#161b26'],
+        adjustments: {
+            temperature: 5150,
+            tint: -6,
+            contrast: 24,
+            highlights: -12,
+            shadows: 14,
+            dehaze: 8,
+            vibrance: 20,
+            cgShadows: { hue: 192, saturation: 26, luminance: -6 },
+            cgHighlights: { hue: 16, saturation: 22, luminance: 4 },
+            grainAmount: 24,
+            grainSize: 28,
+            grainRoughness: 56,
+            vignetteAmount: -18,
+            grainVersion: 4,
+        },
     },
     {
-        id: 'vivid-cool', name: 'Vivid Cool',
-        adjustments: { saturation: 20, contrast: 12, vibrance: 25, temperature: 5500, tint: -8 },
+        id: 'kodachrome-64',
+        name: 'Kodachrome 64',
+        category: 'film',
+        stockCode: 'KR64',
+        swatch: ['#b84333', '#d4a146', '#212936'],
+        adjustments: {
+            temperature: 6750,
+            contrast: 28,
+            highlights: -10,
+            shadows: -14,
+            whites: 10,
+            blacks: -12,
+            clarity: 14,
+            vibrance: 18,
+            saturation: 8,
+            cgHighlights: { hue: 40, saturation: 16, luminance: 0 },
+            grainAmount: 12,
+            grainSize: 16,
+            grainVersion: 4,
+        },
     },
     {
-        id: 'matte', name: 'Matte',
-        adjustments: { contrast: -15, blacks: 20, saturation: -10, dehaze: -8 },
+        id: 'ektachrome-e100',
+        name: 'Ektachrome E100',
+        category: 'film',
+        stockCode: 'E100',
+        swatch: ['#3b74b8', '#d97a54', '#1b2838'],
+        adjustments: {
+            temperature: 5900,
+            tint: 4,
+            contrast: 18,
+            highlights: -8,
+            shadows: 8,
+            vibrance: 26,
+            saturation: 10,
+            clarity: 12,
+            cgShadows: { hue: 222, saturation: 14, luminance: -2 },
+            grainAmount: 10,
+            grainSize: 15,
+            grainVersion: 4,
+        },
     },
     {
-        id: 'bw', name: 'B&W',
-        adjustments: { saturation: -100, contrast: 15 },
+        id: 'polaroid-sx70',
+        name: 'Polaroid SX-70',
+        category: 'film',
+        stockCode: 'SX70',
+        swatch: ['#c7b589', '#75917a', '#35312c'],
+        adjustments: {
+            temperature: 7200,
+            tint: -10,
+            contrast: -12,
+            highlights: -16,
+            shadows: 24,
+            blacks: 26,
+            saturation: -18,
+            dehaze: -10,
+            cgShadows: { hue: 145, saturation: 16, luminance: 8 },
+            cgHighlights: { hue: 48, saturation: 18, luminance: 0 },
+            vignetteAmount: -22,
+            grainAmount: 22,
+            grainSize: 32,
+            grainVersion: 4,
+        },
     },
     {
-        id: 'bw-high-contrast', name: 'B&W Noir',
-        adjustments: { saturation: -100, contrast: 40, blacks: -15, clarity: 20 },
+        id: 'ilford-hp5',
+        name: 'Ilford HP5 Plus',
+        category: 'monochrome',
+        stockCode: 'HP5+',
+        swatch: ['#d6d6d6', '#7a7a7a', '#1e1e1e'],
+        adjustments: {
+            treatment: 'bw',
+            contrast: 22,
+            highlights: -14,
+            shadows: 12,
+            blacks: -8,
+            clarity: 14,
+            bwMix: [12, 16, 10, -8, -14, -22, -10, 0],
+            grainAmount: 28,
+            grainSize: 28,
+            grainRoughness: 60,
+            grainVersion: 4,
+        },
     },
     {
-        id: 'silvertone', name: 'Silvertone',
-        adjustments: { saturation: -100, contrast: 20, exposure: 0.1, highlights: -10 },
+        id: 'leica-monochrom',
+        name: 'Leica Monochrom',
+        category: 'monochrome',
+        stockCode: 'M11M',
+        swatch: ['#f0f0f0', '#585858', '#0d0d0d'],
+        adjustments: {
+            treatment: 'bw',
+            contrast: 38,
+            highlights: -8,
+            shadows: -14,
+            whites: 16,
+            blacks: -22,
+            clarity: 26,
+            texture: 18,
+            bwMix: [18, 12, 6, -12, -20, -30, -14, 8],
+            vignetteAmount: -14,
+            grainAmount: 10,
+            grainSize: 16,
+            grainVersion: 4,
+        },
     },
     {
-        id: 'cool-shadows', name: 'Cool Shadows',
-        adjustments: { temperature: 5800, tint: -10, shadows: 15, highlights: -10 },
+        id: 'archival-silver',
+        name: 'Archival Silver',
+        category: 'monochrome',
+        stockCode: 'AG-1',
+        swatch: ['#dfd9ce', '#80796e', '#24211d'],
+        adjustments: {
+            treatment: 'bw',
+            contrast: 16,
+            highlights: -18,
+            shadows: 18,
+            blacks: 6,
+            cgShadows: { hue: 36, saturation: 10, luminance: 0 },
+            cgHighlights: { hue: 42, saturation: 8, luminance: 2 },
+            grainAmount: 16,
+            grainSize: 22,
+            grainVersion: 4,
+        },
     },
     {
-        id: 'golden-hour', name: 'Golden Hour',
-        adjustments: { temperature: 7500, tint: 10, exposure: 0.2, contrast: 10, vibrance: 20 },
+        id: 'nordic-matte',
+        name: 'Nordic Matte',
+        category: 'editorial',
+        stockCode: 'NRD',
+        swatch: ['#b7c2c7', '#6c7a82', '#262d33'],
+        adjustments: {
+            temperature: 5850,
+            tint: -4,
+            contrast: -8,
+            highlights: -24,
+            shadows: 20,
+            blacks: 18,
+            saturation: -22,
+            vibrance: 8,
+            clarity: 8,
+            cgShadows: { hue: 210, saturation: 12, luminance: 4 },
+        },
     },
     {
-        id: 'cinematic', name: 'Teal & Orange',
-        adjustments: { temperature: 5500, contrast: 20, saturation: -10, vibrance: 25 },
+        id: 'golden-atelier',
+        name: 'Golden Atelier',
+        category: 'editorial',
+        stockCode: 'GLD',
+        swatch: ['#e0b06d', '#9e7045', '#2c2017'],
+        adjustments: {
+            temperature: 7600,
+            tint: 8,
+            exposure: 0.15,
+            contrast: 14,
+            highlights: -16,
+            shadows: 16,
+            vibrance: 18,
+            cgHighlights: { hue: 38, saturation: 18, luminance: 4 },
+            vignetteAmount: -12,
+        },
     },
     {
-        id: 'portrait-soft', name: 'Portrait Soft',
-        adjustments: { highlights: -20, shadows: 15, clarity: -15, vibrance: 10, sharpenAmount: 20 },
-    },
-    {
-        id: 'landscape', name: 'Landscape',
-        adjustments: { clarity: 25, vibrance: 20, dehaze: 15, highlights: -20, shadows: 20 },
-    },
-    {
-        id: 'dramatic', name: 'Dramatic',
-        adjustments: { contrast: 35, highlights: -25, shadows: -10, clarity: 30, texture: 20, saturation: -10 },
-    },
-    {
-        id: 'film-grain', name: 'Film Grain',
-        adjustments: { contrast: 10, saturation: -15, grainAmount: 30, grainSize: 15, grainRoughness: 60 },
-    },
-    {
-        id: 'moody', name: 'Moody',
-        adjustments: { exposure: -0.3, contrast: 15, shadows: -10, dehaze: -10, vibrance: -15, vignetteAmount: -30 },
+        id: 'tokyo-rain',
+        name: 'Tokyo Rain',
+        category: 'editorial',
+        stockCode: 'TYO',
+        swatch: ['#489fb5', '#d9534f', '#121721'],
+        adjustments: {
+            temperature: 5400,
+            tint: 6,
+            exposure: -0.1,
+            contrast: 30,
+            highlights: -20,
+            shadows: 18,
+            clarity: 18,
+            dehaze: 14,
+            vibrance: 24,
+            cgShadows: { hue: 202, saturation: 24, luminance: -6 },
+            cgHighlights: { hue: 350, saturation: 14, luminance: 2 },
+            vignetteAmount: -20,
+        },
     },
 ];

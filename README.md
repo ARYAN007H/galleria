@@ -1,86 +1,87 @@
 <div align="center">
-  <h1>📸 Galleria Expressive</h1>
-  <p><b>A student-built, Material 3 Expressive desktop gallery app.</b></p>
-  <p><i>Fast, offline-first, and beautifully designed.</i></p>
+  <h1>Galleria Expressive</h1>
+  <p><b>A personal art museum, print atelier, and LightCraft v0.21 darkroom built with Tauri 2 + Svelte.</b></p>
+  <p><i>Apple Photos calm meets Material 3 Expressive craft — fast, offline-first, and built to give your photos a second life.</i></p>
 </div>
 
 <p align="center">
-  <img alt="The Galleria editor: a Golden Hour edit in progress with the live RGB histogram, white-balance presets and the section rail" src="docs/screenshots/editor.png" width="82%">
+  <img alt="Galleria Expressive — Luminous Mosaic Gallery with Floating Material 3 Expressive Navigation Pill" src="docs/screenshots/gallery.png" width="90%">
 </p>
 
 ---
 
-## 🌟 The Story
+## Why Galleria Expressive?
 
-*"The main focus of this project was to learn, as I am a student."*
+Most gallery apps stop at a grid of thumbnails. **Galleria Expressive** brings together four focused studios behind a single floating Material 3 Expressive pill—keeping the chrome out of the way so only your photographs matter:
 
-**Galleria Expressive** is a passion project born out of curiosity. It serves as a hands-on technical playground combining a **Tauri (Rust)** backend for native system performance with a **Svelte 4** frontend for blazing-fast reactivity. 
-
-Aesthetically, the app is a deep dive into Google's **Material Design 3 (M3) Expressive UI**, aiming to prove that local Linux desktop apps can be just as gorgeous, fluid, and cinematic as modern web experiences.
-
-> **🤖 Built with AI, Driven by a Human:** While AI assists heavily in generating the code, the true value of this project is the education it provides me. I am acting as the software architect—learning how frontends and backends communicate, how reactivity models work, and how complex UI/UX designs are translated into actual CSS and state logic.
+- **Photos** — Airy Apple Photos polish with Material 3 Expressive tonal palettes (`Pure`, `Lavender`, `Sage`, `Coral`) in both Light and Dark modes, four layout rhythms (`Mosaic`, `Museum Wall`, `Contact Sheet`, `List`), side-by-side Survey comparison, culling flags/ratings, Chronicle Atlas timeline, and a single floating filter popover.
+- **Darkroom (LightCraft v0.21)** — Color-neutral studio workspace powered by the decoupled headless Rust `galleria-core` crate with GPU wgpu rendering, HDR headroom mode, Lens Blur bokeh with 5 aperture shapes, Point Color swatch grading, 3-Way + Global Color Grading wheels, interactive RGB Tone Curves, 8-band HSL / B&W mixer, Process V4 film grain, Upright geometry, Brush / Radial / Linear / Range / AI masks, Heal & Clone spot removal, 12 curated Film Recipes + custom presets, batch Copy/Paste/Sync, and XMP sidecar export.
+- **Frame Atelier** — Give finished edits archival presence with 8 customizable EXIF camera frames (`Leica M Minimal`, `Fujifilm Recipe`, `Hasselblad 6×6`, `Polaroid SX-70`, `Archival Museum Mat`, `35mm Film Strip`, `Gallery Floating Shadow`, `Borderless`), paper cotton grain, drag-and-snap typography/signature/PNG logo watermarks, reusable frame presets, and HiDPI PNG/JPG print exports.
+- **Editorial Boards & Exhibition Mode** — Compose diptychs, asymmetric hero triptychs, editorial zine spreads, and 12-frame analog contact sheets, or hang your portfolio in an interactive ambient-lit **Exhibition** room (`Museum Daylight`, `Warm Gallery Spot`, `Midnight Obsidian`) with curatorial placards and Auto Walk.
 
 ---
 
-## ✨ Features & Design
+## Screenshots
 
-- 🎨 **M3 Expressive UI:** Imbued with 5 dynamic, tonal color palettes (Lavender, Mauve, Sage, Coral, Ocean) that beautifully tint the application's surface in both True Dark and Light modes.
-- 🧩 **Tetris-Style Mosaic Grid:** An immersive, expressive viewing mode where photos of varying aspect ratios tessellate perfectly together like puzzle pieces, featuring cinematic hover effects.
-- ⚡ **Offline-First & Fast:** Powered by a Rust backend and embedded SQLite, it recursively indexes your folders to extract EXIF data without ever pinging a cloud server.
-- 📁 **Albums & Collections:** Fully featured intuitive album management to group your best shots.
-- 🔍 **Smart Filtering:** Find exactly what you need by filtering by Year, Month, Folder, or Media Type.
-
-## 🎛️ The Editing Engine (LightCraft)
-
-As of v0.15, the editor runs on the [**LightCraft**](https://github.com/storytold/lightcraft) develop engine — an open-source, Lightroom-class **scene-referred, 32-bit float, wide-gamut pipeline** (linear Rec.2020 → OkLCh colour), rendered through **wgpu on the GPU** with a CPU fallback. That means:
-
-- **Non-destructive edits** persisted as develop-settings JSON per photo: exposure, contrast, highlights/shadows, point + parametric tone curves, an 8-band colour mixer, 3-way + global colour-grading wheels, texture/clarity/dehaze, sharpening & noise reduction, lens corrections (profile + manual + defringe), vignette, grain and camera calibration.
-- **Camera RAW support** — DNG, CR2/CR3, NEF, ARW, RAF, ORF, RW2 and friends (binned decodes for previews, demosaiced for exports), with real RAW thumbnails in the gallery.
-- **Lightroom-grade tooling** — white-balance presets with Kelvin sliders, one-click Auto tone & white balance (scene analysis), local-adjustment masks, before/after, undo history and snapshots.
-- **Exports** in JPEG, PNG, WebP and TIFF at full resolution through the same pipeline — with hard guards so an export can only ever be written beside the original photo.
-
-| Gallery | Colour Grading |
+| Luminous Light Gallery | Lavender Dark Tonal Surface |
 | --- | --- |
-| ![Gallery grid](docs/screenshots/gallery.png) | ![Colour grading wheels](docs/screenshots/color-grading.png) |
+| ![Light Mosaic Gallery](docs/screenshots/gallery.png) | ![Dark Lavender Mosaic Gallery](docs/screenshots/gallery-dark.png) |
+
+| Darkroom · LightCraft v0.21 | 3-Way & Global Color Grading |
+| --- | --- |
+| ![Darkroom Basic Editor](docs/screenshots/editor.png) | ![Color Grading Wheels](docs/screenshots/color-grading.png) |
+
+| Print & Frame Atelier | Editorial Storyboards |
+| --- | --- |
+| ![Print and Frame Atelier](docs/screenshots/frame-atelier.png) | ![Editorial Storyboards](docs/screenshots/storyboards.png) |
+
+<p align="center">
+  <img alt="Exhibition Mode with Warm Gallery Spot lighting and curatorial wall placard" src="docs/screenshots/exhibition.png" width="88%">
+</p>
 
 ---
 
-## 🛠️ Tech Stack: The Learning Ground
+## Architecture & Tech Stack
 
-- **Frontend:** Svelte 4.2 + TypeScript + Vite 7 (Migrated from React 19 to learn fine-grained reactivity and reduce bundle size by 83%).
-- **Backend:** Tauri 2.0 + Rust (Learning memory safety and system-level file operations).
-- **Storage:** Embedded SQLite.
-- **Styling:** Custom CSS Variables built on M3 design principles (Tailwind PostCSS).
+- **Frontend:** Svelte 4 + TypeScript + Tailwind CSS + Vite
+- **Desktop Runtime:** Tauri 2 + Rust
+- **Headless Develop Engine (`galleria-core`):** Decoupled Rust library crate isolating LightCraft v0.21 develop pipelines, zero-base64 GLRF binary previews, SQLite cataloging, XMP sidecars, and Lightroom Classic (`.lrcat`) import from the Tauri UI shell.
+- **Design System:** Apple Photos clarity × Material 3 Expressive floating pill navigation, dynamic tonal surface palettes, and dedicated neutral charcoal Darkroom surfaces.
 
 ---
 
-## 🚀 Getting Started
-
-If you want to poke around the code or run the latest alpha build locally:
+## Getting Started
 
 ### Prerequisites
 - Node.js 18+
-- Rust & Cargo
+- Rust & Cargo (for desktop Tauri builds)
 - Tauri CLI (`cargo install tauri-cli`)
 
-### Run in Development
+### Run Locally (Web Preview)
 ```bash
-# Install the frontend dependencies
 npm install
+npm run dev
+```
 
-# Fire up both the Vite dev server and the Rust backend
+### Run Desktop App (Tauri 2 + Rust)
+```bash
+npm install
 npm run tauri:dev
 ```
 
 ### Build for Production
 ```bash
-# Compile to a highly optimized Linux binary
-npm run tauri:build
-# Find your executable in: src-tauri/target/release/galleria-expressive
+npm run build        # Web bundle
+npm run tauri:build  # Native desktop binary
+```
+
+### Run Unit Tests
+```bash
+npx tsx --test src/lib/editing/developSettings.test.ts src/lib/framing/frameEngine.test.ts src/lib/storyboards/storyboardLayout.test.ts
 ```
 
 ---
 
-## 📚 Vision & Roadmap
+## Vision & Roadmap
 
-Curious about the philosophy behind the code? Check out [vision.md](./vision.md) to read about the journey, the aesthetic choices, and what I plan to learn next.
+Read [vision.md](./vision.md) for the design philosophy and long-term direction of Galleria Expressive.
