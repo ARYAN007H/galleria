@@ -209,12 +209,18 @@ export function renderBrowserDevelop(
     const cropW = Math.max(0.05, Math.min(1 - cropX, adj.cropWidth ?? 1));
     const cropH = Math.max(0.05, Math.min(1 - cropY, adj.cropHeight ?? 1));
 
+    const totalRotDeg = (adj.cropRotation ?? 0) + (adj.geomRotate ?? 0);
+    const normalizedQuarter = ((Math.round(totalRotDeg) % 360) + 360) % 360;
+    const isQuarterTurn = normalizedQuarter === 90 || normalizedQuarter === 270;
+
     const maxEdge = maxEdgeOverride ?? (draft ? 900 : 1600);
-    const rawOutW = Math.max(1, Math.round(srcW * cropW));
-    const rawOutH = Math.max(1, Math.round(srcH * cropH));
-    const scale = Math.min(1, maxEdge / Math.max(rawOutW, rawOutH));
-    const outW = Math.max(1, Math.round(rawOutW * scale));
-    const outH = Math.max(1, Math.round(rawOutH * scale));
+    const rawDrawW = Math.max(1, Math.round(srcW * cropW));
+    const rawDrawH = Math.max(1, Math.round(srcH * cropH));
+    const scale = Math.min(1, maxEdge / Math.max(rawDrawW, rawDrawH));
+    const drawW = Math.max(1, Math.round(rawDrawW * scale));
+    const drawH = Math.max(1, Math.round(rawDrawH * scale));
+    const outW = isQuarterTurn ? drawH : drawW;
+    const outH = isQuarterTurn ? drawW : drawH;
 
     // 2. Geometric stage (crop + straighten + upright + flip)
     const workCanvas = document.createElement('canvas');
@@ -225,7 +231,6 @@ export function renderBrowserDevelop(
 
     ctx.save();
     ctx.translate(outW / 2, outH / 2);
-    const totalRotDeg = (adj.cropRotation ?? 0) + (adj.geomRotate ?? 0);
     const geomScale = (adj.geomScale ?? 100) / 100;
     const aspectStretch = 1 + (adj.geomAspect ?? 0) * 0.0025;
     const uprightTilt = (adj.geomVertical ?? 0) * 0.0018;
@@ -241,9 +246,9 @@ export function renderBrowserDevelop(
     if (totalRotDeg !== 0) {
         ctx.rotate((totalRotDeg * Math.PI) / 180);
     }
-    const offX = ((adj.geomOffsetX ?? 0) / 100) * outW * 0.25;
-    const offY = ((adj.geomOffsetY ?? 0) / 100) * outH * 0.25;
-    ctx.translate(-outW / 2 + offX, -outH / 2 + offY);
+    const offX = ((adj.geomOffsetX ?? 0) / 100) * drawW * 0.25;
+    const offY = ((adj.geomOffsetY ?? 0) / 100) * drawH * 0.25;
+    ctx.translate(-drawW / 2 + offX, -drawH / 2 + offY);
 
     ctx.drawImage(
         source,
@@ -253,8 +258,8 @@ export function renderBrowserDevelop(
         cropH * srcH,
         0,
         0,
-        outW,
-        outH,
+        drawW,
+        drawH,
     );
     ctx.restore();
 

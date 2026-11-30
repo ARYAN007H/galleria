@@ -1,0 +1,84 @@
+name: Build (Linux)
+
+# On-demand / branch build used to compile feature branches that are not yet
+# tagged for a release. Produces an installable AppImage + .deb as artifacts
+# (no GitHub Release is created).
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'feat/ai-studio-cloud-library'
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      # The develop engine is a pinned path dependency (`../../lightcraft` from
+      # src-tauri). actions/checkout can't write outside the workspace, so check
+      # the engine out inside it and link it to where the deps expect it.
+      - name: checkout LightCraft engine (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: storytold/lightcraft
+          ref: 662df66f1c08bdb1b1f1d0c1c638c4cef936d0b0
+          path: lightcraft
+
+      - name: link engine to the path Cargo expects
+        run: ln -s "$GITHUB_WORKSPACE/lightcraft" "$GITHUB_WORKSPACE/../lightcraft"
+
+      - name: install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf squashfs-tools
+
+      - name: setup node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: install frontend dependencies
+        run: npm ci
+
+      - name: build Tauri bundles
+        run: npm run tauri:build
+
+      # Same Wayland-lib strip as the release workflow: Ubuntu 22.04's bundled
+      # libwayland-* fails EGL display creation on newer host stacks (Arch +
+      # Hyprland), producing a grey window. Re-pack without them.
+      - name: strip bundled Wayland libs from AppImage
+        run: |
+          cd src-tauri/target/release/bundle/appimage
+          f=$(ls *.AppImage | head -1)
+          ./"$f" --appimage-extract >/dev/null
+          rm -f squashfs-root/usr/lib/libwayland-client.so.0* \
+                squashfs-root/usr/lib/libwayland-cursor.so.0* \
+                squashfs-root/usr/lib/libwayland-egl.so.1* \
+                squashfs-root/usr/lib/libwayland-server.so.0*
+          curl -sL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          ARCH=x86_64 ./appimagetool --appimage-extract-and-run squashfs-root repacked.AppImage
+          mv -f repacked.AppImage "$f"
+
+      - name: upload bundles
+        uses: actions/upload-artifact@v4
+        with:
+          name: galleria-linux
+          if-no-files-found: error
+          path: |
+            src-tauri/target/release/bundle/appimage/*.AppImage
+            src-tauri/target/release/bundle/deb/*.deb

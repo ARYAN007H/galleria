@@ -5,10 +5,11 @@
     import { Crosshair, Sparkles } from 'lucide-svelte';
 
     export let adjustments: AdjustmentState;
+    export let focusPickerActive = false;
 
     const dispatch = createEventDispatcher<{
-        change: { key: keyof AdjustmentState; value: unknown };
-        scrub: { key: keyof AdjustmentState; value: unknown };
+        change: { key: keyof AdjustmentState; value: unknown } | Partial<AdjustmentState>;
+        scrub: { key: keyof AdjustmentState; value: unknown } | Partial<AdjustmentState>;
         activateFocusPicker: void;
     }>();
 
@@ -24,8 +25,30 @@
         dispatch('change', { key, value });
     }
 
+    function emitPatch(patch: Partial<AdjustmentState>) {
+        dispatch('change', patch);
+    }
+
     function scrub(key: keyof AdjustmentState, value: unknown) {
         dispatch('scrub', { key, value });
+    }
+
+    function handleToggleEnabled() {
+        const nextEnabled = !adjustments.lensBlurEnabled;
+        emitPatch({
+            lensBlurEnabled: nextEnabled,
+            lensBlurAmount: nextEnabled && adjustments.lensBlurAmount <= 0 ? 35 : adjustments.lensBlurAmount,
+        });
+    }
+
+    function handleAiSubjectFocus() {
+        emitPatch({
+            lensBlurEnabled: true,
+            lensBlurAiFocus: true,
+            lensBlurFocusX: 0.5,
+            lensBlurFocusY: 0.45,
+            lensBlurAmount: adjustments.lensBlurAmount > 0 ? adjustments.lensBlurAmount : 35,
+        });
     }
 </script>
 
@@ -36,9 +59,10 @@
         </span>
         <button
             type="button"
+            data-lensblur-toggle
             class="rounded-full border px-3 py-1 text-[11px] font-semibold transition-colors"
             style="background: {adjustments.lensBlurEnabled ? 'var(--accent)' : 'var(--bg-surface)'}; border-color: {adjustments.lensBlurEnabled ? 'var(--accent)' : 'var(--border-default)'}; color: {adjustments.lensBlurEnabled ? 'var(--accent-on)' : 'var(--text-secondary)'};"
-            on:click={() => emit('lensBlurEnabled', !adjustments.lensBlurEnabled)}
+            on:click={handleToggleEnabled}
         >
             {adjustments.lensBlurEnabled ? 'Enabled' : 'Off'}
         </button>
@@ -70,30 +94,28 @@
         <div class="flex items-center gap-2 pt-2">
             <button
                 type="button"
-                class="flex flex-1 items-center justify-center gap-1.5 rounded-md border py-1.5 text-[11px] font-medium"
-                style="background: {adjustments.lensBlurAiFocus ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; border-color: {adjustments.lensBlurAiFocus ? 'var(--accent)' : 'var(--border-subtle)'}; color: var(--text-primary);"
-                on:click={() => {
-                    emit('lensBlurAiFocus', true);
-                    emit('lensBlurFocusX', 0.5);
-                    emit('lensBlurFocusY', 0.45);
-                    if (!adjustments.lensBlurEnabled) emit('lensBlurEnabled', true);
-                }}
+                data-ai-focus-btn
+                class="flex flex-1 items-center justify-center gap-1.5 rounded-xl border py-1.5 text-[11px] font-medium transition-colors"
+                style="background: {adjustments.lensBlurAiFocus && !focusPickerActive ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; border-color: {adjustments.lensBlurAiFocus && !focusPickerActive ? 'var(--accent)' : 'var(--border-subtle)'}; color: var(--text-primary);"
+                on:click={handleAiSubjectFocus}
             >
                 <Sparkles size={12} style="color: var(--accent);" />
                 AI Subject Focus
             </button>
             <button
                 type="button"
-                class="flex flex-1 items-center justify-center gap-1.5 rounded-md border py-1.5 text-[11px] font-medium"
-                style="background: var(--bg-surface); border-color: var(--border-subtle); color: var(--text-secondary);"
+                data-pick-focus-btn
+                aria-pressed={focusPickerActive}
+                class="flex flex-1 items-center justify-center gap-1.5 rounded-xl border py-1.5 text-[11px] font-semibold transition-colors"
+                style="background: {focusPickerActive ? 'var(--accent)' : 'var(--bg-surface)'}; border-color: {focusPickerActive ? 'var(--accent)' : 'var(--border-subtle)'}; color: {focusPickerActive ? 'var(--accent-on)' : 'var(--text-primary)'};"
                 on:click={() => dispatch('activateFocusPicker')}
             >
                 <Crosshair size={12} />
-                Pick Focus Point
+                {focusPickerActive ? 'Picking Focus…' : 'Pick Focus Point'}
             </button>
         </div>
 
-        <p class="font-mono-tech pt-1 text-[10px]" style="color: var(--text-tertiary);">
+        <p class="font-mono-tech pt-1 text-[10px]" data-focus-readout style="color: var(--text-tertiary);">
             Focus Target: ({Math.round(adjustments.lensBlurFocusX * 100)}%, {Math.round(adjustments.lensBlurFocusY * 100)}%)
         </p>
     </div>

@@ -69,14 +69,32 @@ pub struct CatalogImportSummary {
     pub warnings: Vec<String>,
 }
 
+fn ensure_path_in_library(app_state: &State<'_, crate::commands::AppState>, path: &std::path::Path) -> Result<(), String> {
+    let roots = app_state.library_root_paths();
+    if roots.is_empty() {
+        return Err("No library loaded".to_string());
+    }
+    if !crate::commands::is_path_within_roots(path, &roots) {
+        return Err("Blocked access to file outside registered library roots".to_string());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn load_editor_source(
     path: String,
     state: State<'_, EditorState>,
+    app_state: State<'_, crate::commands::AppState>,
 ) -> Result<SourceMeta, String> {
+    if path.contains("..") || path.contains('\0') {
+        return Err("Invalid source path".to_string());
+    }
+    let path_buf = PathBuf::from(&path);
+    ensure_path_in_library(&app_state, &path_buf)?;
+
     let session = &state.session;
     let mut guard = session.lock().map_err(|_| "Editor session lock poisoned".to_string())?;
-    let meta = guard.load_source(&PathBuf::from(path))?;
+    let meta = guard.load_source(&path_buf)?;
 
     Ok(SourceMeta {
         width: meta.full_width,
@@ -170,7 +188,23 @@ pub async fn auto_enhance(state: State<'_, EditorState>) -> Result<serde_json::V
 pub async fn export_image(
     req: ExportRequest,
     state: State<'_, EditorState>,
+    app_state: State<'_, crate::commands::AppState>,
 ) -> Result<String, String> {
+    if req.source_path.contains("..") || req.dest_path.contains("..") || req.dest_path.contains('\0') {
+        return Err("Invalid export path".to_string());
+    }
+    let src_buf = PathBuf::from(&req.source_path);
+    let dest_buf = PathBuf::from(&req.dest_path);
+    ensure_path_in_library(&app_state, &src_buf)?;
+    if !crate::commands::has_allowed_extension(&dest_buf, &["jpg", "jpeg", "png", "webp", "avif", "tif", "tiff"]) {
+        return Err("Invalid export extension".to_string());
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(&dest_buf) {
+        if meta.file_type().is_symlink() {
+            return Err("Refusing to overwrite symlink on export".to_string());
+        }
+    }
+
     let format = match req.format.to_lowercase().as_str() {
         "png" => ExportFormat::Png,
         "webp" => ExportFormat::Webp,
@@ -180,8 +214,8 @@ pub async fn export_image(
     };
 
     let options = ExportOptions {
-        source_path: PathBuf::from(&req.source_path),
-        dest_path: PathBuf::from(&req.dest_path),
+        source_path: src_buf,
+        dest_path: dest_buf,
         format,
         quality: req.quality.unwrap_or(92),
         max_edge: req.max_edge,
@@ -202,12 +236,18 @@ pub fn write_xmp_sidecar(
     photo_path: String,
     settings: serde_json::Value,
     state: State<'_, EditorState>,
+    app_state: State<'_, crate::commands::AppState>,
 ) -> Result<String, String> {
+    if photo_path.contains("..") || photo_path.contains('\0') {
+        return Err("Invalid photo path".to_string());
+    }
+    let path_buf = PathBuf::from(&photo_path);
+    ensure_path_in_library(&app_state, &path_buf)?;
     let guard = state
         .session
         .lock()
         .map_err(|_| "Editor session lock poisoned".to_string())?;
-    let xmp_path = guard.write_xmp_sidecar(&PathBuf::from(photo_path), &settings)?;
+    let xmp_path = guard.write_xmp_sidecar(&path_buf, &settings)?;
     Ok(xmp_path.to_string_lossy().to_string())
 }
 
@@ -215,12 +255,18 @@ pub fn write_xmp_sidecar(
 pub fn read_xmp_sidecar(
     photo_path: String,
     state: State<'_, EditorState>,
+    app_state: State<'_, crate::commands::AppState>,
 ) -> Result<Option<serde_json::Value>, String> {
+    if photo_path.contains("..") || photo_path.contains('\0') {
+        return Err("Invalid photo path".to_string());
+    }
+    let path_buf = PathBuf::from(&photo_path);
+    ensure_path_in_library(&app_state, &path_buf)?;
     let guard = state
         .session
         .lock()
         .map_err(|_| "Editor session lock poisoned".to_string())?;
-    guard.read_xmp_sidecar(&PathBuf::from(photo_path))
+    guard.read_xmp_sidecar(&path_buf)
 }
 
 fn is_valid_xmp_develop_sidecar(contents: &str) -> bool {

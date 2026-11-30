@@ -2,6 +2,8 @@
 // Pure TypeScript functions decoupled from DOM/Svelte so they can be
 // fast unit-tested via `node:test`.
 
+import { isDangerousExtension } from '../security/sanitize';
+
 export interface LocalFileDescriptor {
     name: string;
     type: string;
@@ -18,15 +20,21 @@ const VIDEO_EXTENSIONS = new Set([
     'mp4', 'mov', 'webm', 'm4v', 'mkv', 'avi',
 ]);
 
-/** Determine whether a selected file is a supported photo or video. */
+/** Determine whether a selected file is a supported raster photo or video (explicitly blocks SVG/scripts). */
 export function detectMediaType(filename: string, mimeType = ''): 'photo' | 'video' | null {
-    const mime = mimeType.toLowerCase();
-    if (mime.startsWith('image/')) return 'photo';
-    if (mime.startsWith('video/')) return 'video';
+    if (isDangerousExtension(filename)) return null;
+
+    const mime = mimeType.toLowerCase().trim();
+    if (mime.includes('svg') || mime.includes('html') || mime.includes('xml') || mime.includes('script')) {
+        return null;
+    }
 
     const ext = filename.split('.').pop()?.toLowerCase() ?? '';
     if (IMAGE_EXTENSIONS.has(ext)) return 'photo';
     if (VIDEO_EXTENSIONS.has(ext)) return 'video';
+
+    if (mime.startsWith('image/')) return 'photo';
+    if (mime.startsWith('video/')) return 'video';
     return null;
 }
 
