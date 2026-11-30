@@ -347,6 +347,132 @@ export async function indexLibrary() {
     }
 }
 
+function probeImageDimensions(url: string): Promise<{ width: number; height: number }> {
+    return new Promise((resolve) => {
+        const img = new Image()
+        img.onload = () => resolve({ width: img.naturalWidth || 1600, height: img.naturalHeight || 1200 })
+        img.onerror = () => resolve({ width: 1600, height: 1200 })
+        img.src = url
+    })
+}
+
+function probeVideoDimensions(url: string): Promise<{ width: number; height: number }> {
+    return new Promise((resolve) => {
+        const video = document.createElement('video')
+        video.preload = 'metadata'
+        video.onloadedmetadata = () =>
+            resolve({ width: video.videoWidth || 1920, height: video.videoHeight || 1080 })
+        video.onerror = () => resolve({ width: 1920, height: 1080 })
+        video.src = url
+    })
+}
+
+/**
+ * Ingest real local files or a picked folder directly in the browser runtime
+ * (via `<input type="file" webkitdirectory>` or multi-file picker), computing
+ * natural dimensions and adding a SourceDirectory entry so filters work seamlessly.
+ */
+export async function importLocalFiles(
+    fileList: FileList | File[],
+    customFolderName?: string,
+): Promise<{ importedCount: number; folderName: string }> {
+    const { detectMediaType, deriveFolderLabel } = await import('./libraryImport')
+    const rawFiles = Array.from(fileList)
+    const supported = rawFiles
+        .map((file) => ({ file, mediaType: detectMediaType(file.name, file.type) }))
+        .filter((entry): entry is { file: File; mediaType: 'photo' | 'video' } => entry.mediaType !== null)
+
+    if (supported.length === 0) {
+        return { importedCount: 0, folderName: customFolderName || 'Local Imports' }
+    }
+
+    isIndexing.set(true)
+    try {
+        const folderName = deriveFolderLabel(
+            supported.map((s) => s.file as unknown as { webkitRelativePath?: string }),
+            customFolderName || 'Local Imports',
+        )
+
+        const existing = get(photos)
+        let nextId = existing.reduce((max, p) => Math.max(max, p.id), 1000) + 1
+        const imported: Photo[] = []
+
+        for (const { file, mediaType } of supported) {
+            const objectUrl = URL.createObjectURL(file)
+            const dims =
+                mediaType === 'video'
+                    ? await probeVideoDimensions(objectUrl)
+                    : await probeImageDimensions(objectUrl)
+            const isoDate = new Date(file.lastModified || Date.now()).toISOString()
+
+            imported.push({
+                id: nextId++,
+                path: objectUrl,
+                filename: file.name,
+                folderRel: folderName,
+                width: dims.width,
+                height: dims.height,
+                takenAt: isoDate,
+                modifiedAt: isoDate,
+                sizeBytes: file.size,
+                mediaType,
+                source: folderName,
+                isFavorite: false,
+                isDeleted: false,
+                deletedAt: null,
+                cameraMake: null,
+                cameraModel: null,
+                lens: null,
+                iso: null,
+                shutterSpeed: null,
+                aperture: null,
+                focalLength: null,
+                gpsLat: null,
+                gpsLon: null,
+            })
+        }
+
+        photos.update((list) => [...imported, ...list])
+        totalPhotoCount.set(get(photos).length)
+
+        sourceDirectories.update((dirs) => {
+            const existingIdx = dirs.findIndex((d) => d.name === folderName)
+            if (existingIdx >= 0) {
+                const copy = dirs.slice()
+                copy[existingIdx] = {
+                    ...copy[existingIdx],
+                    photoCount: copy[existingIdx].photoCount + imported.length,
+                }
+                return copy
+            }
+            const nextDirId = dirs.reduce((max, d) => Math.max(max, d.id), 0) + 1
+            return [
+                {
+                    id: nextDirId,
+                    name: folderName,
+                    rootPath: `local://${folderName}`,
+                    photoCount: imported.length,
+                },
+                ...dirs,
+            ]
+        })
+
+        return { importedCount: imported.length, folderName }
+    } finally {
+        isIndexing.set(false)
+    }
+}
+
+/** Remove a locally imported folder from the active browser session. */
+export function removeLocalSourceFolder(folderName: string): void {
+    const removed = get(photos).filter((p) => p.folderRel === folderName && p.path.startsWith('blob:'))
+    removed.forEach((p) => URL.revokeObjectURL(p.path))
+    photos.update((list) => list.filter((p) => !(p.folderRel === folderName && p.path.startsWith('blob:'))))
+    sourceDirectories.update((dirs) => dirs.filter((d) => d.name !== folderName))
+    totalPhotoCount.set(get(photos).length)
+    filters.update((f) => (f.selectedFolder === folderName ? { ...f, selectedFolder: null } : f))
+}
+
 export function searchPhotos(query: string) {
     searchQuery.set(query)
 }

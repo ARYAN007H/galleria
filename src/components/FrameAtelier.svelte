@@ -395,10 +395,10 @@
     });
 </script>
 
-<div class="flex h-full overflow-hidden" style="background: var(--bg-base);">
-    <!-- Left Vertical Photo Rail (Keeps bottom completely clear for floating Bottom Pill) -->
+<div class="flex h-full flex-col overflow-hidden lg:flex-row" style="background: var(--bg-base);">
+    <!-- Responsive Photo Rail (Horizontal strip on mobile/tablet, Vertical rail on desktop) -->
     <nav
-        class="flex h-full w-[88px] shrink-0 flex-col items-center gap-2 overflow-y-auto px-3 py-4"
+        class="flex w-full shrink-0 flex-row items-center gap-2 overflow-x-auto px-3 py-2 lg:h-full lg:w-[88px] lg:flex-col lg:overflow-x-hidden lg:overflow-y-auto lg:py-4"
         style="background: var(--bg-base);"
         aria-label="Choose photo to frame"
     >
@@ -406,7 +406,7 @@
             {@const active = item.id === photo.id}
             <button
                 type="button"
-                class="relative h-14 w-14 shrink-0 overflow-hidden rounded-2xl transition-all duration-200 {active ? 'ring-2 ring-offset-2 scale-[1.03]' : 'opacity-65 hover:opacity-100'}"
+                class="relative h-11 w-11 shrink-0 overflow-hidden rounded-xl transition-all duration-200 lg:h-14 lg:w-14 lg:rounded-2xl {active ? 'ring-2 ring-offset-2 scale-[1.03]' : 'opacity-65 hover:opacity-100'}"
                 style="--tw-ring-color: var(--accent); --tw-ring-offset-color: var(--bg-base);"
                 on:click={() => dispatch('selectPhoto', item)}
             >
@@ -420,27 +420,27 @@
     </nav>
 
     <!-- Center Framed Artwork Stage -->
-    <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
+    <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <!-- Minimal Airy Action Row -->
-        <div class="flex h-14 shrink-0 items-center justify-between gap-3 px-5">
-            <div class="flex min-w-0 items-baseline gap-2.5">
-                <h2 class="font-display text-lg font-semibold tracking-tight whitespace-nowrap" style="color: var(--text-primary);">
+        <div class="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 px-3 py-1.5 sm:px-5 lg:h-14">
+            <div class="flex min-w-0 items-baseline gap-2">
+                <h2 class="font-display text-base font-semibold tracking-tight whitespace-nowrap sm:text-lg" style="color: var(--text-primary);">
                     Frame
                 </h2>
-                <span class="truncate text-xs font-medium" style="color: var(--text-tertiary);">
+                <span class="hidden truncate text-xs font-medium sm:inline" style="color: var(--text-tertiary);">
                     {exif.title} · {recipe.aspect.toUpperCase()}
                 </span>
             </div>
 
-            <div class="flex shrink-0 items-center gap-2">
+            <div class="flex shrink-0 items-center gap-1.5 sm:gap-2">
                 <button
                     type="button"
-                    class="flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium whitespace-nowrap transition-opacity hover:opacity-85"
+                    class="flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-opacity hover:opacity-85 sm:px-3.5 sm:py-2"
                     style="background: var(--bg-surface); color: var(--text-primary);"
                     on:click={() => dispatch('openDarkroom', photo)}
                 >
                     <SlidersHorizontal size={13} />
-                    Darkroom
+                    <span class="hidden sm:inline">Darkroom</span>
                 </button>
                 <button
                     type="button"
@@ -456,7 +456,7 @@
                 </button>
                 <button
                     type="button"
-                    class="flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium whitespace-nowrap transition-opacity hover:opacity-85"
+                    class="flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-opacity hover:opacity-85 sm:px-3.5 sm:py-2"
                     style="background: var(--bg-surface); color: var(--text-primary);"
                     on:click={() => exportFramedPrint('jpeg')}
                 >
@@ -465,23 +465,23 @@
                 </button>
                 <button
                     type="button"
-                    class="flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold whitespace-nowrap transition-opacity hover:opacity-90"
+                    class="flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-opacity hover:opacity-90 sm:px-4 sm:py-2"
                     style="background: var(--accent); color: var(--accent-on);"
                     on:click={() => exportFramedPrint('png')}
                 >
                     <Download size={13} />
-                    Export PNG
+                    PNG
                 </button>
             </div>
         </div>
 
-        <!-- Centered Archival Stage (Generous bottom clearance for floating Bottom Pill) -->
-        <div class="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden px-8 pb-24 pt-2">
+        <!-- Centered Archival Stage -->
+        <div class="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden px-4 pb-2 pt-1 lg:px-8 lg:pb-24 lg:pt-2">
             <div class="relative inline-flex max-h-full max-w-full items-center justify-center">
                 <canvas
                     bind:this={canvasEl}
                     on:pointerdown={handleCanvasPointerDown}
-                    class="block max-h-[calc(100vh-190px)] max-w-full rounded-md shadow-[0_24px_64px_rgba(15,23,42,0.22)]"
+                    class="block max-h-[30vh] max-w-full rounded-md shadow-[0_24px_64px_rgba(15,23,42,0.22)] sm:max-h-[36vh] lg:max-h-[calc(100vh-190px)]"
                     style="cursor: {recipe.watermarks.length > 0 ? 'move' : 'default'};"
                 />
 
@@ -496,7 +496,7 @@
 
             {#if recipe.watermarks.length > 0}
                 <span
-                    class="pointer-events-none absolute bottom-[88px] left-1/2 -translate-x-1/2 rounded-full px-3 py-1 text-[11px] font-medium"
+                    class="pointer-events-none absolute bottom-[88px] left-1/2 hidden -translate-x-1/2 rounded-full px-3 py-1 text-[11px] font-medium lg:inline-block"
                     style="background: var(--bg-surface); color: var(--text-secondary);"
                 >
                     Drag watermark directly on print
@@ -505,9 +505,9 @@
         </div>
     </div>
 
-    <!-- Floating M3 Expressive Right Inspector -->
+    <!-- Floating M3 Expressive Inspector (Bottom sheet on mobile/tablet with BottomPill clearance, Right panel on desktop) -->
     <aside
-        class="m-3 ml-0 flex w-[340px] shrink-0 flex-col overflow-hidden rounded-3xl border shadow-sm"
+        class="mx-3 mb-20 flex h-[38vh] shrink-0 flex-col overflow-hidden rounded-3xl border shadow-sm lg:m-3 lg:ml-0 lg:h-auto lg:w-[340px]"
         style="background: var(--bg-elevated); border-color: var(--border-subtle);"
     >
         <!-- 4 Inspector Tabs -->

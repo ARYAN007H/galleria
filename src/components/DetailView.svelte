@@ -55,7 +55,7 @@
         startExhibition: number;
     }>();
 
-    let showInfo = true;
+    let showInfo = typeof window !== 'undefined' ? window.innerWidth >= 768 : true;
     let photoTags: Tag[] = [];
     let heroImgEl: HTMLImageElement;
     let heroAnimStyle = '';
@@ -291,13 +291,13 @@
     >
         <!-- Top Inspection Bar -->
         <header
-            class="flex h-13 shrink-0 items-center justify-between gap-4 border-b px-5"
+            class="flex h-13 shrink-0 items-center justify-between gap-2 border-b px-3 sm:gap-4 sm:px-5"
             style="border-color: var(--border-subtle); background: var(--bg-elevated);"
         >
-            <div class="flex min-w-0 items-center gap-3">
+            <div class="flex min-w-0 items-center gap-2 sm:gap-3">
                 <button
                     type="button"
-                    class="flex h-8 w-8 items-center justify-center rounded-full transition-colors hover:opacity-80"
+                    class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors hover:opacity-80"
                     style="background: var(--bg-surface); color: var(--text-primary);"
                     aria-label="Close lightbox"
                     on:click={() => dispatch('close')}
@@ -308,18 +308,18 @@
                     <h2 class="font-display truncate text-sm font-medium" style="color: var(--text-primary);">
                         {rec?.title || currentPhoto.filename}
                     </h2>
-                    <p class="font-mono-tech truncate text-[10px]" style="color: var(--text-tertiary);">
+                    <p class="font-mono-tech hidden truncate text-[10px] sm:block" style="color: var(--text-tertiary);">
                         {currentIdx + 1} / {$filteredPhotos.length} · {currentPhoto.filename}
                     </p>
                 </div>
             </div>
 
-            <div class="flex shrink-0 items-center gap-2">
+            <div class="flex shrink-0 items-center gap-1.5 sm:gap-2">
                 {#if !isVideo}
                     <button
                         type="button"
                         data-detail-loupe
-                        class="flex items-center gap-1 rounded-full px-3 py-1.5 font-mono-tech text-[11px] font-medium whitespace-nowrap transition-colors"
+                        class="hidden items-center gap-1 rounded-full px-3 py-1.5 font-mono-tech text-[11px] font-medium whitespace-nowrap transition-colors sm:flex"
                         style="background: {loupe.zoom > 1.01 ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; color: {loupe.zoom > 1.01 ? 'var(--accent-text)' : 'var(--text-secondary)'};"
                         title="Toggle Loupe Zoom (Z)"
                         on:click={() => toggleDetailLoupe(0.5, 0.5)}
@@ -333,7 +333,7 @@
 
                     <button
                         type="button"
-                        class="flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold whitespace-nowrap transition-opacity hover:opacity-90"
+                        class="flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-opacity hover:opacity-90 sm:px-4"
                         style="background: var(--accent); color: var(--accent-on);"
                         on:click={() => dispatch('openDarkroom', currentPhoto)}
                     >
@@ -343,17 +343,17 @@
 
                     <button
                         type="button"
-                        class="flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium whitespace-nowrap transition-opacity hover:opacity-85"
+                        class="flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-opacity hover:opacity-85 sm:px-3.5"
                         style="color: var(--text-primary); background: var(--bg-surface);"
                         on:click={() => dispatch('openAtelier', currentPhoto)}
                     >
                         <Frame size={13} />
-                        Frame
+                        <span class="hidden sm:inline">Frame</span>
                     </button>
 
                     <button
                         type="button"
-                        class="hidden items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium whitespace-nowrap sm:flex"
+                        class="hidden items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium whitespace-nowrap md:flex"
                         style="background: var(--bg-surface); color: var(--text-secondary);"
                         on:click={() => dispatch('startExhibition', Math.max(0, currentIdx))}
                     >
@@ -395,12 +395,12 @@
         </header>
 
         <!-- Center Stage + Inspector -->
-        <div class="flex min-h-0 flex-1 overflow-hidden">
-            <div class="relative flex flex-1 items-center justify-center overflow-hidden p-6">
+        <div class="relative flex min-h-0 flex-1 overflow-hidden">
+            <div class="relative flex flex-1 items-center justify-center overflow-hidden p-3 sm:p-6">
                 {#if currentIdx > 0}
                     <button
                         type="button"
-                        class="absolute left-4 z-10 flex h-10 w-10 items-center justify-center rounded-full border backdrop-blur-md transition-opacity hover:opacity-100"
+                        class="absolute left-2 z-10 flex h-9 w-9 items-center justify-center rounded-full border backdrop-blur-md transition-opacity hover:opacity-100 sm:left-4 sm:h-10 sm:w-10"
                         style="background: var(--bg-glass); border-color: var(--border-default); color: var(--text-primary);"
                         aria-label="Previous photograph"
                         on:click={prev}
@@ -440,7 +440,7 @@
                 {#if currentIdx >= 0 && currentIdx < $filteredPhotos.length - 1}
                     <button
                         type="button"
-                        class="absolute right-4 z-10 flex h-10 w-10 items-center justify-center rounded-full border backdrop-blur-md transition-opacity hover:opacity-100"
+                        class="absolute right-2 z-10 flex h-9 w-9 items-center justify-center rounded-full border backdrop-blur-md transition-opacity hover:opacity-100 sm:right-4 sm:h-10 sm:w-10"
                         style="background: var(--bg-glass); border-color: var(--border-default); color: var(--text-primary);"
                         aria-label="Next photograph"
                         on:click={next}
@@ -452,7 +452,7 @@
 
             {#if showInfo}
                 <aside
-                    class="flex w-80 shrink-0 flex-col gap-5 overflow-y-auto border-l p-5"
+                    class="fixed inset-y-[52px] right-0 z-30 flex w-[min(20rem,88vw)] shrink-0 flex-col gap-5 overflow-y-auto border-l p-5 shadow-2xl md:static md:w-80 md:shadow-none"
                     style="border-color: var(--border-subtle); background: var(--bg-elevated);"
                 >
                     <div>

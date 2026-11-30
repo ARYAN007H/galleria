@@ -11,6 +11,8 @@
         showCuratorDesk,
         showSurveyCompare,
         showSettings,
+        showLibraryManager,
+        showOnboarding,
         surveyPhotoIds,
         selectedPhotoIds,
         photoFlags,
@@ -38,6 +40,8 @@
     import SurveyCompareModal from './components/SurveyCompareModal.svelte';
     import BatchSyncModal from './components/BatchSyncModal.svelte';
     import CommandPalette from './components/CommandPalette.svelte';
+    import LibraryManagerModal from './components/LibraryManagerModal.svelte';
+    import OnboardingModal from './components/OnboardingModal.svelte';
     import AppModalHost from './components/AppModalHost.svelte';
 
     let darkroomPhoto: Photo | null = null;
@@ -101,7 +105,7 @@
     }
 
     function handleGlobalKeydown(e: KeyboardEvent) {
-        if (showCommandPalette || $showSettings) return;
+        if (showCommandPalette || $showSettings || $showLibraryManager || $showOnboarding) return;
         if (
             e.target instanceof HTMLInputElement ||
             e.target instanceof HTMLTextAreaElement ||
@@ -260,6 +264,8 @@
     />
 
     <SettingsPanel />
+    <LibraryManagerModal />
+    <OnboardingModal />
 
     {#if $showChronicleAtlas}
         <ChronicleAtlas />

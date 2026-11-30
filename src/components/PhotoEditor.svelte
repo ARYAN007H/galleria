@@ -879,9 +879,9 @@
 <!-- Dedicated Neutral Darkroom Surface (Apple Photos Edit aesthetic — single ultra-clean header) -->
 <div class="darkroom-surface flex h-full flex-col overflow-hidden" style="background: var(--bg-base); color: var(--text-primary);">
     <!-- Single Minimalist Top Bar (Zero Duplicate Tools!) -->
-    <header class="flex h-14 shrink-0 items-center justify-between gap-4 px-5">
+    <header class="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-2 px-3 py-2 sm:px-5 sm:gap-3">
         <!-- Left: Circular Back + Quiet Title -->
-        <div class="flex min-w-0 items-center gap-3">
+        <div class="flex min-w-0 items-center gap-2.5 sm:gap-3">
             <button
                 type="button"
                 class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors hover:opacity-90"
@@ -892,11 +892,11 @@
             >
                 <ArrowLeft size={16} />
             </button>
-            <div class="min-w-0">
-                <p class="truncate text-[13.5px] font-semibold leading-tight" style="color: var(--text-primary);">
+            <div class="min-w-0 max-w-[140px] sm:max-w-[220px] md:max-w-none">
+                <p class="truncate text-[13px] font-semibold leading-tight sm:text-[13.5px]" style="color: var(--text-primary);">
                     {rec?.title || photo.filename}
                 </p>
-                <p class="truncate text-[11px]" style="color: var(--text-tertiary);">
+                <p class="hidden truncate text-[11px] sm:block" style="color: var(--text-tertiary);">
                     {rec ? `${rec.camera} · ${rec.focalLength} ${rec.aperture}` : photo.filename}
                 </p>
             </div>
@@ -904,12 +904,12 @@
 
         <!-- Center: Quiet Floating Compare, Loupe Zoom & Undo Pill -->
         <div
-            class="flex items-center gap-1 rounded-full p-1"
+            class="order-3 flex w-full items-center justify-center gap-1 overflow-x-auto rounded-full p-1 md:order-2 md:w-auto"
             style="background: var(--bg-elevated); border: 1px solid var(--border-subtle);"
         >
             <button
                 type="button"
-                class="flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium whitespace-nowrap transition-colors"
+                class="flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors sm:px-3"
                 style="background: {compareMode === 'original' ? 'var(--accent-subtle)' : 'transparent'}; color: {compareMode === 'original' ? 'var(--accent-text)' : 'var(--text-secondary)'};"
                 title="Show Original (\)"
                 on:click={() => (compareMode = compareMode === 'original' ? 'off' : 'original')}
@@ -920,7 +920,7 @@
             <button
                 type="button"
                 data-split-curtain
-                class="flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium whitespace-nowrap transition-colors"
+                class="flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors sm:px-3"
                 style="background: {compareMode === 'split' ? 'var(--accent-subtle)' : 'transparent'}; color: {compareMode === 'split' ? 'var(--accent-text)' : 'var(--text-secondary)'};"
                 title="Split Before / After (Y)"
                 on:click={() => (compareMode = compareMode === 'split' ? 'off' : 'split')}
@@ -971,7 +971,7 @@
         </div>
 
         <!-- Right: Frame, Save, Primary Pill Export -->
-        <div class="flex shrink-0 items-center gap-2">
+        <div class="order-2 flex shrink-0 items-center gap-1.5 sm:gap-2 md:order-3">
             <button
                 type="button"
                 class="hidden items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium whitespace-nowrap transition-colors hover:opacity-90 lg:flex"
@@ -984,16 +984,16 @@
             <button
                 type="button"
                 disabled={isSaving}
-                class="flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium whitespace-nowrap transition-colors hover:opacity-90"
+                class="flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors hover:opacity-90 sm:px-3.5 sm:py-2"
                 style="background: var(--bg-surface); color: var(--text-primary);"
                 on:click={handleSaveEdits}
             >
                 <Save size={13} />
-                {isSaving ? 'Saving…' : 'Save'}
+                <span>{isSaving ? 'Saving…' : 'Save'}</span>
             </button>
             <button
                 type="button"
-                class="flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold whitespace-nowrap transition-opacity hover:opacity-90"
+                class="flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-opacity hover:opacity-90 sm:px-4 sm:py-2"
                 style="background: var(--accent); color: var(--accent-on);"
                 on:click={() => (showExportDialog = true)}
             >
@@ -1003,11 +1003,11 @@
         </div>
     </header>
 
-    <!-- Main Studio Body: Canvas + Filmstrip on Left, Floating Rounded Inspector on Right -->
-    <div class="flex min-h-0 flex-1 gap-3 overflow-hidden px-4 pb-3">
-        <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
+    <!-- Main Studio Body: Stacks cleanly on mobile/tablet, side-by-side on desktop -->
+    <div class="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden px-3 pb-3 sm:px-4 lg:flex-row lg:gap-3">
+        <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             <!-- Canvas Stage -->
-            <div class="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-4">
+            <div class="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-2 sm:p-4">
                 <div
                     bind:this={stageFrameEl}
                     class="relative inline-flex max-h-full max-w-full items-center justify-center overflow-hidden rounded-xl shadow-[0_24px_64px_rgba(0,0,0,0.65)]"
@@ -1023,7 +1023,7 @@
                             on:pointerdown={handleCanvasPointerDown}
                             on:dblclick={handleCanvasDblClick}
                             on:wheel={handleCanvasWheel}
-                            class="block max-h-[calc(100vh-174px)] max-w-full"
+                            class="block max-h-[34vh] max-w-full sm:max-h-[42vh] lg:max-h-[calc(100vh-174px)]"
                             style="cursor: {panningLoupe ? 'grabbing' : (spaceHeld || (activeTool === 'adjust' && loupe.zoom > 1.01)) ? 'grab' : activeTool === 'heal' || activeTool === 'lensblur' ? 'crosshair' : isBrushActive ? 'none' : 'default'}; opacity: {compareMode === 'original' ? 0 : 1};"
                         />
 
@@ -1207,7 +1207,7 @@
             </div>
 
             <!-- Sleek Rounded Bottom Filmstrip -->
-            <div class="flex h-16 shrink-0 items-center justify-center gap-2 overflow-x-auto px-3 py-1">
+            <div class="hidden h-14 shrink-0 items-center justify-center gap-2 overflow-x-auto px-3 py-1 sm:flex lg:h-16">
                 {#each $photos as item (item.id)}
                     {@const isCurr = item.id === photo.id}
                     <button

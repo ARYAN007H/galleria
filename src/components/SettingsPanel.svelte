@@ -3,24 +3,35 @@
         appSettings,
         updateSettings,
         showSettings,
+        showLibraryManager,
+        showOnboarding,
         invokeCommand,
         isTauri,
         pickFile,
-        selectLibrary,
         saveCustomPreset,
         sourceDirectories,
+        albums,
         pushToast,
         type AccentColor,
         type ColorPalette,
     } from '../lib/store';
     import { applyDevelopSettings, isDevelopSettings } from '../lib/editing/developSettings';
-    import { X, Sun, Moon, FolderArchive, FolderPlus } from 'lucide-svelte';
+    import { X, Sun, Moon, FolderArchive, FolderPlus, Compass, Check } from 'lucide-svelte';
 
-    const PALETTES: Array<{ id: ColorPalette; label: string; swatchLight: string; swatchDark: string }> = [
-        { id: 'default', label: 'Pure', swatchLight: '#F6F7FB', swatchDark: '#0E1015' },
-        { id: 'lavender', label: 'Lavender', swatchLight: '#F6F3FC', swatchDark: '#12101A' },
-        { id: 'sage', label: 'Sage', swatchLight: '#F2F7F4', swatchDark: '#0F1512' },
-        { id: 'coral', label: 'Coral', swatchLight: '#FBF4F2', swatchDark: '#171110' },
+    const PALETTES: Array<{
+        id: ColorPalette;
+        label: string;
+        swatchLight: string;
+        swatchLightSurface: string;
+        swatchDark: string;
+        swatchDarkSurface: string;
+    }> = [
+        { id: 'default', label: 'Pure', swatchLight: '#F6F7FB', swatchLightSurface: '#ECEFF6', swatchDark: '#0E1015', swatchDarkSurface: '#1D212C' },
+        { id: 'lavender', label: 'Lavender', swatchLight: '#EFEAF9', swatchLightSurface: '#D6CAF0', swatchDark: '#131020', swatchDarkSurface: '#332C52' },
+        { id: 'sage', label: 'Sage', swatchLight: '#E8F2EC', swatchLightSurface: '#C8DFD2', swatchDark: '#0D1612', swatchDarkSurface: '#294036' },
+        { id: 'coral', label: 'Coral', swatchLight: '#F9ECE7', swatchLightSurface: '#E9CBC0', swatchDark: '#1A1110', swatchDarkSurface: '#422D29' },
+        { id: 'ocean', label: 'Ocean', swatchLight: '#E6F0FA', swatchLightSurface: '#C4DBF3', swatchDark: '#0C141F', swatchDarkSurface: '#253A56' },
+        { id: 'mauve', label: 'Mauve', swatchLight: '#F6EBF1', swatchLightSurface: '#E3C6D7', swatchDark: '#191016', swatchDarkSurface: '#432C3C' },
     ];
 
     const ACCENTS: Array<{ id: AccentColor; label: string; hex: string }> = [
@@ -105,17 +116,17 @@
 {#if $showSettings}
     <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-noninteractive-element-interactions -->
     <div
-        class="fixed inset-0 z-[980] flex items-center justify-center bg-black/45 p-4 backdrop-blur-md"
+        class="fixed inset-0 z-[980] flex items-center justify-center bg-black/45 p-3 backdrop-blur-md sm:p-4"
         role="dialog"
         aria-modal="true"
         aria-label="Settings"
         on:click|self={() => showSettings.set(false)}
     >
         <div
-            class="flex max-h-[86vh] w-full max-w-md flex-col overflow-hidden rounded-[28px] border shadow-2xl"
+            class="flex max-h-[88vh] w-full max-w-md flex-col overflow-hidden rounded-[28px] border shadow-2xl"
             style="background: var(--bg-elevated); border-color: var(--border-subtle);"
         >
-            <header class="flex items-center justify-between px-6 pb-2 pt-5">
+            <header class="flex items-center justify-between px-5 pb-2 pt-5 sm:px-6">
                 <h2 class="font-display text-lg font-semibold tracking-tight" style="color: var(--text-primary);">
                     Appearance &amp; Library
                 </h2>
@@ -130,7 +141,7 @@
                 </button>
             </header>
 
-            <div class="space-y-6 overflow-y-auto px-6 pb-6 pt-3">
+            <div class="space-y-5 overflow-y-auto px-5 pb-6 pt-3 sm:px-6">
                 <!-- Light / Dark Mode -->
                 <section>
                     <h3 class="mb-2.5 text-[11px] font-semibold uppercase tracking-wider" style="color: var(--text-tertiary);">
@@ -169,20 +180,27 @@
                     <h3 class="mb-2.5 text-[11px] font-semibold uppercase tracking-wider" style="color: var(--text-tertiary);">
                         Tonal Surface
                     </h3>
-                    <div class="grid grid-cols-4 gap-2">
+                    <div class="grid grid-cols-3 gap-2">
                         {#each PALETTES as pal (pal.id)}
                             {@const active = $appSettings.colorPalette === pal.id}
+                            {@const bgTone = $appSettings.theme === 'dark' ? pal.swatchDark : pal.swatchLight}
+                            {@const surfTone = $appSettings.theme === 'dark' ? pal.swatchDarkSurface : pal.swatchLightSurface}
                             <button
                                 type="button"
-                                class="flex flex-col items-center gap-1.5 rounded-2xl border py-2.5 text-xs font-medium transition-all"
+                                data-palette-option={pal.id}
+                                class="flex items-center gap-2.5 rounded-2xl border px-3 py-2.5 text-left text-xs font-medium transition-all"
                                 style="background: {active ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; border-color: {active ? 'var(--accent)' : 'transparent'}; color: var(--text-primary);"
                                 on:click={() => updateSettings({ colorPalette: pal.id })}
                             >
                                 <span
-                                    class="h-6 w-6 rounded-full border border-black/10 shadow-inner"
-                                    style="background: {$appSettings.theme === 'dark' ? pal.swatchDark : pal.swatchLight};"
-                                />
-                                <span class="text-[11px]">{pal.label}</span>
+                                    class="relative flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-full border border-black/15 shadow-inner"
+                                    style="background: linear-gradient(135deg, {bgTone} 48%, {surfTone} 52%);"
+                                >
+                                    {#if active}
+                                        <Check size={11} style="color: var(--accent);" strokeWidth={3} />
+                                    {/if}
+                                </span>
+                                <span class="truncate text-[11.5px]">{pal.label}</span>
                             </button>
                         {/each}
                     </div>
@@ -233,14 +251,12 @@
                     </button>
                 </section>
 
-                <!-- Photo Libraries -->
+                <!-- Photo Libraries & Collections -->
                 <section class="flex items-center justify-between rounded-2xl p-4" style="background: var(--bg-surface);">
                     <div class="pr-3">
-                        <div class="text-xs font-semibold" style="color: var(--text-primary);">Photo Library Folders</div>
+                        <div class="text-xs font-semibold" style="color: var(--text-primary);">Library &amp; Folders</div>
                         <div class="text-[11px]" style="color: var(--text-tertiary);">
-                            {$sourceDirectories.length > 0
-                                ? `${$sourceDirectories.length} indexed folder${$sourceDirectories.length === 1 ? '' : 's'}`
-                                : 'Add a local folder of photos & videos'}
+                            {$sourceDirectories.length} folder{$sourceDirectories.length === 1 ? '' : 's'} · {$albums.length} album{$albums.length === 1 ? '' : 's'}
                         </div>
                     </div>
                     <button
@@ -249,17 +265,17 @@
                         style="background: var(--accent-subtle); color: var(--accent-text);"
                         on:click={() => {
                             showSettings.set(false);
-                            selectLibrary();
+                            showLibraryManager.set(true);
                         }}
                     >
                         <FolderPlus size={13} />
-                        Add Folder
+                        Manage
                     </button>
                 </section>
 
                 <!-- Sidecar & Recipe Import -->
                 <section class="flex items-center justify-between rounded-2xl p-4" style="background: var(--bg-surface);">
-                    <div>
+                    <div class="pr-3">
                         <div class="text-xs font-semibold" style="color: var(--text-primary);">XMP &amp; Recipe Import</div>
                         <div class="text-[11px]" style="color: var(--text-tertiary);">Import .xmp sidecars or .json recipes</div>
                     </div>
@@ -279,6 +295,26 @@
                     >
                         <FolderArchive size={13} />
                         {isImporting ? 'Importing…' : 'Import'}
+                    </button>
+                </section>
+
+                <!-- Replay Interactive Onboarding -->
+                <section class="flex items-center justify-between rounded-2xl p-4" style="background: var(--bg-surface);">
+                    <div class="pr-3">
+                        <div class="text-xs font-semibold" style="color: var(--text-primary);">Welcome Walkthrough</div>
+                        <div class="text-[11px]" style="color: var(--text-tertiary);">Tour studio features &amp; local photo import</div>
+                    </div>
+                    <button
+                        type="button"
+                        class="flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-opacity hover:opacity-90"
+                        style="background: var(--bg-elevated); color: var(--text-primary);"
+                        on:click={() => {
+                            showSettings.set(false);
+                            showOnboarding.set(true);
+                        }}
+                    >
+                        <Compass size={13} style="color: var(--accent-text);" />
+                        Replay Tour
                     </button>
                 </section>
             </div>

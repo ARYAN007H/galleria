@@ -6,12 +6,13 @@
         galleryViewMode,
         toggleTheme,
         showSettings,
+        showLibraryManager,
+        showOnboarding,
         showChronicleAtlas,
         showCuratorDesk,
         showSurveyCompare,
         surveyPhotoIds,
         activeFrameRecipe,
-        selectLibrary,
         pushToast,
         type Photo,
         type StudioWorkspace,
@@ -150,14 +151,23 @@
             })),
 
             {
-                id: 'lib-import-folder',
-                title: 'Import Photo Folder',
-                subtitle: 'Choose a local folder of photographs & videos to index',
+                id: 'lib-manage',
+                title: 'Library & Folders (Import / Create Album)',
+                subtitle: 'Import a local folder, add photos, or create a new album',
                 group: 'Gallery',
-                keywords: ['library', 'folder', 'import', 'add', 'scan'],
+                keywords: ['library', 'folder', 'import', 'add', 'scan', 'album', 'create'],
                 run: () => {
-                    activeWorkspace.set('gallery');
-                    selectLibrary();
+                    showLibraryManager.set(true);
+                },
+            },
+            {
+                id: 'app-onboarding',
+                title: 'Replay Welcome Tour',
+                subtitle: 'Interactive walkthrough of Galleria features & local import',
+                group: 'Appearance',
+                keywords: ['onboarding', 'tour', 'welcome', 'guide', 'help'],
+                run: () => {
+                    showOnboarding.set(true);
                 },
             },
 

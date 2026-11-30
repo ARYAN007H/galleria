@@ -131,26 +131,26 @@
 
 <div class="relative flex h-full flex-col overflow-hidden transition-colors duration-700" style={roomStyle}>
     <!-- Quiet Exhibition Lighting Controls -->
-    <div class="z-10 flex shrink-0 items-center justify-between px-6 py-4">
-        <div class="flex items-center gap-1.5">
+    <div class="z-10 flex shrink-0 flex-wrap items-center justify-between gap-2 px-3 py-3 sm:px-6 sm:py-4">
+        <div class="flex flex-wrap items-center gap-1.5">
             {#each MOODS as m (m.id)}
                 <button
                     type="button"
                     data-exhibition-mood={m.id}
-                    class="flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium whitespace-nowrap backdrop-blur-md transition-all"
+                    class="flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap backdrop-blur-md transition-all sm:px-3.5 sm:text-xs"
                     style="border-color: {$exhibitionMood === m.id ? 'var(--accent)' : 'rgba(128,128,128,0.22)'}; background: {$exhibitionMood === m.id ? 'var(--accent-subtle)' : 'rgba(128,128,128,0.08)'}; color: inherit;"
                     on:click={() => exhibitionMood.set(m.id)}
                 >
                     <svelte:component this={m.icon} size={13} />
-                    <span>{m.label}</span>
+                    <span>{m.label.replace('Museum ', '').replace('Warm Gallery ', 'Warm ').replace('Midnight ', '')}</span>
                 </button>
             {/each}
         </div>
 
-        <div class="flex items-center gap-2">
+        <div class="flex items-center gap-1.5 sm:gap-2">
             <button
                 type="button"
-                class="flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium whitespace-nowrap backdrop-blur-md transition-opacity hover:opacity-85"
+                class="flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium whitespace-nowrap backdrop-blur-md transition-opacity hover:opacity-85 sm:px-3.5"
                 style="border-color: rgba(128,128,128,0.24); background: rgba(128,128,128,0.08); color: inherit;"
                 on:click={toggleWalk}
             >
@@ -181,45 +181,45 @@
 
     <!-- Main Gallery Wall Stage -->
     {#if currentPhoto}
-        <div class="relative flex min-h-0 flex-1 flex-col items-center justify-center gap-6 px-12 pb-2 lg:flex-row lg:gap-12">
+        <div class="relative flex min-h-0 flex-1 flex-col items-center justify-center gap-4 overflow-y-auto px-11 pb-2 sm:gap-6 sm:px-14 lg:flex-row lg:gap-12 lg:overflow-hidden">
             <button
                 type="button"
-                class="absolute left-5 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border opacity-70 backdrop-blur-md transition-opacity hover:opacity-100"
+                class="absolute left-2 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border opacity-75 backdrop-blur-md transition-opacity hover:opacity-100 sm:left-5 sm:h-11 sm:w-11"
                 style="border-color: rgba(128,128,128,0.3); background: rgba(128,128,128,0.08);"
                 aria-label="Previous exhibition piece"
                 on:click={prev}
             >
-                <ChevronLeft size={19} />
+                <ChevronLeft size={18} />
             </button>
 
             <!-- Archival Matted Frame Hanging on the Wall -->
             <div
-                class="relative max-h-[62vh] max-w-[64vw] rounded-sm p-6 transition-all duration-500 sm:p-8"
+                class="relative max-h-[48vh] max-w-[82vw] rounded-sm p-3.5 transition-all duration-500 sm:max-h-[60vh] sm:p-7 lg:max-h-[62vh] lg:max-w-[64vw] lg:p-8"
                 style="background: #F6F3EC; box-shadow: 0 32px 84px rgba(0,0,0,0.42), 0 4px 12px rgba(0,0,0,0.18);"
             >
                 <div class="overflow-hidden border border-black/10">
                     <img
                         src={imgSrc}
                         alt={rec?.title || currentPhoto.filename}
-                        class="block max-h-[52vh] max-w-full object-contain"
+                        class="block max-h-[38vh] max-w-full object-contain sm:max-h-[48vh] lg:max-h-[52vh]"
                     />
                 </div>
             </div>
 
             <!-- Museum Wall Placard -->
-            <aside class="max-w-xs space-y-3 text-left">
-                <div class="font-mono-tech text-[11px] uppercase tracking-[0.16em] opacity-55">
+            <aside class="w-full max-w-xs space-y-2 text-left sm:space-y-3">
+                <div class="font-mono-tech text-[10.5px] uppercase tracking-[0.16em] opacity-55 sm:text-[11px]">
                     Plate {String($exhibitionIndex + 1).padStart(2, '0')} / {String($photos.length).padStart(2, '0')}
                 </div>
-                <h1 class="font-display text-2xl font-medium leading-tight tracking-tight">
+                <h1 class="font-display text-xl font-medium leading-tight tracking-tight sm:text-2xl">
                     {rec?.title || currentPhoto.filename}
                 </h1>
                 {#if rec?.artistNote}
-                    <p class="text-xs leading-relaxed opacity-75">
+                    <p class="line-clamp-2 text-xs leading-relaxed opacity-75 sm:line-clamp-none">
                         {rec.artistNote}
                     </p>
                 {/if}
-                <div class="space-y-1 border-t pt-3 font-mono-tech text-[11px] opacity-70" style="border-color: rgba(128,128,128,0.28);">
+                <div class="space-y-1 border-t pt-2.5 font-mono-tech text-[10.5px] opacity-70 sm:pt-3 sm:text-[11px]" style="border-color: rgba(128,128,128,0.28);">
                     <div>{rec?.location || currentPhoto.folderRel} · {(currentPhoto.takenAt || '').slice(0, 10)}</div>
                     <div>{rec ? `${rec.camera} · ${rec.lens}` : currentPhoto.filename}</div>
                     <div>{rec ? `${rec.focalLength} · ${rec.aperture} · ${rec.shutterSpeed} · ISO ${rec.iso}` : ''}</div>
@@ -231,12 +231,12 @@
 
             <button
                 type="button"
-                class="absolute right-5 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border opacity-70 backdrop-blur-md transition-opacity hover:opacity-100"
+                class="absolute right-2 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border opacity-75 backdrop-blur-md transition-opacity hover:opacity-100 sm:right-5 sm:h-11 sm:w-11"
                 style="border-color: rgba(128,128,128,0.3); background: rgba(128,128,128,0.08);"
                 aria-label="Next exhibition piece"
                 on:click={next}
             >
-                <ChevronRight size={19} />
+                <ChevronRight size={18} />
             </button>
         </div>
 

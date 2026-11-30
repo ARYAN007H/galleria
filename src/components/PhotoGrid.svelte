@@ -3,12 +3,13 @@
     import {
         filteredPhotos,
         photos,
+        filters,
         isIndexing,
-        selectLibrary,
         searchQuery,
         appSettings,
         toggleTheme,
         showSettings,
+        showLibraryManager,
         showChronicleAtlas,
         showCuratorDesk,
         galleryViewMode,
@@ -41,6 +42,7 @@
         type MosaicItem,
         type MosaicRow,
     } from '../lib/mosaicLayout';
+    import { getResponsiveExpressiveRowHeight } from '../lib/stores/libraryImport';
     import DateBreak from './DateBreak.svelte';
     import { getCuratedRecord } from '../lib/tauriMock';
     import {
@@ -90,6 +92,7 @@
 
     let selectedCategory: string | null = null;
     let showPopover = false;
+    let showMobileSearch = false;
     let exifFilter: ExifFilterCriteria = { ...defaultExifFilter };
     let expressiveHostEl: HTMLDivElement;
     let expressiveWidth = 1120;
@@ -146,13 +149,15 @@
     $: selectedCount = $selectedPhotoIds.size;
     $: hasActiveFilter =
         selectedCategory !== null ||
+        $filters.selectedFolder !== null ||
         $cullFilter !== 'all' ||
         $searchQuery.trim().length > 0 ||
         isExifFilterActive(exifFilter);
 
+    $: expressiveRowHeight = getResponsiveExpressiveRowHeight(expressiveWidth);
     $: expressiveItems =
         $galleryViewMode === 'expressive' && visiblePhotos.length > 0
-            ? (calculateMosaicLayout(visiblePhotos, Math.max(320, expressiveWidth), 290, 8) as MosaicItem<Photo>[])
+            ? (calculateMosaicLayout(visiblePhotos, Math.max(280, expressiveWidth), expressiveRowHeight, expressiveWidth < 520 ? 6 : 8) as MosaicItem<Photo>[])
             : [];
     $: expressiveTotalHeight = getMosaicTotalHeight(expressiveItems);
 
@@ -241,6 +246,7 @@
 
     function clearAllFilters() {
         selectedCategory = null;
+        filters.update((f) => ({ ...f, selectedFolder: null }));
         exifFilter = { ...defaultExifFilter };
         cullFilter.set('all');
         searchQuery.set('');
@@ -255,23 +261,23 @@
 
 <div class="relative flex h-full flex-col overflow-hidden" style="background: var(--bg-base);">
     <!-- Single Scrollable Canvas: Airy Apple Photos Header + Edge-to-Edge Photography -->
-    <div class="flex-1 overflow-y-auto px-6 pb-28 pt-6 md:px-9">
+    <div class="flex-1 overflow-y-auto px-4 pb-28 pt-5 sm:px-6 md:px-9 md:pt-6">
         <!-- Minimal, Quiet Top Title Row (Zero Stacked Toolbars) -->
-        <header class="mb-6 flex flex-wrap items-center justify-between gap-4">
-            <div class="flex items-baseline gap-3">
+        <header class="mb-5 flex flex-wrap items-center justify-between gap-3 sm:mb-6">
+            <div class="flex min-w-0 items-baseline gap-2.5 sm:gap-3">
                 <h1
-                    class="text-[28px] font-semibold tracking-[-0.03em] leading-none"
+                    class="truncate text-[24px] font-semibold tracking-[-0.03em] leading-none sm:text-[28px]"
                     style="color: var(--text-primary);"
                 >
-                    {selectedCategory || 'Photos'}
+                    {selectedCategory || $filters.selectedFolder || 'Photos'}
                 </h1>
-                <span class="text-sm font-medium tabular-nums" style="color: var(--text-tertiary);">
+                <span class="shrink-0 text-sm font-medium tabular-nums" style="color: var(--text-tertiary);">
                     {visiblePhotos.length}
                 </span>
                 {#if hasActiveFilter}
                     <button
                         type="button"
-                        class="ml-1 text-xs font-medium hover:underline"
+                        class="ml-1 shrink-0 text-xs font-medium hover:underline"
                         style="color: var(--accent-text);"
                         on:click={clearAllFilters}
                     >
@@ -281,9 +287,9 @@
             </div>
 
             <!-- Compact M3 Expressive Utility Cluster -->
-            <div class="relative flex items-center gap-2">
-                <!-- Soft Tonal Search Pill -->
-                <div class="relative hidden sm:flex items-center w-52 focus-within:w-64 transition-all duration-200">
+            <div class="relative flex items-center gap-1.5 sm:gap-2">
+                <!-- Soft Tonal Search Pill (Desktop/Tablet) -->
+                <div class="relative hidden sm:flex items-center w-44 md:w-52 focus-within:w-60 transition-all duration-200">
                     <Search
                         size={14}
                         class="pointer-events-none absolute left-3.5"
@@ -310,12 +316,38 @@
                     {/if}
                 </div>
 
+                <!-- Mobile Search Toggle -->
+                <button
+                    type="button"
+                    aria-label="Toggle search"
+                    aria-expanded={showMobileSearch}
+                    class="flex h-9 w-9 items-center justify-center rounded-full transition-colors sm:hidden"
+                    style="background: {showMobileSearch || $searchQuery ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; color: {showMobileSearch || $searchQuery ? 'var(--accent-text)' : 'var(--text-primary)'};"
+                    on:click={() => (showMobileSearch = !showMobileSearch)}
+                >
+                    <Search size={15} strokeWidth={1.9} />
+                </button>
+
+                <!-- Library & Folder Import Trigger (Always reachable on all viewports) -->
+                <button
+                    type="button"
+                    data-open-library
+                    aria-label="Manage Library and Folders"
+                    class="flex h-9 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors sm:h-10 sm:px-3.5"
+                    style="background: var(--accent-subtle); color: var(--accent-text);"
+                    title="Import folder, add photos, or create album"
+                    on:click={() => showLibraryManager.set(true)}
+                >
+                    <FolderPlus size={14} strokeWidth={2} />
+                    <span class="hidden sm:inline">Library</span>
+                </button>
+
                 <!-- Spotlight Command Palette Trigger -->
                 <button
                     type="button"
                     data-open-palette
                     aria-label="Open Command Palette"
-                    class="hidden h-10 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors md:flex"
+                    class="hidden h-10 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors lg:flex"
                     style="background: var(--bg-surface); color: var(--text-secondary);"
                     title="Command Palette (Ctrl/Cmd + K)"
                     on:click={() => dispatch('openPalette')}
@@ -329,27 +361,27 @@
                     type="button"
                     aria-label="View and filter options"
                     aria-expanded={showPopover}
-                    class="flex h-10 w-10 items-center justify-center rounded-full transition-colors"
+                    class="flex h-9 w-9 items-center justify-center rounded-full transition-colors sm:h-10 sm:w-10"
                     style="background: {showPopover || hasActiveFilter ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; color: {showPopover || hasActiveFilter ? 'var(--accent-text)' : 'var(--text-primary)'};"
                     title="Layout, Filters & Tools"
                     on:click|stopPropagation={() => (showPopover = !showPopover)}
                 >
-                    <SlidersHorizontal size={16} strokeWidth={1.9} />
+                    <SlidersHorizontal size={15} strokeWidth={1.9} />
                 </button>
 
                 <!-- Theme Toggle -->
                 <button
                     type="button"
                     aria-label="Toggle Light and Dark Theme"
-                    class="flex h-10 w-10 items-center justify-center rounded-full transition-colors"
+                    class="flex h-9 w-9 items-center justify-center rounded-full transition-colors sm:h-10 sm:w-10"
                     style="background: var(--bg-surface); color: var(--text-primary);"
                     title={$appSettings.theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
                     on:click={toggleTheme}
                 >
                     {#if $appSettings.theme === 'dark'}
-                        <Sun size={16} strokeWidth={1.9} />
+                        <Sun size={15} strokeWidth={1.9} />
                     {:else}
-                        <Moon size={16} strokeWidth={1.9} />
+                        <Moon size={15} strokeWidth={1.9} />
                     {/if}
                 </button>
 
@@ -357,19 +389,19 @@
                 <button
                     type="button"
                     aria-label="Open Studio Settings"
-                    class="flex h-10 w-10 items-center justify-center rounded-full transition-colors"
+                    class="flex h-9 w-9 items-center justify-center rounded-full transition-colors sm:h-10 sm:w-10"
                     style="background: var(--bg-surface); color: var(--text-primary);"
                     title="Settings"
                     on:click={() => showSettings.set(true)}
                 >
-                    <Settings size={16} strokeWidth={1.9} />
+                    <Settings size={15} strokeWidth={1.9} />
                 </button>
 
                 <!-- Floating Material 3 Expressive Filter & View Popover -->
                 {#if showPopover}
                     <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-noninteractive-element-interactions -->
                     <div
-                        class="absolute right-0 top-12 z-[150] max-h-[78vh] w-80 overflow-y-auto rounded-3xl border p-4 shadow-2xl backdrop-blur-2xl"
+                        class="absolute right-0 top-12 z-[150] max-h-[76vh] w-[min(20rem,calc(100vw-2rem))] overflow-y-auto rounded-3xl border p-4 shadow-2xl backdrop-blur-2xl"
                         style="background: var(--bg-glass-strong); border-color: var(--border-subtle); box-shadow: var(--shadow-lg);"
                         on:click|stopPropagation
                         role="dialog"
@@ -551,11 +583,11 @@
                                 style="color: var(--text-primary); background: var(--bg-surface);"
                                 on:click={() => {
                                     showPopover = false;
-                                    selectLibrary();
+                                    showLibraryManager.set(true);
                                 }}
                             >
                                 <FolderPlus size={14} style="color: var(--accent-text);" />
-                                <span>Import Photo Folder</span>
+                                <span>Manage Library &amp; Folders</span>
                             </button>
                             <button
                                 type="button"
@@ -596,10 +628,40 @@
             </div>
         </header>
 
+        <!-- Mobile Expandable Search Bar -->
+        {#if showMobileSearch}
+            <div class="relative mb-4 flex items-center sm:hidden">
+                <Search
+                    size={14}
+                    class="pointer-events-none absolute left-3.5"
+                    style="color: var(--text-tertiary);"
+                />
+                <input
+                    type="text"
+                    bind:value={$searchQuery}
+                    placeholder="Search photographs, folders, cameras…"
+                    aria-label="Search photographs"
+                    class="h-10 w-full rounded-full pl-9 pr-9 text-[13px] outline-none"
+                    style="background: var(--bg-surface); color: var(--text-primary);"
+                />
+                {#if $searchQuery}
+                    <button
+                        type="button"
+                        class="absolute right-3 opacity-70 hover:opacity-100"
+                        style="color: var(--text-secondary);"
+                        aria-label="Clear search"
+                        on:click={() => searchQuery.set('')}
+                    >
+                        <X size={14} />
+                    </button>
+                {/if}
+            </div>
+        {/if}
+
         <!-- Empty Library State (Fresh Install) vs. Empty Filter State -->
         <div bind:this={expressiveHostEl} class="w-full">
         {#if $photos.length === 0}
-            <div class="mx-auto flex min-h-[56vh] max-w-md flex-col items-center justify-center text-center">
+            <div class="mx-auto flex min-h-[56vh] max-w-md flex-col items-center justify-center px-4 text-center">
                 <div
                     class="mb-5 flex h-16 w-16 items-center justify-center rounded-[22px]"
                     style="background: var(--accent-subtle); color: var(--accent-text);"
@@ -610,7 +672,7 @@
                     {$isIndexing ? 'Indexing Your Library…' : 'Open a Photo Library'}
                 </h2>
                 <p class="mt-2 text-sm leading-relaxed" style="color: var(--text-tertiary);">
-                    Choose a folder on your computer to browse your photographs and videos in Expressive view, develop in Darkroom, and frame archival prints.
+                    Import a local folder or pick individual photos and videos to browse in Expressive view, develop in Darkroom, and frame archival prints.
                 </p>
                 <button
                     type="button"
@@ -618,10 +680,10 @@
                     disabled={$isIndexing}
                     class="mt-6 flex items-center gap-2 rounded-full px-6 py-2.5 text-xs font-semibold shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50"
                     style="background: var(--accent); color: var(--accent-on);"
-                    on:click={selectLibrary}
+                    on:click={() => showLibraryManager.set(true)}
                 >
                     <FolderPlus size={14} />
-                    {$isIndexing ? 'Scanning Folder…' : 'Import Photo Folder'}
+                    {$isIndexing ? 'Scanning Folder…' : 'Import Local Folder or Photos'}
                 </button>
             </div>
         {:else if visiblePhotos.length === 0}
@@ -932,8 +994,8 @@
 
         <!-- VIEW 4: PRO METADATA LIST -->
         {:else}
-            <div class="mx-auto max-w-6xl overflow-hidden rounded-3xl" style="background: var(--bg-elevated); box-shadow: var(--shadow-sm);">
-                <table class="w-full border-collapse text-left text-xs">
+            <div class="mx-auto max-w-6xl overflow-x-auto rounded-3xl" style="background: var(--bg-elevated); box-shadow: var(--shadow-sm);">
+                <table class="w-full min-w-[640px] border-collapse text-left text-xs">
                     <thead>
                         <tr class="border-b text-[11px] font-medium" style="border-color: var(--border-subtle); color: var(--text-tertiary);">
                             <th class="px-5 py-3.5">Work</th>

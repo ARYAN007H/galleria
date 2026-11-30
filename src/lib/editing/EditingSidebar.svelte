@@ -258,7 +258,7 @@
 </script>
 
 <aside
-    class="flex h-full w-[336px] shrink-0 flex-col overflow-hidden rounded-3xl border"
+    class="flex h-[45vh] w-full shrink-0 flex-col overflow-hidden rounded-3xl border lg:h-full lg:w-[336px]"
     style="background: var(--bg-elevated); border-color: var(--border-subtle);"
 >
     <!-- Histogram + Clean 6-Icon Segmented Inspector Switcher -->
