@@ -206,7 +206,10 @@
 
             let initial = cloneAdjustments(defaultAdjustments);
             try {
-                const raw = await invokeCommand<string | null>('load_edit_params', { photoId: target.id });
+                const raw = await invokeCommand<string | null>('load_edit_params', {
+                    photoPath: target.path,
+                    photoId: target.id,
+                });
                 if (raw) {
                     const parsed = JSON.parse(raw);
                     if (isDevelopSettings(parsed)) {
@@ -510,6 +513,7 @@
         isSaving = true;
         try {
             await invokeCommand('save_edit_params', {
+                photoPath: photo.path,
                 photoId: photo.id,
                 paramsJson: JSON.stringify(toDevelopSettings(adjustments)),
             });

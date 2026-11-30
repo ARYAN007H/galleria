@@ -1,8 +1,10 @@
 <script lang="ts">
-    import { createEventDispatcher } from 'svelte';
+    import { createEventDispatcher, onMount } from 'svelte';
     import {
         filteredPhotos,
         photos,
+        isIndexing,
+        selectLibrary,
         searchQuery,
         appSettings,
         toggleTheme,
@@ -32,6 +34,14 @@
         type GalleryViewMode,
         type CullFilter,
     } from '../lib/store';
+    import {
+        calculateMosaicLayout,
+        getMosaicTotalHeight,
+        isMosaicDateBreak,
+        type MosaicItem,
+        type MosaicRow,
+    } from '../lib/mosaicLayout';
+    import DateBreak from './DateBreak.svelte';
     import { getCuratedRecord } from '../lib/tauriMock';
     import {
         defaultExifFilter,
@@ -50,6 +60,7 @@
         Moon,
         Settings,
         LayoutGrid,
+        LayoutDashboard,
         GalleryHorizontalEnd,
         Grid3x3,
         List,
@@ -65,6 +76,8 @@
         Sparkles,
         Pencil,
         Command,
+        FolderPlus,
+        Play,
     } from 'lucide-svelte';
 
     const dispatch = createEventDispatcher<{
@@ -78,6 +91,18 @@
     let selectedCategory: string | null = null;
     let showPopover = false;
     let exifFilter: ExifFilterCriteria = { ...defaultExifFilter };
+    let expressiveHostEl: HTMLDivElement;
+    let expressiveWidth = 1120;
+
+    onMount(() => {
+        if (typeof ResizeObserver === 'undefined') return;
+        const ro = new ResizeObserver((entries) => {
+            const w = entries[0]?.contentRect?.width;
+            if (w && w > 0) expressiveWidth = Math.floor(w);
+        });
+        if (expressiveHostEl) ro.observe(expressiveHostEl);
+        return () => ro.disconnect();
+    });
 
     $: categoryNames = Array.from(
         new Set($photos.map((p) => getCuratedRecord(p.id)?.category || p.folderRel || 'Archive')),
@@ -125,7 +150,18 @@
         $searchQuery.trim().length > 0 ||
         isExifFilterActive(exifFilter);
 
+    $: expressiveItems =
+        $galleryViewMode === 'expressive' && visiblePhotos.length > 0
+            ? (calculateMosaicLayout(visiblePhotos, Math.max(320, expressiveWidth), 290, 8) as MosaicItem<Photo>[])
+            : [];
+    $: expressiveTotalHeight = getMosaicTotalHeight(expressiveItems);
+
+    function asMosaicRow(item: MosaicItem<Photo>): MosaicRow<Photo> {
+        return item as MosaicRow<Photo>;
+    }
+
     const VIEW_MODES: Array<{ id: GalleryViewMode; label: string; icon: typeof LayoutGrid }> = [
+        { id: 'expressive', label: 'Expressive', icon: LayoutDashboard },
         { id: 'mosaic', label: 'Mosaic', icon: LayoutGrid },
         { id: 'wall', label: 'Museum Wall', icon: GalleryHorizontalEnd },
         { id: 'contact', label: 'Contact Sheet', icon: Grid3x3 },
@@ -352,15 +388,20 @@
                                         role="tab"
                                         aria-selected={active}
                                         data-viewmode={vm.id}
-                                        class="flex items-center gap-2 rounded-2xl px-3 py-2 text-xs font-medium transition-colors"
+                                        class="flex items-center gap-2 rounded-2xl px-3 py-2 text-xs font-medium transition-colors {vm.id === 'expressive' ? 'col-span-2 justify-between' : ''}"
                                         style="background: {active ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; color: {active ? 'var(--accent-text)' : 'var(--text-primary)'};"
                                         on:click={() => {
                                             galleryViewMode.set(vm.id);
                                             showPopover = false;
                                         }}
                                     >
-                                        <svelte:component this={vm.icon} size={14} />
-                                        <span>{vm.label}</span>
+                                        <span class="flex items-center gap-2">
+                                            <svelte:component this={vm.icon} size={14} />
+                                            <span>{vm.label}</span>
+                                        </span>
+                                        {#if vm.id === 'expressive'}
+                                            <span class="text-[10px] opacity-70">Justified + Dates</span>
+                                        {/if}
                                     </button>
                                 {/each}
                             </div>
@@ -508,6 +549,18 @@
                                 type="button"
                                 class="flex w-full items-center gap-2.5 rounded-2xl px-3 py-2 text-left text-xs font-medium transition-colors hover:opacity-85"
                                 style="color: var(--text-primary); background: var(--bg-surface);"
+                                on:click={() => {
+                                    showPopover = false;
+                                    selectLibrary();
+                                }}
+                            >
+                                <FolderPlus size={14} style="color: var(--accent-text);" />
+                                <span>Import Photo Folder</span>
+                            </button>
+                            <button
+                                type="button"
+                                class="flex w-full items-center gap-2.5 rounded-2xl px-3 py-2 text-left text-xs font-medium transition-colors hover:opacity-85"
+                                style="color: var(--text-primary); background: var(--bg-surface);"
                                 on:click={openSurvey}
                             >
                                 <Columns2 size={14} style="color: var(--accent-text);" />
@@ -543,8 +596,35 @@
             </div>
         </header>
 
-        <!-- Empty Filter State -->
-        {#if visiblePhotos.length === 0}
+        <!-- Empty Library State (Fresh Install) vs. Empty Filter State -->
+        <div bind:this={expressiveHostEl} class="w-full">
+        {#if $photos.length === 0}
+            <div class="mx-auto flex min-h-[56vh] max-w-md flex-col items-center justify-center text-center">
+                <div
+                    class="mb-5 flex h-16 w-16 items-center justify-center rounded-[22px]"
+                    style="background: var(--accent-subtle); color: var(--accent-text);"
+                >
+                    <FolderPlus size={28} strokeWidth={1.7} />
+                </div>
+                <h2 class="font-display text-2xl font-semibold tracking-tight" style="color: var(--text-primary);">
+                    {$isIndexing ? 'Indexing Your Library…' : 'Open a Photo Library'}
+                </h2>
+                <p class="mt-2 text-sm leading-relaxed" style="color: var(--text-tertiary);">
+                    Choose a folder on your computer to browse your photographs and videos in Expressive view, develop in Darkroom, and frame archival prints.
+                </p>
+                <button
+                    type="button"
+                    data-import-folder-btn
+                    disabled={$isIndexing}
+                    class="mt-6 flex items-center gap-2 rounded-full px-6 py-2.5 text-xs font-semibold shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50"
+                    style="background: var(--accent); color: var(--accent-on);"
+                    on:click={selectLibrary}
+                >
+                    <FolderPlus size={14} />
+                    {$isIndexing ? 'Scanning Folder…' : 'Import Photo Folder'}
+                </button>
+            </div>
+        {:else if visiblePhotos.length === 0}
             <div class="flex h-72 flex-col items-center justify-center text-center">
                 <p class="text-lg font-semibold" style="color: var(--text-primary);">No matching photos</p>
                 <p class="mt-1 text-sm" style="color: var(--text-tertiary);">
@@ -560,7 +640,118 @@
                 </button>
             </div>
 
-        <!-- VIEW 1: EXPRESSIVE MOSAIC (Pure Apple Photos × M3 Expressive Squircle Masonry) -->
+        <!-- VIEW 0: EXPRESSIVE MODE (Justified Aspect-Ratio Rows + Monumental Date Breaks + Panorama Heroes) -->
+        {:else if $galleryViewMode === 'expressive'}
+            <div
+                data-expressive-grid
+                class="relative w-full"
+                style="height: {Math.max(320, expressiveTotalHeight + 24)}px;"
+            >
+                {#each expressiveItems as item (isMosaicDateBreak(item) ? `db-${item.yOffset}-${item.month}-${item.year}` : `row-${item.yOffset}`)}
+                    {#if isMosaicDateBreak(item)}
+                        <div
+                            class="absolute left-0 right-0"
+                            style="top: {item.yOffset}px; height: {item.height}px;"
+                        >
+                            <DateBreak month={item.month} year={item.year} />
+                        </div>
+                    {:else}
+                        {@const row = asMosaicRow(item)}
+                        {#each row.photos as lp (lp.photo.id)}
+                            {@const photo = lp.photo}
+                            {@const rec = getCuratedRecord(photo.id)}
+                            {@const isSel = $selectedPhotoIds.has(photo.id)}
+                            {@const flag = $photoFlags[photo.id] ?? 'none'}
+                            <article
+                                data-expressive-tile={photo.id}
+                                class="group absolute overflow-hidden transition-all duration-300 {row.isHero ? 'rounded-[24px]' : 'rounded-[18px]'}"
+                                style="left: {lp.x}px; top: {row.yOffset}px; width: {lp.width}px; height: {lp.height}px; background: var(--bg-surface); box-shadow: {isSel ? '0 0 0 3px var(--accent)' : 'var(--shadow-sm)'}; opacity: {flag === 'reject' ? 0.45 : 1};"
+                            >
+                                <button
+                                    type="button"
+                                    class="block h-full w-full text-left focus-visible:outline-none"
+                                    on:click={(e) => handleTileClick(e, photo)}
+                                >
+                                    <img
+                                        src={getSrc(photo)}
+                                        alt={rec?.title || photo.filename}
+                                        loading="lazy"
+                                        class="block h-full w-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.03]"
+                                    />
+                                </button>
+
+                                {#if photo.mediaType === 'video'}
+                                    <span
+                                        class="pointer-events-none absolute left-3 bottom-3 flex items-center gap-1 rounded-full bg-black/60 px-2.5 py-1 text-[10px] font-semibold text-white backdrop-blur-md"
+                                    >
+                                        <Play size={10} fill="currentColor" /> Video
+                                    </span>
+                                {/if}
+
+                                <!-- Top-left Select Circle -->
+                                <button
+                                    type="button"
+                                    class="absolute left-3 top-3 flex h-7 w-7 items-center justify-center rounded-full backdrop-blur-md transition-all duration-150 {isSel ? 'opacity-100 scale-100' : 'opacity-0 scale-90 group-hover:opacity-100 group-hover:scale-100'}"
+                                    style="background: {isSel ? 'var(--accent)' : 'rgba(15, 18, 25, 0.48)'}; color: {isSel ? 'var(--accent-on)' : '#fff'}; border: 1.5px solid {isSel ? 'var(--accent)' : 'rgba(255,255,255,0.65)'};"
+                                    aria-label="Select photograph"
+                                    aria-pressed={isSel}
+                                    on:click|stopPropagation={() => togglePhotoSelection(photo.id)}
+                                >
+                                    {#if isSel}
+                                        <Check size={13} strokeWidth={2.8} />
+                                    {/if}
+                                </button>
+
+                                <!-- Top-right Quiet Frosted Hover Actions -->
+                                <div class="absolute right-3 top-3 flex items-center gap-1.5 opacity-0 transition-opacity duration-200 group-hover:opacity-100">
+                                    {#if photo.mediaType !== 'video'}
+                                        <button
+                                            type="button"
+                                            class="flex h-8 w-8 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-md transition-transform hover:scale-105 hover:bg-black/70"
+                                            title="Edit in Darkroom"
+                                            aria-label="Develop in Darkroom"
+                                            on:click|stopPropagation={(e) => openDarkroomWithHero(e, photo)}
+                                        >
+                                            <Pencil size={13} />
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="flex h-8 w-8 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-md transition-transform hover:scale-105 hover:bg-black/70"
+                                            title="Frame & Watermark"
+                                            aria-label="Open in Frame Atelier"
+                                            on:click|stopPropagation={() => dispatch('openAtelier', photo)}
+                                        >
+                                            <Frame size={13} />
+                                        </button>
+                                    {/if}
+                                    <button
+                                        type="button"
+                                        class="flex h-8 w-8 items-center justify-center rounded-full bg-black/50 backdrop-blur-md transition-transform hover:scale-105 hover:bg-black/70"
+                                        style="color: {photo.isFavorite ? '#FF5E7E' : '#FFFFFF'};"
+                                        title="Favorite"
+                                        aria-label="Toggle Favorite"
+                                        on:click|stopPropagation={() => toggleFavorite(photo.id)}
+                                    >
+                                        <Heart size={13} fill={photo.isFavorite ? 'currentColor' : 'none'} />
+                                    </button>
+                                </div>
+
+                                <!-- Bottom Whisper Hover Caption -->
+                                <div class="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 via-black/25 to-transparent px-4 pb-3 pt-10 opacity-0 transition-opacity duration-200 group-hover:opacity-100">
+                                    <p class="truncate text-[13.5px] font-medium text-white">
+                                        {rec?.title || photo.filename}
+                                    </p>
+                                    <p class="mt-0.5 truncate text-[11px] text-white/75">
+                                        {rec ? `${rec.location} · ${rec.camera}` : `${photo.width ?? ''} × ${photo.height ?? ''}`}
+                                    </p>
+                                </div>
+                            </article>
+                        {/each}
+                    {/if}
+                {/each}
+            </div>
+
+        <!-- VIEW 1: MOSAIC (Apple Photos × M3 Expressive Squircle Masonry) -->
         {:else if $galleryViewMode === 'mosaic'}
             <div class="columns-1 gap-3.5 sm:columns-2 lg:columns-3 xl:columns-4">
                 {#each visiblePhotos as photo (photo.id)}
@@ -838,6 +1029,7 @@
                 </table>
             </div>
         {/if}
+        </div>
     </div>
 
     <!-- Floating Multi-Select Action Pill (only appears when selecting photos) -->

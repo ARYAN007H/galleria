@@ -445,7 +445,7 @@ let mockAlbumPhotos: Record<number, number[]> = {
 };
 
 const EDIT_STORAGE_KEY = 'galleria_edit_params_v21';
-function loadEditMap(): Record<number, string> {
+function loadEditMap(): Record<string, string> {
     if (typeof window === 'undefined') return {};
     try {
         return JSON.parse(window.localStorage.getItem(EDIT_STORAGE_KEY) || '{}');
@@ -453,7 +453,7 @@ function loadEditMap(): Record<number, string> {
         return {};
     }
 }
-function saveEditMap(map: Record<number, string>): void {
+function saveEditMap(map: Record<string, string>): void {
     if (typeof window === 'undefined') return;
     try {
         window.localStorage.setItem(EDIT_STORAGE_KEY, JSON.stringify(map));
@@ -787,18 +787,20 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
             } as unknown as T;
 
         case 'save_edit_params': {
-            const photoId = Number(args?.photoId);
-            const paramsJson = String(args?.paramsJson ?? '{}');
+            const key = String(args?.photoPath ?? args?.photo_path ?? args?.photoId ?? '');
+            const paramsJson = String(args?.paramsJson ?? args?.params_json ?? '{}');
             const map = loadEditMap();
-            map[photoId] = paramsJson;
+            if (key) map[key] = paramsJson;
+            if (args?.photoId !== undefined) map[String(args.photoId)] = paramsJson;
             saveEditMap(map);
             return true as unknown as T;
         }
 
         case 'load_edit_params': {
-            const photoId = Number(args?.photoId);
+            const key = String(args?.photoPath ?? args?.photo_path ?? '');
+            const idKey = args?.photoId !== undefined ? String(args.photoId) : '';
             const map = loadEditMap();
-            return (map[photoId] ?? null) as unknown as T;
+            return ((key && map[key]) || (idKey && map[idKey]) || null) as unknown as T;
         }
 
         case 'export_image': {
@@ -814,12 +816,32 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
             if (ctx) {
                 ctx.putImageData(new ImageData(new Uint8ClampedArray(rendered.rgba), rendered.width, rendered.height), 0, 0);
                 const fmt = (options.format || 'jpeg').toLowerCase();
-                const mime = fmt === 'png' ? 'image/png' : fmt === 'webp' ? 'image/webp' : 'image/jpeg';
                 const q = Math.min(1, Math.max(0.1, (options.quality ?? 92) / 100));
+                let mime = 'image/jpeg';
+                let ext = 'jpg';
+                if (fmt === 'png') {
+                    mime = 'image/png';
+                    ext = 'png';
+                } else if (fmt === 'webp') {
+                    mime = 'image/webp';
+                    ext = 'webp';
+                } else if (fmt === 'avif') {
+                    const testAvif = c.toDataURL('image/avif', q);
+                    if (testAvif.startsWith('data:image/avif')) {
+                        mime = 'image/avif';
+                        ext = 'avif';
+                    } else {
+                        mime = 'image/png';
+                        ext = 'png';
+                    }
+                } else if (fmt === 'tiff' || fmt === 'tif') {
+                    mime = 'image/png';
+                    ext = 'png';
+                }
                 const url = c.toDataURL(mime, q);
                 const a = document.createElement('a');
                 a.href = url;
-                a.download = `galleria_export_${Date.now()}.${fmt === 'jpeg' ? 'jpg' : fmt}`;
+                a.download = `galleria_export_${Date.now()}.${ext}`;
                 document.body.appendChild(a);
                 a.click();
                 a.remove();

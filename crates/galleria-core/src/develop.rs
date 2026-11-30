@@ -423,7 +423,7 @@ impl DevelopSession {
             "png" => encode::encode_png(&enc, &meta),
             "webp" => encode::encode_webp_lossless(&enc, &meta),
             "tiff" | "tif" => encode::encode_tiff(&enc, TiffCompression::Deflate, &meta),
-            "avif" => encode::encode_jpeg(&enc, options.quality.max(85), subsampling, &meta),
+            "avif" => encode::encode_avif(&enc, options.quality.clamp(1, 100), 6, &meta),
             other => return Err(format!("Unsupported export format: {other}")),
         }
         .map_err(|e| format!("Encode error: {e}"))?;

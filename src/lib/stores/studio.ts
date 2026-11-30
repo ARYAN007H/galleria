@@ -4,6 +4,7 @@
 // and in-app Toasts & Dialogs (eliminating all window.alert/confirm/prompt calls).
 
 import { writable, get } from 'svelte/store';
+import { isTauri } from '../tauriMock';
 import type { Photo } from './library';
 import type { AdjustmentState, FilterPreset } from '../editing/adjustments';
 import { cloneAdjustments } from '../editing/adjustments';
@@ -17,7 +18,7 @@ import {
 } from '../storyboards/storyboardLayout';
 
 export type StudioWorkspace = 'gallery' | 'darkroom' | 'atelier' | 'storyboards' | 'exhibition';
-export type GalleryViewMode = 'mosaic' | 'wall' | 'contact' | 'list';
+export type GalleryViewMode = 'expressive' | 'mosaic' | 'wall' | 'contact' | 'list';
 export type CullFlag = 'none' | 'pick' | 'reject';
 export type CullFilter = 'all' | 'picked' | 'rated' | 'rejected';
 export type ExhibitionMood = 'daylight' | 'warm-spot' | 'obsidian';
@@ -44,33 +45,29 @@ function writeJson(key: string, value: unknown): void {
 // ── Navigation & Gallery Display ──
 export const activeWorkspace = writable<StudioWorkspace>('gallery');
 export const galleryViewMode = writable<GalleryViewMode>(
-    readJson<GalleryViewMode>('galleria_gallery_view', 'mosaic'),
+    readJson<GalleryViewMode>('galleria_gallery_view', 'expressive'),
 );
 galleryViewMode.subscribe((v) => writeJson('galleria_gallery_view', v));
 
 export const cullFilter = writable<CullFilter>('all');
 
 // ── Pro DAM Culling: Star Ratings (0-5), Flags (Pick/Reject), Survey Compare ──
+// Demo fixture culling marks apply ONLY to the browser showcase, never real desktop libraries.
+const DEMO_DEFAULT_RATINGS: Record<number, number> = isTauri
+    ? {}
+    : { 1: 5, 2: 5, 3: 4, 4: 5, 5: 4, 6: 4, 7: 5 };
+
+const DEMO_DEFAULT_FLAGS: Record<number, CullFlag> = isTauri
+    ? {}
+    : { 1: 'pick', 2: 'pick', 4: 'pick', 7: 'pick' };
+
 export const photoRatings = writable<Record<number, number>>(
-    readJson<Record<number, number>>('galleria_ratings', {
-        1: 5,
-        2: 5,
-        3: 4,
-        4: 5,
-        5: 4,
-        6: 4,
-        7: 5,
-    }),
+    readJson<Record<number, number>>('galleria_ratings', DEMO_DEFAULT_RATINGS),
 );
 photoRatings.subscribe((v) => writeJson('galleria_ratings', v));
 
 export const photoFlags = writable<Record<number, CullFlag>>(
-    readJson<Record<number, CullFlag>>('galleria_flags', {
-        1: 'pick',
-        2: 'pick',
-        4: 'pick',
-        7: 'pick',
-    }),
+    readJson<Record<number, CullFlag>>('galleria_flags', DEMO_DEFAULT_FLAGS),
 );
 photoFlags.subscribe((v) => writeJson('galleria_flags', v));
 

@@ -82,8 +82,19 @@
 
     function handleApplyRecipeFromPalette(e: CustomEvent<string>) {
         pendingDarkroomRecipeId = e.detail;
-        if (!darkroomPhoto && $photos[0]) {
-            darkroomPhoto = $selectedPhoto ?? $photos[0];
+        const firstSelectedId = Array.from($selectedPhotoIds)[0];
+        const selectedFromGrid = firstSelectedId
+            ? $photos.find((p) => p.id === firstSelectedId) ?? null
+            : null;
+        const target =
+            $selectedPhoto ??
+            selectedFromGrid ??
+            ($activeWorkspace === 'atelier' ? $activeAtelierPhoto : null) ??
+            darkroomPhoto ??
+            $photos[0] ??
+            null;
+        if (target) {
+            darkroomPhoto = target;
         }
         selectedPhoto.set(null);
         activeWorkspace.set('darkroom');

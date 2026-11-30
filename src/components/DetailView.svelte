@@ -69,6 +69,7 @@
     let panStart = { x: 0, y: 0, panX: 0, panY: 0 };
 
     $: currentPhoto = $selectedPhoto;
+    $: isVideo = currentPhoto?.mediaType === 'video';
     $: currentIdx = currentPhoto ? $filteredPhotos.findIndex((p) => p.id === currentPhoto.id) : -1;
     $: rec = currentPhoto ? getCuratedRecord(currentPhoto.id) : undefined;
     $: rating = currentPhoto ? ($photoRatings[currentPhoto.id] ?? 0) : 0;
@@ -96,7 +97,7 @@
         const key = `${currentPhoto.id}:${imgSrc}:${$appSettings.theme}:${$appSettings.dynamicPhotoTint}`;
         if (key !== lastTintKey) {
             lastTintKey = key;
-            if ($appSettings.dynamicPhotoTint) {
+            if ($appSettings.dynamicPhotoTint && !isVideo) {
                 applyPhotoDynamicTint(imgSrc, $appSettings.theme).then((tokens) => {
                     if ($selectedPhoto?.id === currentPhoto.id && $appSettings.dynamicPhotoTint && tokens) {
                         dynamicTokens = tokens;
@@ -314,50 +315,52 @@
             </div>
 
             <div class="flex shrink-0 items-center gap-2">
-                <button
-                    type="button"
-                    data-detail-loupe
-                    class="flex items-center gap-1 rounded-full px-3 py-1.5 font-mono-tech text-[11px] font-medium whitespace-nowrap transition-colors"
-                    style="background: {loupe.zoom > 1.01 ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; color: {loupe.zoom > 1.01 ? 'var(--accent-text)' : 'var(--text-secondary)'};"
-                    title="Toggle Loupe Zoom (Z)"
-                    on:click={() => toggleDetailLoupe(0.5, 0.5)}
-                >
-                    {#if loupe.zoom > 1.01}
-                        <ZoomOut size={12} /> {Math.round(loupe.zoom * 100)}%
-                    {:else}
-                        <ZoomIn size={12} /> Zoom
-                    {/if}
-                </button>
+                {#if !isVideo}
+                    <button
+                        type="button"
+                        data-detail-loupe
+                        class="flex items-center gap-1 rounded-full px-3 py-1.5 font-mono-tech text-[11px] font-medium whitespace-nowrap transition-colors"
+                        style="background: {loupe.zoom > 1.01 ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; color: {loupe.zoom > 1.01 ? 'var(--accent-text)' : 'var(--text-secondary)'};"
+                        title="Toggle Loupe Zoom (Z)"
+                        on:click={() => toggleDetailLoupe(0.5, 0.5)}
+                    >
+                        {#if loupe.zoom > 1.01}
+                            <ZoomOut size={12} /> {Math.round(loupe.zoom * 100)}%
+                        {:else}
+                            <ZoomIn size={12} /> Zoom
+                        {/if}
+                    </button>
 
-                <button
-                    type="button"
-                    class="flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold whitespace-nowrap transition-opacity hover:opacity-90"
-                    style="background: var(--accent); color: var(--accent-on);"
-                    on:click={() => dispatch('openDarkroom', currentPhoto)}
-                >
-                    <SlidersHorizontal size={13} />
-                    Edit
-                </button>
+                    <button
+                        type="button"
+                        class="flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold whitespace-nowrap transition-opacity hover:opacity-90"
+                        style="background: var(--accent); color: var(--accent-on);"
+                        on:click={() => dispatch('openDarkroom', currentPhoto)}
+                    >
+                        <SlidersHorizontal size={13} />
+                        Edit
+                    </button>
 
-                <button
-                    type="button"
-                    class="flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium whitespace-nowrap transition-opacity hover:opacity-85"
-                    style="color: var(--text-primary); background: var(--bg-surface);"
-                    on:click={() => dispatch('openAtelier', currentPhoto)}
-                >
-                    <Frame size={13} />
-                    Frame
-                </button>
+                    <button
+                        type="button"
+                        class="flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium whitespace-nowrap transition-opacity hover:opacity-85"
+                        style="color: var(--text-primary); background: var(--bg-surface);"
+                        on:click={() => dispatch('openAtelier', currentPhoto)}
+                    >
+                        <Frame size={13} />
+                        Frame
+                    </button>
 
-                <button
-                    type="button"
-                    class="hidden items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium whitespace-nowrap sm:flex"
-                    style="background: var(--bg-surface); color: var(--text-secondary);"
-                    on:click={() => dispatch('startExhibition', Math.max(0, currentIdx))}
-                >
-                    <Presentation size={13} />
-                    Exhibit
-                </button>
+                    <button
+                        type="button"
+                        class="hidden items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium whitespace-nowrap sm:flex"
+                        style="background: var(--bg-surface); color: var(--text-secondary);"
+                        on:click={() => dispatch('startExhibition', Math.max(0, currentIdx))}
+                    >
+                        <Presentation size={13} />
+                        Exhibit
+                    </button>
+                {/if}
 
                 <button
                     type="button"
@@ -410,17 +413,28 @@
                     class="relative flex max-h-full max-w-full items-center justify-center overflow-hidden rounded-xl"
                     style={heroAnimStyle}
                 >
-                    <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
-                    <img
-                        bind:this={heroImgEl}
-                        src={imgSrc}
-                        alt={rec?.title || currentPhoto.filename}
-                        draggable="false"
-                        on:dblclick={handleStageDblClick}
-                        on:pointerdown={handleStagePointerDown}
-                        class="max-h-[calc(100vh-110px)] max-w-full select-none rounded-xl object-contain shadow-2xl transition-transform duration-150 ease-out"
-                        style="transform: scale({loupe.zoom}) translate({loupe.panX * 100}%, {loupe.panY * 100}%); cursor: {loupe.zoom > 1.01 ? (panning ? 'grabbing' : 'grab') : 'zoom-in'};"
-                    />
+                    {#if isVideo}
+                        <!-- svelte-ignore a11y-media-has-caption -->
+                        <video
+                            src={imgSrc}
+                            controls
+                            autoplay
+                            playsinline
+                            class="max-h-[calc(100vh-110px)] max-w-full rounded-xl bg-black shadow-2xl"
+                        />
+                    {:else}
+                        <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
+                        <img
+                            bind:this={heroImgEl}
+                            src={imgSrc}
+                            alt={rec?.title || currentPhoto.filename}
+                            draggable="false"
+                            on:dblclick={handleStageDblClick}
+                            on:pointerdown={handleStagePointerDown}
+                            class="max-h-[calc(100vh-110px)] max-w-full select-none rounded-xl object-contain shadow-2xl transition-transform duration-150 ease-out"
+                            style="transform: scale({loupe.zoom}) translate({loupe.panX * 100}%, {loupe.panY * 100}%); cursor: {loupe.zoom > 1.01 ? (panning ? 'grabbing' : 'grab') : 'zoom-in'};"
+                        />
+                    {/if}
                 </div>
 
                 {#if currentIdx >= 0 && currentIdx < $filteredPhotos.length - 1}

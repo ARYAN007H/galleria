@@ -61,9 +61,14 @@
                     : $photos.map((p) => p.id).filter((id) => id !== clip.sourcePhotoId);
 
             for (const photoId of ids) {
+                const targetPhoto = $photos.find((p) => p.id === photoId);
+                const photoPath = targetPhoto?.path ?? '';
                 let targetState = cloneAdjustments(defaultAdjustments);
                 try {
-                    const existing = await invokeCommand<string | null>('load_edit_params', { photoId });
+                    const existing = await invokeCommand<string | null>('load_edit_params', {
+                        photoPath,
+                        photoId,
+                    });
                     if (existing) {
                         targetState = applyDevelopSettings(JSON.parse(existing));
                     }
@@ -72,6 +77,7 @@
                 }
                 const merged = mergeDevelopCategories(targetState, clip.settings, selected);
                 await invokeCommand('save_edit_params', {
+                    photoPath,
                     photoId,
                     paramsJson: JSON.stringify(toDevelopSettings(merged)),
                 });

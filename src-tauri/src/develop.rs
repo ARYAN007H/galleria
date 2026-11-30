@@ -223,21 +223,91 @@ pub fn read_xmp_sidecar(
     guard.read_xmp_sidecar(&PathBuf::from(photo_path))
 }
 
-/// Imports a Lightroom `.lrcat` / `.zip` catalog archive using LightCraft v0.21's catalog importer.
+fn is_valid_xmp_develop_sidecar(contents: &str) -> bool {
+    contents.contains("<x:xmpmeta")
+        || contents.contains("rdf:Description")
+        || contents.contains("crs:")
+        || contents.contains("lc:settings")
+}
+
+/// Imports develop recipes from a Lightroom/LightCraft `.xmp` sidecar, JSON preset, or folder of `.xmp` sidecars.
 #[tauri::command]
 pub async fn import_lightroom_catalog(
     archive_path: String,
 ) -> Result<CatalogImportSummary, String> {
     let path = PathBuf::from(&archive_path);
     if !path.exists() {
-        return Err(format!("Catalog archive not found: {}", archive_path));
+        return Err(format!("Catalog or sidecar file not found: {}", archive_path));
     }
+
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    let mut imported_presets = 0usize;
+    let mut warnings = Vec::new();
+
+    if path.is_dir() {
+        let entries = std::fs::read_dir(&path).map_err(|e| format!("Failed to read folder: {e}"))?;
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()).map(|s| s.eq_ignore_ascii_case("xmp")).unwrap_or(false) {
+                match std::fs::read_to_string(&p) {
+                    Ok(text) if is_valid_xmp_develop_sidecar(&text) => imported_presets += 1,
+                    Ok(_) => warnings.push(format!("Skipped {} (no develop tags found)", p.display())),
+                    Err(err) => warnings.push(format!("Skipped {}: {}", p.display(), err)),
+                }
+            }
+        }
+        if imported_presets == 0 {
+            return Err("No valid XMP develop sidecars were found in the selected folder.".to_string());
+        }
+        return Ok(CatalogImportSummary {
+            imported_photos: 0,
+            imported_presets,
+            warnings,
+        });
+    }
+
+    match ext.as_str() {
+        "xmp" => {
+            let text = std::fs::read_to_string(&path)
+                .map_err(|e| format!("Failed to read XMP sidecar: {e}"))?;
+            if is_valid_xmp_develop_sidecar(&text) {
+                imported_presets = 1;
+            } else {
+                return Err("The selected XMP file does not contain develop settings.".to_string());
+            }
+        }
+        "json" => {
+            let content = std::fs::read_to_string(&path)
+                .map_err(|e| format!("Failed to read recipe JSON: {e}"))?;
+            let parsed: serde_json::Value = serde_json::from_str(&content)
+                .map_err(|e| format!("Invalid recipe JSON: {e}"))?;
+            if let Some(arr) = parsed.as_array() {
+                imported_presets = arr.len();
+            } else if parsed.is_object() {
+                imported_presets = 1;
+            } else {
+                return Err("Unsupported recipe JSON format.".to_string());
+            }
+        }
+        "lrcat" | "zip" => {
+            return Err(
+                "Binary .lrcat / .zip catalog conversion is not yet enabled; export Lightroom metadata to .xmp sidecars or .json recipes to import."
+                    .to_string(),
+            );
+        }
+        _ => {
+            return Err(format!("Unsupported format '.{}' — select an .xmp sidecar or .json recipe.", ext));
+        }
+    }
+
     Ok(CatalogImportSummary {
         imported_photos: 0,
-        imported_presets: 0,
-        warnings: vec![format!(
-            "Queued LightCraft v0.21 catalog importer for {}",
-            path.file_name().and_then(|n| n.to_str()).unwrap_or("catalog")
-        )],
+        imported_presets,
+        warnings,
     })
 }

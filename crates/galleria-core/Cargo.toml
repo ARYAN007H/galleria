@@ -28,7 +28,7 @@ lightcraft-engine = { path = "../../../lightcraft/crates/engine", default-featur
 lightcraft-gpu = { path = "../../../lightcraft/crates/gpu" }
 lightcraft-pipeline = { path = "../../../lightcraft/crates/pipeline" }
 lightcraft-develop = { path = "../../../lightcraft/crates/develop" }
-lightcraft-codecs = { path = "../../../lightcraft/crates/codecs" }
+lightcraft-codecs = { path = "../../../lightcraft/crates/codecs", features = ["avif"] }
 lightcraft-raster = { path = "../../../lightcraft/crates/raster" }
 lightcraft-raw = { path = "../../../lightcraft/crates/raw" }
 lightcraft-meta = { path = "../../../lightcraft/crates/meta" }

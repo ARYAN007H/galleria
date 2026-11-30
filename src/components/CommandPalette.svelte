@@ -11,6 +11,7 @@
         showSurveyCompare,
         surveyPhotoIds,
         activeFrameRecipe,
+        selectLibrary,
         pushToast,
         type Photo,
         type StudioWorkspace,
@@ -130,6 +131,7 @@
 
             // Gallery views & utilities
             ...([
+                { id: 'expressive', label: 'Expressive View', desc: 'Justified aspect-ratio rows with monumental date breaks' },
                 { id: 'mosaic', label: 'Mosaic View', desc: 'Apple Photos expressive masonry grid' },
                 { id: 'wall', label: 'Museum Wall View', desc: 'Spacious gallery print presentation' },
                 { id: 'contact', label: 'Contact Sheet View', desc: 'Analog 35mm darkroom proof sheet' },
@@ -146,6 +148,18 @@
                     pushToast(`Switched to ${vm.label}`, 'info');
                 },
             })),
+
+            {
+                id: 'lib-import-folder',
+                title: 'Import Photo Folder',
+                subtitle: 'Choose a local folder of photographs & videos to index',
+                group: 'Gallery',
+                keywords: ['library', 'folder', 'import', 'add', 'scan'],
+                run: () => {
+                    activeWorkspace.set('gallery');
+                    selectLibrary();
+                },
+            },
 
             {
                 id: 'tool-compare',

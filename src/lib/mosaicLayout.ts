@@ -72,29 +72,47 @@ export function calculateMosaicLayout<T extends PhotoLike>(
         }
     }
 
-    // ── Step 2: Split into segments around hero photos ──
-    // Each segment is a contiguous run of non-hero photos.
-    // Heroes get their own single-photo rows.
+    // ── Step 2: Split into segments around hero photos AND month boundaries ──
+    // Each segment is a contiguous run of non-hero photos within the same month.
+    // Heroes get their own single-photo rows, and month boundaries start fresh rows under DateBreak.
     interface Segment {
         startIdx: number;
         endIdx: number; // exclusive
         isHero: boolean;
     }
 
+    const monthKeyFor = (p: PhotoLike): string => {
+        const raw = p.dateTaken || p.takenAt || p.modifiedAt;
+        if (!raw) return '';
+        const d = new Date(raw);
+        if (Number.isNaN(d.getTime())) return '';
+        return `${d.getFullYear()}-${d.getMonth()}`;
+    };
+
     const segments: Segment[] = [];
     let segStart = 0;
+    let curMonth = monthKeyFor(photos[0]);
 
     for (let i = 0; i <= n; i++) {
-        if (i === n || heroIndices.has(i)) {
-            // Flush non-hero segment before this hero
+        const isHero = i < n && heroIndices.has(i);
+        const nextMonth = i < n ? monthKeyFor(photos[i]) : '';
+        const monthChanged = i < n && i > segStart && nextMonth !== curMonth;
+
+        if (i === n || isHero || monthChanged) {
+            // Flush non-hero segment before this boundary
             if (segStart < i) {
                 segments.push({ startIdx: segStart, endIdx: i, isHero: false });
             }
-            // Add hero as its own segment
-            if (i < n && heroIndices.has(i)) {
+            if (isHero) {
                 segments.push({ startIdx: i, endIdx: i + 1, isHero: true });
+                segStart = i + 1;
+                curMonth = i + 1 < n ? monthKeyFor(photos[i + 1]) : '';
+            } else if (monthChanged) {
+                segStart = i;
+                curMonth = nextMonth;
+            } else {
+                segStart = i + 1;
             }
-            segStart = i + 1;
         }
     }
 
@@ -333,38 +351,41 @@ function assignOffsetsWithDateBreaks<T extends PhotoLike>(
     let lastYear = '';
 
     for (const row of rows) {
-        // Check first photo's date for date breaks
+        // Check first photo's date for date breaks (supports dateTaken, takenAt, or modifiedAt)
         const firstPhoto = row.photos[0]?.photo;
-        if (firstPhoto?.dateTaken) {
+        const rawDate = firstPhoto?.dateTaken || firstPhoto?.takenAt || firstPhoto?.modifiedAt;
+        if (rawDate) {
             try {
-                const d = new Date(firstPhoto.dateTaken);
-                const month = d.toLocaleString('default', { month: 'long' });
-                const year = d.getFullYear().toString();
-                const key = `${month}-${year}`;
+                const d = new Date(rawDate);
+                if (!Number.isNaN(d.getTime())) {
+                    const month = d.toLocaleString('default', { month: 'long' });
+                    const year = d.getFullYear().toString();
+                    const key = `${month}-${year}`;
 
-                if (lastMonth && key !== `${lastMonth}-${lastYear}`) {
-                    // Insert date break
-                    items.push({
-                        type: 'date-break',
-                        month,
-                        year,
-                        yOffset: y,
-                        height: DATE_BREAK_HEIGHT,
-                    });
-                    y += DATE_BREAK_HEIGHT;
-                } else if (!lastMonth) {
-                    // First group — still add a date break
-                    items.push({
-                        type: 'date-break',
-                        month,
-                        year,
-                        yOffset: y,
-                        height: DATE_BREAK_HEIGHT,
-                    });
-                    y += DATE_BREAK_HEIGHT;
+                    if (lastMonth && key !== `${lastMonth}-${lastYear}`) {
+                        // Insert date break
+                        items.push({
+                            type: 'date-break',
+                            month,
+                            year,
+                            yOffset: y,
+                            height: DATE_BREAK_HEIGHT,
+                        });
+                        y += DATE_BREAK_HEIGHT;
+                    } else if (!lastMonth) {
+                        // First group — still add a date break
+                        items.push({
+                            type: 'date-break',
+                            month,
+                            year,
+                            yOffset: y,
+                            height: DATE_BREAK_HEIGHT,
+                        });
+                        y += DATE_BREAK_HEIGHT;
+                    }
+                    lastMonth = month;
+                    lastYear = year;
                 }
-                lastMonth = month;
-                lastYear = year;
             } catch { /* no date info */ }
         }
 

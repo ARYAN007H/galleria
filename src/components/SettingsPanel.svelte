@@ -4,11 +4,17 @@
         updateSettings,
         showSettings,
         invokeCommand,
+        isTauri,
+        pickFile,
+        selectLibrary,
+        saveCustomPreset,
+        sourceDirectories,
         pushToast,
         type AccentColor,
         type ColorPalette,
     } from '../lib/store';
-    import { X, Sun, Moon, FolderArchive } from 'lucide-svelte';
+    import { applyDevelopSettings, isDevelopSettings } from '../lib/editing/developSettings';
+    import { X, Sun, Moon, FolderArchive, FolderPlus } from 'lucide-svelte';
 
     const PALETTES: Array<{ id: ColorPalette; label: string; swatchLight: string; swatchDark: string }> = [
         { id: 'default', label: 'Pure', swatchLight: '#F6F7FB', swatchDark: '#0E1015' },
@@ -27,20 +33,63 @@
     ];
 
     let isImporting = false;
+    let fileInputEl: HTMLInputElement;
 
     async function handleCatalogImport() {
+        if (!isTauri) {
+            fileInputEl?.click();
+            return;
+        }
         isImporting = true;
         try {
-            const res = await invokeCommand<{ imported_presets: number; warnings: string[] }>(
+            const selectedPath = await pickFile('Select XMP Sidecar or Recipe JSON', [
+                { name: 'Develop Sidecars & Recipes', extensions: ['xmp', 'json'] },
+            ]);
+            if (!selectedPath) return;
+
+            const res = await invokeCommand<{ imported_photos: number; imported_presets: number; warnings: string[] }>(
                 'import_lightroom_catalog',
-                { archivePath: 'lightroom-catalog.zip', archive_path: 'lightroom-catalog.zip' },
+                { archivePath: selectedPath, archive_path: selectedPath },
             );
-            pushToast(
-                res?.warnings?.[0] || `Imported ${res?.imported_presets ?? 0} develop recipes from catalog`,
-                'success',
-            );
+            const total = (res?.imported_presets ?? 0) + (res?.imported_photos ?? 0);
+            if (total > 0) {
+                pushToast(
+                    `Imported ${res.imported_presets} develop recipe${res.imported_presets === 1 ? '' : 's'}`,
+                    'success',
+                );
+            } else {
+                pushToast(res?.warnings?.[0] || 'No develop recipes were found in the selected file.', 'info');
+            }
+        } catch (err) {
+            const msg = typeof err === 'string' ? err : err instanceof Error ? err.message : 'Catalog import failed';
+            pushToast(msg, 'warning');
+        } finally {
+            isImporting = false;
+        }
+    }
+
+    async function handleBrowserRecipeFile(e: Event) {
+        const input = e.currentTarget as HTMLInputElement;
+        const file = input.files?.[0];
+        input.value = '';
+        if (!file) return;
+
+        isImporting = true;
+        try {
+            const text = await file.text();
+            if (file.name.toLowerCase().endsWith('.json')) {
+                const parsed = JSON.parse(text);
+                if (isDevelopSettings(parsed)) {
+                    const adj = applyDevelopSettings(parsed);
+                    saveCustomPreset(file.name.replace(/\.json$/i, ''), adj);
+                } else {
+                    pushToast('JSON file is not a LightCraft develop recipe.', 'warning');
+                }
+            } else {
+                pushToast('XMP sidecar parsing requires the Galleria desktop app.', 'info');
+            }
         } catch {
-            pushToast('Catalog import is ready for local .lrcat / .zip files on desktop', 'info');
+            pushToast('Could not parse the selected recipe file.', 'error');
         } finally {
             isImporting = false;
         }
@@ -184,12 +233,43 @@
                     </button>
                 </section>
 
-                <!-- Catalog Import -->
+                <!-- Photo Libraries -->
+                <section class="flex items-center justify-between rounded-2xl p-4" style="background: var(--bg-surface);">
+                    <div class="pr-3">
+                        <div class="text-xs font-semibold" style="color: var(--text-primary);">Photo Library Folders</div>
+                        <div class="text-[11px]" style="color: var(--text-tertiary);">
+                            {$sourceDirectories.length > 0
+                                ? `${$sourceDirectories.length} indexed folder${$sourceDirectories.length === 1 ? '' : 's'}`
+                                : 'Add a local folder of photos & videos'}
+                        </div>
+                    </div>
+                    <button
+                        type="button"
+                        class="flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-opacity hover:opacity-90"
+                        style="background: var(--accent-subtle); color: var(--accent-text);"
+                        on:click={() => {
+                            showSettings.set(false);
+                            selectLibrary();
+                        }}
+                    >
+                        <FolderPlus size={13} />
+                        Add Folder
+                    </button>
+                </section>
+
+                <!-- Sidecar & Recipe Import -->
                 <section class="flex items-center justify-between rounded-2xl p-4" style="background: var(--bg-surface);">
                     <div>
-                        <div class="text-xs font-semibold" style="color: var(--text-primary);">Lightroom Catalog</div>
-                        <div class="text-[11px]" style="color: var(--text-tertiary);">Import .lrcat or XMP sidecars</div>
+                        <div class="text-xs font-semibold" style="color: var(--text-primary);">XMP &amp; Recipe Import</div>
+                        <div class="text-[11px]" style="color: var(--text-tertiary);">Import .xmp sidecars or .json recipes</div>
                     </div>
+                    <input
+                        bind:this={fileInputEl}
+                        type="file"
+                        accept=".xmp,.json"
+                        class="hidden"
+                        on:change={handleBrowserRecipeFile}
+                    />
                     <button
                         type="button"
                         disabled={isImporting}
