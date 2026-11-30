@@ -1,260 +1,286 @@
 <script lang="ts">
-    import { onMount } from "svelte";
+    import { onMount } from 'svelte';
     import {
-        appSettings,
+        photos,
+        filteredPhotos,
         selectedPhoto,
-        isIndexing,
+        activeWorkspace,
+        activeAtelierPhoto,
+        exhibitionIndex,
+        showChronicleAtlas,
+        showCuratorDesk,
+        showSurveyCompare,
         showSettings,
-        showEditor,
+        showLibraryManager,
+        showOnboarding,
+        surveyPhotoIds,
+        selectedPhotoIds,
+        photoFlags,
+        cullingHud,
+        showCullingHud,
+        setPhotoRating,
+        togglePhotoFlag,
         initAutoScan,
         loadTags,
         loadAlbums,
-        toggleMultiSelect,
-        activeSection,
-    } from "./lib/store";
-    import Toolbar from "./components/Toolbar.svelte";
-    import Sidebar from "./components/Sidebar.svelte";
-    import PhotoGrid from "./components/PhotoGrid.svelte";
-    import DetailView from "./components/DetailView.svelte";
-    import EmptyState from "./components/EmptyState.svelte";
-    import SettingsPanel from "./components/SettingsPanel.svelte";
-    import BottomPill from "./components/BottomPill.svelte";
-    import BatchActionBar from "./components/BatchActionBar.svelte";
-    import PhotoEditor from "./components/PhotoEditor.svelte";
-    import AlbumView from "./components/AlbumView.svelte";
-    import FullBleedPreview from "./components/FullBleedPreview.svelte";
-    import { longPressPhoto } from "./components/PhotoGrid.svelte";
-    import { ambientColor } from "./lib/ambientColor";
-    import { photos, libraryPath } from "./lib/store";
-    import IntentRail from "./components/IntentRail.svelte";
-    import ChronicleAtlas from "./components/ChronicleAtlas.svelte";
-    import CuratorDesk from "./components/CuratorDesk.svelte";
-    import {
-        showChronicleAtlas,
-        showCuratorDesk,
-    } from "./lib/store";
+        type Photo,
+        type StudioWorkspace,
+    } from './lib/store';
 
-    $: isDarkMode = $appSettings.theme === "dark";
+    import BottomPill from './components/BottomPill.svelte';
+    import PhotoGrid from './components/PhotoGrid.svelte';
+    import DetailView from './components/DetailView.svelte';
+    import PhotoEditor from './components/PhotoEditor.svelte';
+    import FrameAtelier from './components/FrameAtelier.svelte';
+    import StoryboardStudio from './components/StoryboardStudio.svelte';
+    import ExhibitionMode from './components/ExhibitionMode.svelte';
+    import SettingsPanel from './components/SettingsPanel.svelte';
+    import ChronicleAtlas from './components/ChronicleAtlas.svelte';
+    import CuratorDesk from './components/CuratorDesk.svelte';
+    import SurveyCompareModal from './components/SurveyCompareModal.svelte';
+    import BatchSyncModal from './components/BatchSyncModal.svelte';
+    import CommandPalette from './components/CommandPalette.svelte';
+    import LibraryManagerModal from './components/LibraryManagerModal.svelte';
+    import OnboardingModal from './components/OnboardingModal.svelte';
+    import AppModalHost from './components/AppModalHost.svelte';
 
-    onMount(() => {
-        console.log("App mounted");
-        initAutoScan();
-        loadTags();
-        loadAlbums();
+    let darkroomPhoto: Photo | null = null;
+    let showCommandPalette = false;
+    let pendingDarkroomRecipeId: string | null = null;
+
+    $: activeDarkroomPhoto = darkroomPhoto ?? $selectedPhoto ?? $photos[0] ?? null;
+    $: currentAtelierPhoto = $activeAtelierPhoto ?? darkroomPhoto ?? $selectedPhoto ?? $photos[0] ?? null;
+
+    function openDarkroom(photo: Photo) {
+        darkroomPhoto = photo;
+        selectedPhoto.set(null);
+        activeWorkspace.set('darkroom');
+    }
+
+    function openAtelier(photo: Photo) {
+        activeAtelierPhoto.set(photo);
+        selectedPhoto.set(null);
+        activeWorkspace.set('atelier');
+    }
+
+    function startExhibition(index: number) {
+        exhibitionIndex.set(index);
+        selectedPhoto.set(null);
+        activeWorkspace.set('exhibition');
+    }
+
+    function switchWorkspace(next: StudioWorkspace) {
+        selectedPhoto.set(null);
+        if (next === 'darkroom' && !darkroomPhoto && $photos[0]) {
+            darkroomPhoto = $photos[0];
+        }
+        if (next === 'atelier' && !$activeAtelierPhoto && $photos[0]) {
+            activeAtelierPhoto.set(darkroomPhoto ?? $photos[0]);
+        }
+        activeWorkspace.set(next);
+    }
+
+    function handleWorkspaceSwitch(e: CustomEvent<StudioWorkspace>) {
+        switchWorkspace(e.detail);
+    }
+
+    function handleApplyRecipeFromPalette(e: CustomEvent<string>) {
+        pendingDarkroomRecipeId = e.detail;
+        const firstSelectedId = Array.from($selectedPhotoIds)[0];
+        const selectedFromGrid = firstSelectedId
+            ? $photos.find((p) => p.id === firstSelectedId) ?? null
+            : null;
+        const target =
+            $selectedPhoto ??
+            selectedFromGrid ??
+            ($activeWorkspace === 'atelier' ? $activeAtelierPhoto : null) ??
+            darkroomPhoto ??
+            $photos[0] ??
+            null;
+        if (target) {
+            darkroomPhoto = target;
+        }
+        selectedPhoto.set(null);
+        activeWorkspace.set('darkroom');
+    }
+
+    function handleGlobalKeydown(e: KeyboardEvent) {
+        if (showCommandPalette || $showSettings || $showLibraryManager || $showOnboarding) return;
+        if (
+            e.target instanceof HTMLInputElement ||
+            e.target instanceof HTMLTextAreaElement ||
+            e.target instanceof HTMLSelectElement
+        ) {
+            return;
+        }
+        if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+        const lower = e.key.toLowerCase();
+
+        // Single-key workspace jumps when not inside DetailView or Darkroom
+        if (!$selectedPhoto && $activeWorkspace !== 'darkroom') {
+            if (lower === 'g') {
+                e.preventDefault();
+                switchWorkspace('gallery');
+                return;
+            }
+            if (lower === 'd') {
+                e.preventDefault();
+                switchWorkspace('darkroom');
+                return;
+            }
+            if (lower === 'f') {
+                e.preventDefault();
+                switchWorkspace('atelier');
+                return;
+            }
+            if (lower === 'b') {
+                e.preventDefault();
+                switchWorkspace('storyboards');
+                return;
+            }
+            if (lower === 'e') {
+                e.preventDefault();
+                switchWorkspace('exhibition');
+                return;
+            }
+            if (e.key === ',') {
+                e.preventDefault();
+                showSettings.set(true);
+                return;
+            }
+        }
+
+        if ($activeWorkspace === 'gallery' && !$selectedPhoto) {
+            const firstSelected = Array.from($selectedPhotoIds)[0];
+            if (lower === 's') {
+                const ids = Array.from($selectedPhotoIds);
+                surveyPhotoIds.set(
+                    ids.length >= 2 ? ids.slice(0, 4) : $filteredPhotos.slice(0, 2).map((p) => p.id),
+                );
+                showSurveyCompare.set(true);
+            } else if (firstSelected) {
+                if (lower === 'p') {
+                    const prev = $photoFlags[firstSelected] ?? 'none';
+                    togglePhotoFlag(firstSelected, 'pick');
+                    showCullingHud(prev === 'pick' ? 'Flag Cleared' : 'Picked', undefined, prev === 'pick' ? 'neutral' : 'accent');
+                } else if (lower === 'x') {
+                    const prev = $photoFlags[firstSelected] ?? 'none';
+                    togglePhotoFlag(firstSelected, 'reject');
+                    showCullingHud(prev === 'reject' ? 'Flag Cleared' : 'Rejected', undefined, prev === 'reject' ? 'neutral' : 'danger');
+                } else if (e.key >= '1' && e.key <= '5') {
+                    const stars = Number(e.key);
+                    setPhotoRating(firstSelected, stars);
+                    showCullingHud('★'.repeat(stars) + '☆'.repeat(5 - stars), `${stars} of 5 Stars`, 'accent');
+                } else if (e.key === '0') {
+                    setPhotoRating(firstSelected, 0);
+                    showCullingHud('Rating Cleared', undefined, 'neutral');
+                }
+            }
+        }
+    }
+
+    onMount(async () => {
+        await initAutoScan();
+        await Promise.all([loadTags(), loadAlbums()]);
     });
-
-    $: isExpressive = $appSettings.layoutMode === "expressive";
-    $: showSidebar = $appSettings.showSidebar && !isExpressive;
-
-    $: if (typeof document !== "undefined") {
-        document.body.setAttribute(
-            "data-perf-mode",
-            String($appSettings.performanceMode),
-        );
-        document.body.setAttribute(
-            "data-expressive-tier",
-            $appSettings.expressiveTier || "balanced",
-        );
-    }
-
-    $: useMosaic =
-        $appSettings.expressiveTier === "full" ||
-        ($appSettings.expressiveTier === "balanced" &&
-            $appSettings.layoutMode === "expressive");
-
-    // Keyboard shortcuts
-    function handleKeydown(e: KeyboardEvent) {
-        // Escape to close detail view or settings
-        if (e.key === "Escape") {
-            if ($showSettings) {
-                showSettings.set(false);
-                return;
-            }
-            if ($selectedPhoto) {
-                selectedPhoto.set(null);
-                return;
-            }
-        }
-        // Cmd/Ctrl + , for settings
-        if ((e.metaKey || e.ctrlKey) && e.key === ",") {
-            e.preventDefault();
-            showSettings.update((v) => !v);
-        }
-        // Cmd/Ctrl + F for search focus
-        if ((e.metaKey || e.ctrlKey) && e.key === "f") {
-            e.preventDefault();
-            const searchInput = document.querySelector(
-                ".search-input",
-            ) as HTMLInputElement;
-            if (searchInput) searchInput.focus();
-        }
-        // Cmd/Ctrl + Shift + A for multi-select
-        if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key === "A") {
-            e.preventDefault();
-            toggleMultiSelect();
-        }
-    }
 </script>
 
-<svelte:window on:keydown={handleKeydown} />
+<svelte:window on:keydown={handleGlobalKeydown} />
 
 <div
-    class="app-shell"
-    class:dark={isDarkMode}
-    style="--ambient-r: {$ambientColor.r}; --ambient-g: {$ambientColor.g}; --ambient-b: {$ambientColor.b};"
+    class="relative flex h-screen w-screen flex-col overflow-hidden"
+    style="background: var(--bg-base); color: var(--text-primary);"
 >
-    <Toolbar />
-
-    <div class="app-body">
-        {#if showSidebar}
-            <Sidebar />
+    <main class="relative min-h-0 flex-1 overflow-hidden">
+        {#if $activeWorkspace === 'gallery'}
+            <PhotoGrid
+                on:openDetail={(e) => selectedPhoto.set(e.detail)}
+                on:openDarkroom={(e) => openDarkroom(e.detail)}
+                on:openAtelier={(e) => openAtelier(e.detail)}
+                on:startExhibition={(e) => startExhibition(e.detail)}
+                on:openPalette={() => (showCommandPalette = true)}
+            />
+        {:else if $activeWorkspace === 'darkroom' && activeDarkroomPhoto}
+            <PhotoEditor
+                photo={activeDarkroomPhoto}
+                initialRecipeId={pendingDarkroomRecipeId}
+                on:consumedInitialRecipe={() => (pendingDarkroomRecipeId = null)}
+                on:close={() => activeWorkspace.set('gallery')}
+                on:selectPhoto={(e) => (darkroomPhoto = e.detail)}
+                on:openAtelier={(e) => openAtelier(e.detail)}
+            />
+        {:else if $activeWorkspace === 'atelier' && currentAtelierPhoto}
+            <FrameAtelier
+                photo={currentAtelierPhoto}
+                on:selectPhoto={(e) => activeAtelierPhoto.set(e.detail)}
+                on:openDarkroom={(e) => openDarkroom(e.detail)}
+            />
+        {:else if $activeWorkspace === 'storyboards'}
+            <StoryboardStudio />
+        {:else if $activeWorkspace === 'exhibition'}
+            <ExhibitionMode
+                on:openDarkroom={(e) => openDarkroom(e.detail)}
+                on:openAtelier={(e) => openAtelier(e.detail)}
+            />
         {/if}
+    </main>
 
-        <main
-            class="app-main"
-            class:has-pill={isExpressive}
-            class:expressive-main={isExpressive}
+    <!-- Simple Floating Material 3 Expressive Navigation Pill -->
+    <BottomPill on:switchWorkspace={handleWorkspaceSwitch} />
+
+    <!-- Translucent Spring Culling HUD Overlay -->
+    {#if $cullingHud}
+        <div
+            data-culling-hud
+            class="pointer-events-none fixed left-1/2 top-20 z-[1300] -translate-x-1/2 rounded-full border px-5 py-2.5 text-center shadow-2xl backdrop-blur-2xl"
+            style="background: var(--bg-glass-strong); border-color: {$cullingHud.tone === 'danger' ? 'var(--danger)' : $cullingHud.tone === 'accent' ? 'var(--accent)' : 'var(--border-default)'}; color: {$cullingHud.tone === 'danger' ? 'var(--danger)' : $cullingHud.tone === 'accent' ? 'var(--accent-text)' : 'var(--text-primary)'};"
         >
-            {#if $activeSection === "albums"}
-                <AlbumView />
-            {:else if !$libraryPath}
-                <EmptyState />
-            {:else if $isIndexing}
-                <div class="indexing-state">
-                    <div class="indexing-spinner"></div>
-                    <p class="indexing-text">Scanning your photos...</p>
-                    <p class="indexing-subtext">
-                        This may take a moment for large libraries
-                    </p>
+            <div class="text-sm font-semibold tracking-wide">{$cullingHud.label}</div>
+            {#if $cullingHud.sublabel}
+                <div class="mt-0.5 text-[11px] opacity-75" style="color: var(--text-secondary);">
+                    {$cullingHud.sublabel}
                 </div>
-            {:else if $photos.length === 0}
-                <EmptyState />
-            {:else if $showChronicleAtlas}
-                <ChronicleAtlas onClose={() => showChronicleAtlas.set(false)} />
-            {:else if $showCuratorDesk}
-                <CuratorDesk onClose={() => showCuratorDesk.set(false)} />
-            {:else}
-                <PhotoGrid useMosaic={useMosaic} />
             {/if}
-        </main>
-    </div>
-
-    <IntentRail />
-
-    {#if isExpressive}
-        <!-- Keep BottomPill but we might need to change its styling to match the new mobile nav -->
-        <BottomPill />
+        </div>
     {/if}
 
-    {#if $selectedPhoto}
-        <DetailView />
+    <!-- Spotlight Command Palette (Cmd/Ctrl + K) -->
+    <CommandPalette
+        bind:open={showCommandPalette}
+        on:switchWorkspace={handleWorkspaceSwitch}
+        on:openDarkroom={(e) => openDarkroom(e.detail)}
+        on:openAtelier={(e) => openAtelier(e.detail)}
+        on:openDetail={(e) => selectedPhoto.set(e.detail)}
+        on:applyRecipeFromPalette={handleApplyRecipeFromPalette}
+    />
+
+    <!-- Overlays & Studio Modals -->
+    <DetailView
+        on:close={() => selectedPhoto.set(null)}
+        on:openDarkroom={(e) => openDarkroom(e.detail)}
+        on:openAtelier={(e) => openAtelier(e.detail)}
+        on:startExhibition={(e) => startExhibition(e.detail)}
+    />
+
+    <SettingsPanel />
+    <LibraryManagerModal />
+    <OnboardingModal />
+
+    {#if $showChronicleAtlas}
+        <ChronicleAtlas />
     {/if}
 
-    {#if $showSettings}
-        <SettingsPanel />
+    {#if $showCuratorDesk}
+        <CuratorDesk />
     {/if}
 
-    {#if $showEditor && $selectedPhoto}
-        <PhotoEditor onClose={() => showEditor.set(false)} />
-    {/if}
+    <SurveyCompareModal
+        on:develop={(e) => openDarkroom(e.detail)}
+        on:frame={(e) => openAtelier(e.detail)}
+    />
 
-    <BatchActionBar />
-
-    <!-- Long-press full-bleed preview -->
-    {#if $longPressPhoto}
-        <FullBleedPreview photo={$longPressPhoto} visible={true} />
-    {/if}
+    <BatchSyncModal />
+    <AppModalHost />
 </div>
 
-<style>
-    /* ── M3 App Shell ── */
-    .app-shell {
-        height: 100vh;
-        overflow: hidden;
-        display: flex;
-        flex-direction: column;
-        background: var(--bg-app);
-        color: var(--text-primary);
-        transition: background var(--duration-base) var(--ease-standard);
-    }
-
-    .app-body {
-        flex: 1;
-        min-height: 0; /* allow flex children to shrink & scroll */
-        width: 100%;
-        display: flex;
-        gap: var(--sp-3);
-        padding: var(--sp-3);
-        padding-bottom: 80px; /* space for mobile nav */
-    }
-
-    @media (min-width: 768px) {
-        .app-body {
-            gap: var(--sp-4);
-            padding: var(--sp-2) var(--sp-4);
-            padding-bottom: var(--sp-2);
-        }
-    }
-
-    .app-main {
-        flex: 1;
-        min-height: 0; /* critical: allows flex children to scroll */
-        overflow: hidden;
-        background: var(--md-sys-color-surface-container-low);
-        border-radius: var(--radius-2xl);
-        border: 1px solid var(--md-sys-color-outline-variant);
-        box-shadow: var(--shadow-md);
-        display: flex;
-        flex-direction: column;
-        position: relative;
-        transition:
-            background var(--duration-base) var(--ease-standard),
-            box-shadow var(--duration-base) var(--ease-standard);
-    }
-
-    /* Expressive mode: edge-to-edge immersive with ambient color */
-    .app-main.expressive-main {
-        border: none;
-        border-radius: var(--radius-lg);
-        box-shadow: none;
-        background: rgb(var(--ambient-r, 18), var(--ambient-g, 18), var(--ambient-b, 30));
-        transition: background 800ms ease;
-    }
-
-    /* ── M3 Indexing State ── */
-    .indexing-state {
-        flex: 1;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-        gap: var(--sp-4);
-        animation: fadeIn var(--duration-slow) var(--ease-emphasized-decel);
-    }
-
-    .indexing-spinner {
-        width: 36px;
-        height: 36px;
-        border-radius: 50%;
-        border: 3px solid var(--md-sys-color-outline-variant);
-        border-top-color: var(--accent);
-        animation: spin 0.8s linear infinite;
-    }
-
-    @keyframes spin {
-        to {
-            transform: rotate(360deg);
-        }
-    }
-
-    .indexing-text {
-        font-size: var(--text-md);
-        font-weight: 600;
-        color: var(--text-primary);
-    }
-
-    .indexing-subtext {
-        font-size: var(--text-sm);
-        color: var(--text-secondary);
-    }
-</style>

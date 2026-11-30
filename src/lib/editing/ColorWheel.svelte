@@ -159,20 +159,22 @@
         flex-direction: column;
         align-items: center;
         gap: 6px;
+        width: 100%;
+        min-width: 0;
     }
 
     .wheel-label {
         font-family: 'Instrument Sans', sans-serif;
-        font-size: 11px;
-        font-weight: 500;
-        color: var(--md-sys-color-on-surface-variant, rgba(255,255,255,0.6));
+        font-size: 10.5px;
+        font-weight: 600;
+        color: var(--text-tertiary, rgba(255,255,255,0.6));
         text-transform: uppercase;
-        letter-spacing: 0.5px;
+        letter-spacing: 0.06em;
     }
 
     .wheel-canvas {
-        width: 96px;
-        height: 96px;
+        width: 92px;
+        height: 92px;
         cursor: crosshair;
         border-radius: 50%;
     }
@@ -180,41 +182,45 @@
     .lum-row {
         display: flex;
         align-items: center;
-        gap: 6px;
+        gap: 5px;
         width: 100%;
+        min-width: 0;
     }
 
     .lum-label {
         font-family: 'DM Mono', monospace;
-        font-size: 10px;
-        color: rgba(255,255,255,0.4);
-        width: 24px;
+        font-size: 9.5px;
+        color: var(--text-tertiary, rgba(255,255,255,0.45));
+        flex-shrink: 0;
     }
 
     .lum-slider {
         -webkit-appearance: none;
         appearance: none;
         flex: 1;
+        min-width: 0;
+        width: 100%;
         height: 3px;
-        background: rgba(255,255,255,0.12);
-        border-radius: 2px;
+        background: rgba(255,255,255,0.14);
+        border-radius: 999px;
         outline: none;
     }
 
     .lum-slider::-webkit-slider-thumb {
         -webkit-appearance: none;
-        width: 12px;
-        height: 12px;
+        width: 11px;
+        height: 11px;
         border-radius: 50%;
-        background: var(--md-sys-color-primary, #a0c4ff);
+        background: var(--accent, #7EB2FF);
         cursor: pointer;
     }
 
     .lum-value {
         font-family: 'DM Mono', monospace;
-        font-size: 10px;
-        color: rgba(255,255,255,0.4);
-        width: 28px;
+        font-size: 9.5px;
+        color: var(--text-secondary, rgba(255,255,255,0.55));
+        width: 22px;
+        flex-shrink: 0;
         text-align: right;
     }
 </style>

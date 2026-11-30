@@ -1,0 +1,998 @@
+<script lang="ts">
+    import { createEventDispatcher, onMount, onDestroy } from 'svelte';
+    import {
+        photos,
+        activeFrameRecipe,
+        savedFramePresets,
+        editedPreviewCache,
+        selectedPhotoIds,
+        convertFileSource,
+        openPromptDialog,
+        pushToast,
+        type Photo,
+    } from '../lib/store';
+    import { getCuratedRecord } from '../lib/tauriMock';
+    import SignaturePadModal from './SignaturePadModal.svelte';
+    import {
+        FRAME_TEMPLATES,
+        renderFramedCanvas,
+        snapWatermarkPosition,
+        type FrameAspectPreset,
+        type FrameExifMeta,
+        type FrameRecipe,
+        type FrameTemplateId,
+        type WatermarkLayer,
+    } from '../lib/framing/frameEngine';
+    import {
+        Download,
+        Plus,
+        Type,
+        PenTool,
+        ImagePlus,
+        Trash2,
+        Bookmark,
+        Eye,
+        EyeOff,
+        SlidersHorizontal,
+        Layers,
+        Feather,
+    } from 'lucide-svelte';
+
+    export let photo: Photo;
+
+    const dispatch = createEventDispatcher<{
+        selectPhoto: Photo;
+        openDarkroom: Photo;
+    }>();
+
+    let canvasEl: HTMLCanvasElement;
+    let sourceImg: HTMLImageElement | null = null;
+    let loadedPhotoKey = '';
+    let loadedLogos: Record<string, HTMLImageElement> = {};
+
+    let exif: FrameExifMeta = {
+        camera: 'Leica M11',
+        lens: 'Summilux-M 35mm f/1.4 ASPH',
+        focalLength: '35mm',
+        aperture: 'f/1.4',
+        shutter: '1/125s',
+        iso: '1600',
+        dateTaken: '2025-11-04',
+        location: 'Gion, Kyoto',
+        title: 'Lanterns After Dusk',
+        filmStock: 'CineStill 800T',
+    };
+
+    type AtelierTabId = 'frame' | 'exif' | 'watermark' | 'presets';
+    let activePanel: AtelierTabId = 'frame';
+    let selectedWatermarkId: string | null = null;
+    let draggingWatermarkId: string | null = null;
+    let snapGuideX = false;
+    let snapGuideY = false;
+    let logoInput: HTMLInputElement;
+    let showSignaturePad = false;
+    let batchFraming = false;
+    let batchStatus = '';
+
+    const ATELIER_TABS: Array<{ id: AtelierTabId; label: string }> = [
+        { id: 'frame', label: 'Frames' },
+        { id: 'exif', label: 'EXIF' },
+        { id: 'watermark', label: 'Watermark' },
+        { id: 'presets', label: 'Presets' },
+    ];
+    const WM_FONTS: Array<WatermarkLayer['fontFamily']> = ['serif', 'sans', 'mono', 'script'];
+    const ASPECTS: FrameAspectPreset[] = ['original', '4:5', '1:1', '3:2', '16:9'];
+    const PAPER_SWATCHES = [
+        { name: 'Warm Ivory', paper: '#FBF9F5', ink: '#17171A' },
+        { name: 'Museum Cotton', paper: '#EFECE5', ink: '#1E1D1B' },
+        { name: 'Linen Sand', paper: '#E8E0D1', ink: '#26211B' },
+        { name: 'Obsidian Slate', paper: '#141519', ink: '#F3EFE6' },
+        { name: 'Darkroom Black', paper: '#0B0B0D', ink: '#E3B05C' },
+    ];
+
+    function inputVal(e: Event): string {
+        return (e.currentTarget as HTMLInputElement).value;
+    }
+
+    function inputNum(e: Event): number {
+        return Number((e.currentTarget as HTMLInputElement).value);
+    }
+
+    function inputChecked(e: Event): boolean {
+        return (e.currentTarget as HTMLInputElement).checked;
+    }
+
+    $: recipe = $activeFrameRecipe;
+    $: activeWm = recipe.watermarks.find((w) => w.id === selectedWatermarkId) ?? recipe.watermarks[0] ?? null;
+    $: photoSrc = $editedPreviewCache[photo.id] || convertFileSource(photo.path);
+
+    $: if (photo && `${photo.id}:${photoSrc}` !== loadedPhotoKey) {
+        loadedPhotoKey = `${photo.id}:${photoSrc}`;
+        loadPhotoForAtelier(photo, photoSrc);
+    }
+
+    $: if (canvasEl && sourceImg && recipe && exif) {
+        renderFramedCanvas(canvasEl, sourceImg, recipe, exif, 1400, loadedLogos);
+    }
+
+    function loadPhotoForAtelier(p: Photo, src: string) {
+        const rec = getCuratedRecord(p.id);
+        exif = {
+            camera: rec?.camera || 'Digital Camera',
+            lens: rec?.lens || 'Prime Lens',
+            focalLength: rec?.focalLength || '35mm',
+            aperture: rec?.aperture || 'f/2.0',
+            shutter: rec?.shutterSpeed || '1/250s',
+            iso: String(rec?.iso ?? 400),
+            dateTaken: (p.takenAt || '').slice(0, 10) || '2025',
+            location: rec?.location || '',
+            title: rec?.title || p.filename,
+            filmStock: rec?.filmStock || 'Archival Raw',
+        };
+
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => {
+            sourceImg = img;
+            if (canvasEl) renderFramedCanvas(canvasEl, img, $activeFrameRecipe, exif, 1400, loadedLogos);
+        };
+        img.src = src;
+    }
+
+    function updateRecipe(patch: Partial<FrameRecipe>) {
+        activeFrameRecipe.update((r) => ({ ...r, ...patch }));
+    }
+
+    function selectTemplate(id: FrameTemplateId) {
+        const t = FRAME_TEMPLATES.find((x) => x.id === id);
+        if (!t) return;
+        updateRecipe({
+            template: t.id,
+            paperColor: t.defaultPaper,
+            inkColor: t.defaultInk,
+            accentColor: t.defaultAccent,
+            borderWidth: t.defaultBorder,
+            bottomChinExtra: t.defaultChin,
+        });
+    }
+
+    function addWatermark(kind: 'text' | 'signature') {
+        const wm: WatermarkLayer = {
+            id: `wm-${Date.now()}`,
+            kind,
+            text: kind === 'signature' ? 'A. Studio' : '© GALLERIA ARCHIVE',
+            x: 0.5,
+            y: kind === 'signature' ? 0.84 : 0.88,
+            scale: kind === 'signature' ? 1.15 : 0.72,
+            opacity: 0.78,
+            rotation: kind === 'signature' ? -4 : 0,
+            color: recipe.inkColor,
+            fontFamily: kind === 'signature' ? 'script' : 'mono',
+            blendMode: 'source-over',
+            visible: true,
+        };
+        updateRecipe({ watermarks: [...recipe.watermarks, wm] });
+        selectedWatermarkId = wm.id;
+        activePanel = 'watermark';
+    }
+
+    function handleLogoUpload(e: Event) {
+        const file = (e.target as HTMLInputElement).files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+            const dataUrl = String(reader.result || '');
+            const id = `wm-logo-${Date.now()}`;
+            const img = new Image();
+            img.onload = () => {
+                loadedLogos = { ...loadedLogos, [id]: img };
+                const wm: WatermarkLayer = {
+                    id,
+                    kind: 'logo',
+                    text: file.name,
+                    logoDataUrl: dataUrl,
+                    x: 0.86,
+                    y: 0.86,
+                    scale: 0.9,
+                    opacity: 0.85,
+                    rotation: 0,
+                    color: '#ffffff',
+                    fontFamily: 'sans',
+                    blendMode: 'source-over',
+                    visible: true,
+                };
+                updateRecipe({ watermarks: [...recipe.watermarks, wm] });
+                selectedWatermarkId = id;
+                pushToast('Added custom PNG logo watermark', 'success');
+            };
+            img.src = dataUrl;
+        };
+        reader.readAsDataURL(file);
+    }
+
+    function handleSignatureCommit(e: CustomEvent<{ dataUrl: string; inkColor: string }>) {
+        const { dataUrl, inkColor } = e.detail;
+        const id = `wm-sig-${Date.now()}`;
+        const img = new Image();
+        img.onload = () => {
+            loadedLogos = { ...loadedLogos, [id]: img };
+            const isLightInk = inkColor.toLowerCase() === '#fbf9f5';
+            const hasChin = recipe.bottomChinExtra >= 0.04;
+            const wm: WatermarkLayer = {
+                id,
+                kind: 'logo',
+                text: 'Handwritten Signature',
+                logoDataUrl: dataUrl,
+                x: !isLightInk && hasChin ? 0.5 : 0.82,
+                y: !isLightInk && hasChin ? 0.915 : 0.85,
+                scale: !isLightInk && hasChin ? 0.95 : 0.88,
+                opacity: 0.92,
+                rotation: -2,
+                color: inkColor,
+                fontFamily: 'script',
+                blendMode: 'source-over',
+                visible: true,
+            };
+            updateRecipe({ watermarks: [...recipe.watermarks, wm] });
+            selectedWatermarkId = id;
+            activePanel = 'watermark';
+            pushToast('Added handwritten signature to print', 'success');
+        };
+        img.src = dataUrl;
+    }
+
+    function updateWatermark(id: string, patch: Partial<WatermarkLayer>) {
+        updateRecipe({
+            watermarks: recipe.watermarks.map((w) => (w.id === id ? { ...w, ...patch } : w)),
+        });
+    }
+
+    function deleteWatermark(id: string) {
+        const next = recipe.watermarks.filter((w) => w.id !== id);
+        updateRecipe({ watermarks: next });
+        if (selectedWatermarkId === id) selectedWatermarkId = next[0]?.id ?? null;
+    }
+
+    // Direct canvas drag for watermark positioning with magnetic center/edge snap guides
+    function handleCanvasPointerDown(e: PointerEvent) {
+        if (!canvasEl || recipe.watermarks.length === 0) return;
+        const rect = canvasEl.getBoundingClientRect();
+        const nx = (e.clientX - rect.left) / rect.width;
+        const ny = (e.clientY - rect.top) / rect.height;
+
+        let closest: WatermarkLayer | null = null;
+        let minDist = 0.14;
+        for (const wm of recipe.watermarks) {
+            if (!wm.visible) continue;
+            const d = Math.hypot(wm.x - nx, wm.y - ny);
+            if (d < minDist) {
+                minDist = d;
+                closest = wm;
+            }
+        }
+        if (closest) {
+            selectedWatermarkId = closest.id;
+            draggingWatermarkId = closest.id;
+        }
+    }
+
+    function handleWindowPointerMove(e: PointerEvent) {
+        if (!draggingWatermarkId || !canvasEl) return;
+        const rect = canvasEl.getBoundingClientRect();
+        const rawX = (e.clientX - rect.left) / rect.width;
+        const rawY = (e.clientY - rect.top) / rect.height;
+        const snapped = snapWatermarkPosition(rawX, rawY);
+        snapGuideX = snapped.snappedX;
+        snapGuideY = snapped.snappedY;
+        updateWatermark(draggingWatermarkId, { x: snapped.x, y: snapped.y });
+    }
+
+    function handleWindowPointerUp() {
+        draggingWatermarkId = null;
+        snapGuideX = false;
+        snapGuideY = false;
+    }
+
+    async function saveCurrentAsPreset() {
+        const name = await openPromptDialog({
+            title: 'Save Frame Preset',
+            message: 'Save this EXIF border, paper tone, and watermark setup for one-click reuse.',
+            placeholder: 'e.g. Leica Ivory + Signature',
+            confirmLabel: 'Save Preset',
+        });
+        if (!name) return;
+        const copy: FrameRecipe = JSON.parse(JSON.stringify(recipe));
+        copy.id = `frame-${Date.now()}`;
+        copy.name = name;
+        savedFramePresets.update((list) => [copy, ...list]);
+        pushToast(`Saved frame preset "${name}"`, 'success');
+    }
+
+    function exportFramedPrint(format: 'png' | 'jpeg') {
+        if (!sourceImg) return;
+        const exportCanvas = document.createElement('canvas');
+        renderFramedCanvas(exportCanvas, sourceImg, recipe, exif, 2600, loadedLogos);
+        const mime = format === 'png' ? 'image/png' : 'image/jpeg';
+        const url = exportCanvas.toDataURL(mime, 0.95);
+        const a = document.createElement('a');
+        a.href = url;
+        const stem = (exif.title || photo.filename).toLowerCase().replace(/[^a-z0-9]+/g, '_');
+        a.download = `${stem}_${recipe.template}.${format === 'jpeg' ? 'jpg' : 'png'}`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        pushToast(`Exported HiDPI framed ${format.toUpperCase()} print`, 'success');
+    }
+
+    function loadImgAsync(src: string): Promise<HTMLImageElement | null> {
+        return new Promise((resolve) => {
+            const img = new Image();
+            img.crossOrigin = 'anonymous';
+            img.onload = () => resolve(img);
+            img.onerror = () => resolve(null);
+            img.src = src;
+        });
+    }
+
+    async function handleBatchFrame() {
+        if (batchFraming) return;
+        const selectedIds = Array.from($selectedPhotoIds);
+        const targets =
+            selectedIds.length > 0
+                ? $photos.filter((p) => selectedIds.includes(p.id))
+                : $photos.slice(0, Math.min(3, $photos.length));
+        if (targets.length === 0) return;
+
+        batchFraming = true;
+        let done = 0;
+        try {
+            const outCanvas = document.createElement('canvas');
+            for (const item of targets) {
+                batchStatus = `Framing ${done + 1}/${targets.length}…`;
+                const src = $editedPreviewCache[item.id] || convertFileSource(item.path);
+                const img = await loadImgAsync(src);
+                if (!img) continue;
+                const rec = getCuratedRecord(item.id);
+                const itemExif: FrameExifMeta = {
+                    camera: rec?.camera || 'Digital Camera',
+                    lens: rec?.lens || 'Prime Lens',
+                    focalLength: rec?.focalLength || '35mm',
+                    aperture: rec?.aperture || 'f/2.0',
+                    shutter: rec?.shutterSpeed || '1/250s',
+                    iso: String(rec?.iso ?? 400),
+                    dateTaken: (item.takenAt || '').slice(0, 10) || '2025',
+                    location: rec?.location || '',
+                    title: rec?.title || item.filename,
+                    filmStock: rec?.filmStock || 'Archival Raw',
+                };
+                renderFramedCanvas(outCanvas, img, recipe, itemExif, 2200, loadedLogos);
+                const url = outCanvas.toDataURL('image/jpeg', 0.94);
+                const a = document.createElement('a');
+                a.href = url;
+                const stem = (itemExif.title || item.filename).toLowerCase().replace(/[^a-z0-9]+/g, '_');
+                a.download = `${stem}_${recipe.template}.jpg`;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                done++;
+                await new Promise((r) => setTimeout(r, 180));
+            }
+            pushToast(`Batch framed ${done} photograph${done === 1 ? '' : 's'}`, 'success');
+        } finally {
+            batchFraming = false;
+            batchStatus = '';
+        }
+    }
+
+    onMount(() => {
+        window.addEventListener('pointermove', handleWindowPointerMove);
+        window.addEventListener('pointerup', handleWindowPointerUp);
+    });
+
+    onDestroy(() => {
+        window.removeEventListener('pointermove', handleWindowPointerMove);
+        window.removeEventListener('pointerup', handleWindowPointerUp);
+    });
+</script>
+
+<div class="flex h-full flex-col overflow-hidden lg:flex-row" style="background: var(--bg-base);">
+    <!-- Responsive Photo Rail (Horizontal strip on mobile/tablet, Vertical rail on desktop) -->
+    <nav
+        class="flex w-full shrink-0 flex-row items-center gap-2 overflow-x-auto px-3 py-2 lg:h-full lg:w-[88px] lg:flex-col lg:overflow-x-hidden lg:overflow-y-auto lg:py-4"
+        style="background: var(--bg-base);"
+        aria-label="Choose photo to frame"
+    >
+        {#each $photos as item (item.id)}
+            {@const active = item.id === photo.id}
+            <button
+                type="button"
+                class="relative h-11 w-11 shrink-0 overflow-hidden rounded-xl transition-all duration-200 lg:h-14 lg:w-14 lg:rounded-2xl {active ? 'ring-2 ring-offset-2 scale-[1.03]' : 'opacity-65 hover:opacity-100'}"
+                style="--tw-ring-color: var(--accent); --tw-ring-offset-color: var(--bg-base);"
+                on:click={() => dispatch('selectPhoto', item)}
+            >
+                <img
+                    src={$editedPreviewCache[item.id] || convertFileSource(item.path)}
+                    alt={item.filename}
+                    class="h-full w-full object-cover"
+                />
+            </button>
+        {/each}
+    </nav>
+
+    <!-- Center Framed Artwork Stage -->
+    <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <!-- Minimal Airy Action Row -->
+        <div class="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 px-3 py-1.5 sm:px-5 lg:h-14">
+            <div class="flex min-w-0 items-baseline gap-2">
+                <h2 class="font-display text-base font-semibold tracking-tight whitespace-nowrap sm:text-lg" style="color: var(--text-primary);">
+                    Frame
+                </h2>
+                <span class="hidden truncate text-xs font-medium sm:inline" style="color: var(--text-tertiary);">
+                    {exif.title} · {recipe.aspect.toUpperCase()}
+                </span>
+            </div>
+
+            <div class="flex shrink-0 items-center gap-1.5 sm:gap-2">
+                <button
+                    type="button"
+                    class="flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-opacity hover:opacity-85 sm:px-3.5 sm:py-2"
+                    style="background: var(--bg-surface); color: var(--text-primary);"
+                    on:click={() => dispatch('openDarkroom', photo)}
+                >
+                    <SlidersHorizontal size={13} />
+                    <span class="hidden sm:inline">Darkroom</span>
+                </button>
+                <button
+                    type="button"
+                    data-batch-frame
+                    disabled={batchFraming}
+                    class="hidden items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium whitespace-nowrap transition-opacity hover:opacity-85 disabled:opacity-50 md:flex"
+                    style="background: var(--bg-surface); color: var(--text-primary);"
+                    title="Apply this frame recipe to selected photos (or first 3 photos)"
+                    on:click={handleBatchFrame}
+                >
+                    <Layers size={13} />
+                    {batchFraming ? batchStatus || 'Batching…' : `Batch Frame${$selectedPhotoIds.size > 0 ? ` (${$selectedPhotoIds.size})` : ''}`}
+                </button>
+                <button
+                    type="button"
+                    class="flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-opacity hover:opacity-85 sm:px-3.5 sm:py-2"
+                    style="background: var(--bg-surface); color: var(--text-primary);"
+                    on:click={() => exportFramedPrint('jpeg')}
+                >
+                    <Download size={13} />
+                    JPG
+                </button>
+                <button
+                    type="button"
+                    class="flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-opacity hover:opacity-90 sm:px-4 sm:py-2"
+                    style="background: var(--accent); color: var(--accent-on);"
+                    on:click={() => exportFramedPrint('png')}
+                >
+                    <Download size={13} />
+                    PNG
+                </button>
+            </div>
+        </div>
+
+        <!-- Centered Archival Stage -->
+        <div class="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden px-4 pb-2 pt-1 lg:px-8 lg:pb-24 lg:pt-2">
+            <div class="relative inline-flex max-h-full max-w-full items-center justify-center">
+                <canvas
+                    bind:this={canvasEl}
+                    on:pointerdown={handleCanvasPointerDown}
+                    class="block max-h-[30vh] max-w-full rounded-md shadow-[0_24px_64px_rgba(15,23,42,0.22)] sm:max-h-[36vh] lg:max-h-[calc(100vh-190px)]"
+                    style="cursor: {recipe.watermarks.length > 0 ? 'move' : 'default'};"
+                />
+
+                <!-- Magnetic Snap Guides while dragging watermarks -->
+                {#if snapGuideX}
+                    <div class="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2" style="background: var(--accent);" />
+                {/if}
+                {#if snapGuideY}
+                    <div class="pointer-events-none absolute inset-x-0 top-1/2 h-px -translate-y-1/2" style="background: var(--accent);" />
+                {/if}
+            </div>
+
+            {#if recipe.watermarks.length > 0}
+                <span
+                    class="pointer-events-none absolute bottom-[88px] left-1/2 hidden -translate-x-1/2 rounded-full px-3 py-1 text-[11px] font-medium lg:inline-block"
+                    style="background: var(--bg-surface); color: var(--text-secondary);"
+                >
+                    Drag watermark directly on print
+                </span>
+            {/if}
+        </div>
+    </div>
+
+    <!-- Floating M3 Expressive Inspector (Bottom sheet on mobile/tablet with BottomPill clearance, Right panel on desktop) -->
+    <aside
+        class="mx-3 mb-20 flex h-[38vh] shrink-0 flex-col overflow-hidden rounded-3xl border shadow-sm lg:m-3 lg:ml-0 lg:h-auto lg:w-[340px]"
+        style="background: var(--bg-elevated); border-color: var(--border-subtle);"
+    >
+        <!-- 4 Inspector Tabs -->
+        <div class="shrink-0 p-3 pb-2">
+            <div class="grid grid-cols-4 gap-1 rounded-2xl p-1" style="background: var(--bg-surface);">
+                {#each ATELIER_TABS as tab}
+                    <button
+                        type="button"
+                        data-atelier-tab={tab.id}
+                        class="rounded-xl py-1.5 text-[11.5px] font-semibold transition-all"
+                        style="background: {activePanel === tab.id ? 'var(--bg-elevated)' : 'transparent'}; color: {activePanel === tab.id ? 'var(--accent-text)' : 'var(--text-tertiary)'}; box-shadow: {activePanel === tab.id ? '0 2px 8px rgba(0,0,0,0.06)' : 'none'};"
+                        on:click={() => (activePanel = tab.id)}
+                    >
+                        {tab.label}
+                    </button>
+                {/each}
+            </div>
+        </div>
+
+        <div class="flex-1 space-y-5 overflow-y-auto px-4 pb-5 pt-2">
+            {#if activePanel === 'frame'}
+                <!-- 8 EXIF Camera Frame Templates -->
+                <div>
+                    <span class="mb-2.5 block text-[11px] font-semibold uppercase tracking-wider" style="color: var(--text-tertiary);">
+                        Archival Frames
+                    </span>
+                    <div class="grid grid-cols-2 gap-2">
+                        {#each FRAME_TEMPLATES as tmpl (tmpl.id)}
+                            {@const active = recipe.template === tmpl.id}
+                            <button
+                                type="button"
+                                data-frame-template={tmpl.id}
+                                class="rounded-2xl border p-3 text-left transition-all"
+                                style="background: {active ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; border-color: {active ? 'var(--accent)' : 'transparent'};"
+                                on:click={() => selectTemplate(tmpl.id)}
+                            >
+                                <div class="flex items-center justify-between gap-1">
+                                    <span class="truncate text-xs font-semibold" style="color: var(--text-primary);">
+                                        {tmpl.name}
+                                    </span>
+                                    <span
+                                        class="h-3.5 w-3.5 shrink-0 rounded-full border border-black/15"
+                                        style="background: {tmpl.defaultPaper};"
+                                    />
+                                </div>
+                                <p class="mt-1 line-clamp-1 text-[10.5px]" style="color: var(--text-tertiary);">
+                                    {tmpl.subtitle}
+                                </p>
+                            </button>
+                        {/each}
+                    </div>
+                </div>
+
+                <!-- Output Aspect Lock -->
+                <div>
+                    <span class="font-mono-tech mb-2 block text-[10px] uppercase tracking-[0.14em]" style="color: var(--text-tertiary);">
+                        Print Aspect Ratio
+                    </span>
+                    <div class="grid grid-cols-5 gap-1">
+                        {#each ASPECTS as asp}
+                            <button
+                                type="button"
+                                class="rounded border py-1.5 font-mono-tech text-[10.5px] uppercase transition-colors"
+                                style="background: {recipe.aspect === asp ? 'var(--accent-subtle)' : 'var(--bg-base)'}; border-color: {recipe.aspect === asp ? 'var(--accent)' : 'var(--border-subtle)'}; color: {recipe.aspect === asp ? 'var(--accent-text)' : 'var(--text-secondary)'};"
+                                on:click={() => updateRecipe({ aspect: asp })}
+                            >
+                                {asp === 'original' ? 'Auto' : asp}
+                            </button>
+                        {/each}
+                    </div>
+                </div>
+
+                <!-- Paper Stock Swatches -->
+                <div>
+                    <span class="font-mono-tech mb-2 block text-[10px] uppercase tracking-[0.14em]" style="color: var(--text-tertiary);">
+                        Paper Stock &amp; Ink
+                    </span>
+                    <div class="flex flex-wrap gap-1.5">
+                        {#each PAPER_SWATCHES as sw}
+                            <button
+                                type="button"
+                                class="flex items-center gap-1.5 rounded border px-2 py-1 text-[11px]"
+                                style="background: var(--bg-base); border-color: {recipe.paperColor === sw.paper ? 'var(--accent)' : 'var(--border-subtle)'}; color: var(--text-secondary);"
+                                on:click={() => updateRecipe({ paperColor: sw.paper, inkColor: sw.ink })}
+                            >
+                                <span class="h-3 w-3 rounded-full border border-white/20" style="background: {sw.paper};" />
+                                {sw.name}
+                            </button>
+                        {/each}
+                    </div>
+                </div>
+
+                <!-- Border & Texture Sliders -->
+                <div class="space-y-3 border-t pt-4" style="border-color: var(--border-subtle);">
+                    <div>
+                        <div class="mb-1 flex justify-between text-[11px]">
+                            <span style="color: var(--text-secondary);">Border Width</span>
+                            <span class="font-mono-tech" style="color: var(--text-primary);">{recipe.borderWidth}</span>
+                        </div>
+                        <input
+                            type="range"
+                            min="0"
+                            max="100"
+                            value={recipe.borderWidth}
+                            class="studio-range"
+                            on:input={(e) => updateRecipe({ borderWidth: inputNum(e) })}
+                        />
+                    </div>
+                    <div>
+                        <div class="mb-1 flex justify-between text-[11px]">
+                            <span style="color: var(--text-secondary);">Bottom Chin</span>
+                            <span class="font-mono-tech" style="color: var(--text-primary);">{recipe.bottomChinExtra}</span>
+                        </div>
+                        <input
+                            type="range"
+                            min="0"
+                            max="100"
+                            value={recipe.bottomChinExtra}
+                            class="studio-range"
+                            on:input={(e) => updateRecipe({ bottomChinExtra: inputNum(e) })}
+                        />
+                    </div>
+                    <div>
+                        <div class="mb-1 flex justify-between text-[11px]">
+                            <span style="color: var(--text-secondary);">Print Drop Shadow</span>
+                            <span class="font-mono-tech" style="color: var(--text-primary);">{recipe.shadowStrength}%</span>
+                        </div>
+                        <input
+                            type="range"
+                            min="0"
+                            max="100"
+                            value={recipe.shadowStrength}
+                            class="studio-range"
+                            on:input={(e) => updateRecipe({ shadowStrength: inputNum(e) })}
+                        />
+                    </div>
+                    <div>
+                        <div class="mb-1 flex justify-between text-[11px]">
+                            <span style="color: var(--text-secondary);">Paper Cotton Grain</span>
+                            <span class="font-mono-tech" style="color: var(--text-primary);">{recipe.paperGrain}%</span>
+                        </div>
+                        <input
+                            type="range"
+                            min="0"
+                            max="100"
+                            value={recipe.paperGrain}
+                            class="studio-range"
+                            on:input={(e) => updateRecipe({ paperGrain: inputNum(e) })}
+                        />
+                    </div>
+                </div>
+
+            {:else if activePanel === 'exif'}
+                <div class="space-y-3">
+                    <div class="flex items-center justify-between text-xs">
+                        <span style="color: var(--text-secondary);">Show EXIF Typography</span>
+                        <input
+                            type="checkbox"
+                            checked={recipe.showExif}
+                            on:change={(e) => updateRecipe({ showExif: inputChecked(e) })}
+                        />
+                    </div>
+                    <div class="flex items-center justify-between text-xs">
+                        <span style="color: var(--text-secondary);">Show Camera Emblem</span>
+                        <input
+                            type="checkbox"
+                            checked={recipe.showLogoMark}
+                            on:change={(e) => updateRecipe({ showLogoMark: inputChecked(e) })}
+                        />
+                    </div>
+
+                    <!-- Granular EXIF Field Toggles -->
+                    {#if recipe.showExif}
+                        <div class="rounded-2xl p-3 space-y-2" style="background: var(--bg-surface);">
+                            <span class="font-mono-tech block text-[10px] uppercase tracking-[0.12em]" style="color: var(--text-tertiary);">
+                                Printed Fields
+                            </span>
+                            <div class="flex flex-wrap gap-1.5">
+                                {#each [
+                                    { key: 'showCamera', label: 'Camera', active: recipe.showCamera !== false },
+                                    { key: 'showLens', label: 'Lens', active: recipe.showLens !== false },
+                                    { key: 'showExposure', label: 'Exposure', active: recipe.showExposure !== false },
+                                    { key: 'showFilmStock', label: 'Film Stock', active: recipe.showFilmStock !== false },
+                                    { key: 'showLocation', label: 'Location', active: recipe.showLocation !== false },
+                                    { key: 'showDate', label: 'Date', active: recipe.showDate !== false },
+                                ] as field (field.key)}
+                                    <button
+                                        type="button"
+                                        data-exif-toggle={field.key}
+                                        class="rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors"
+                                        style="background: {field.active ? 'var(--accent-subtle)' : 'var(--bg-elevated)'}; color: {field.active ? 'var(--accent-text)' : 'var(--text-tertiary)'};"
+                                        on:click={() => updateRecipe({ [field.key]: !field.active })}
+                                    >
+                                        {field.label}
+                                    </button>
+                                {/each}
+                            </div>
+                        </div>
+                    {/if}
+
+                    <div class="space-y-2.5 border-t pt-3" style="border-color: var(--border-subtle);">
+                        <label class="block text-[11px]" style="color: var(--text-tertiary);">
+                            Custom Caption / Edition Note
+                            <input
+                                type="text"
+                                value={recipe.customCaption}
+                                placeholder="Optional handwritten or curatorial subtitle…"
+                                class="mt-1 w-full rounded border px-2.5 py-1.5 text-xs outline-none"
+                                style="background: var(--bg-base); border-color: var(--border-subtle); color: var(--text-primary);"
+                                on:input={(e) => updateRecipe({ customCaption: inputVal(e) })}
+                            />
+                        </label>
+                        <label class="block text-[11px]" style="color: var(--text-tertiary);">
+                            Camera Body
+                            <input
+                                type="text"
+                                bind:value={exif.camera}
+                                class="mt-1 w-full rounded border px-2.5 py-1.5 text-xs outline-none"
+                                style="background: var(--bg-base); border-color: var(--border-subtle); color: var(--text-primary);"
+                            />
+                        </label>
+                        <label class="block text-[11px]" style="color: var(--text-tertiary);">
+                            Lens
+                            <input
+                                type="text"
+                                bind:value={exif.lens}
+                                class="mt-1 w-full rounded border px-2.5 py-1.5 text-xs outline-none"
+                                style="background: var(--bg-base); border-color: var(--border-subtle); color: var(--text-primary);"
+                            />
+                        </label>
+                        <div class="grid grid-cols-2 gap-2">
+                            <label class="block text-[11px]" style="color: var(--text-tertiary);">
+                                Focal
+                                <input type="text" bind:value={exif.focalLength} class="font-mono-tech mt-1 w-full rounded border px-2 py-1 text-xs outline-none" style="background: var(--bg-base); border-color: var(--border-subtle); color: var(--text-primary);" />
+                            </label>
+                            <label class="block text-[11px]" style="color: var(--text-tertiary);">
+                                Aperture
+                                <input type="text" bind:value={exif.aperture} class="font-mono-tech mt-1 w-full rounded border px-2 py-1 text-xs outline-none" style="background: var(--bg-base); border-color: var(--border-subtle); color: var(--text-primary);" />
+                            </label>
+                            <label class="block text-[11px]" style="color: var(--text-tertiary);">
+                                Shutter
+                                <input type="text" bind:value={exif.shutter} class="font-mono-tech mt-1 w-full rounded border px-2 py-1 text-xs outline-none" style="background: var(--bg-base); border-color: var(--border-subtle); color: var(--text-primary);" />
+                            </label>
+                            <label class="block text-[11px]" style="color: var(--text-tertiary);">
+                                ISO
+                                <input type="text" bind:value={exif.iso} class="font-mono-tech mt-1 w-full rounded border px-2 py-1 text-xs outline-none" style="background: var(--bg-base); border-color: var(--border-subtle); color: var(--text-primary);" />
+                            </label>
+                        </div>
+                        <label class="block text-[11px]" style="color: var(--text-tertiary);">
+                            Film Recipe / Stock Tag
+                            <input
+                                type="text"
+                                bind:value={exif.filmStock}
+                                class="font-mono-tech mt-1 w-full rounded border px-2.5 py-1.5 text-xs outline-none"
+                                style="background: var(--bg-base); border-color: var(--border-subtle); color: var(--text-primary);"
+                            />
+                        </label>
+                    </div>
+                </div>
+
+            {:else if activePanel === 'watermark'}
+                <div class="space-y-4">
+                    <div class="grid grid-cols-2 gap-1.5">
+                        <button
+                            type="button"
+                            data-open-signature-pad
+                            class="flex items-center justify-center gap-1.5 rounded-xl border py-2.5 text-[11px] font-semibold transition-colors hover:opacity-90"
+                            style="background: var(--accent-subtle); border-color: var(--accent); color: var(--accent-text);"
+                            on:click={() => (showSignaturePad = true)}
+                        >
+                            <Feather size={13} />
+                            Draw Signature
+                        </button>
+                        <button
+                            type="button"
+                            class="flex items-center justify-center gap-1.5 rounded-xl border py-2.5 text-[11px] font-medium"
+                            style="background: var(--bg-base); border-color: var(--border-subtle); color: var(--text-primary);"
+                            on:click={() => addWatermark('signature')}
+                        >
+                            <PenTool size={13} style="color: var(--accent);" />
+                            Script Type
+                        </button>
+                        <button
+                            type="button"
+                            class="flex items-center justify-center gap-1.5 rounded-xl border py-2 text-[11px] font-medium"
+                            style="background: var(--bg-base); border-color: var(--border-subtle); color: var(--text-primary);"
+                            on:click={() => addWatermark('text')}
+                        >
+                            <Type size={13} style="color: var(--accent);" />
+                            Text Mark
+                        </button>
+                        <button
+                            type="button"
+                            class="flex items-center justify-center gap-1.5 rounded-xl border py-2 text-[11px] font-medium"
+                            style="background: var(--bg-base); border-color: var(--border-subtle); color: var(--text-primary);"
+                            on:click={() => logoInput?.click()}
+                        >
+                            <ImagePlus size={13} style="color: var(--accent);" />
+                            PNG Logo
+                        </button>
+                        <input
+                            bind:this={logoInput}
+                            type="file"
+                            accept="image/png,image/svg+xml,image/webp"
+                            class="hidden"
+                            on:change={handleLogoUpload}
+                        />
+                    </div>
+
+                    {#if recipe.watermarks.length > 0}
+                        <div class="space-y-1.5">
+                            {#each recipe.watermarks as wm (wm.id)}
+                                <div
+                                    class="flex items-center justify-between gap-2 rounded border px-2.5 py-1.5 text-xs"
+                                    style="background: {activeWm?.id === wm.id ? 'var(--accent-subtle)' : 'var(--bg-base)'}; border-color: {activeWm?.id === wm.id ? 'var(--accent)' : 'var(--border-subtle)'};"
+                                >
+                                    <button
+                                        type="button"
+                                        class="min-w-0 flex-1 truncate text-left font-medium"
+                                        style="color: var(--text-primary);"
+                                        on:click={() => (selectedWatermarkId = wm.id)}
+                                    >
+                                        {wm.text}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        style="color: var(--text-secondary);"
+                                        on:click={() => updateWatermark(wm.id, { visible: !wm.visible })}
+                                    >
+                                        {#if wm.visible}<Eye size={12} />{:else}<EyeOff size={12} />{/if}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        style="color: var(--danger);"
+                                        on:click={() => deleteWatermark(wm.id)}
+                                    >
+                                        <Trash2 size={12} />
+                                    </button>
+                                </div>
+                            {/each}
+                        </div>
+                    {/if}
+
+                    {#if activeWm}
+                        <div class="space-y-3 border-t pt-3" style="border-color: var(--border-subtle);">
+                            {#if activeWm.kind !== 'logo'}
+                                <label class="block text-[11px]" style="color: var(--text-tertiary);">
+                                    Watermark Text
+                                    <input
+                                        type="text"
+                                        value={activeWm.text}
+                                        class="mt-1 w-full rounded border px-2.5 py-1.5 text-xs outline-none"
+                                        style="background: var(--bg-base); border-color: var(--border-subtle); color: var(--text-primary);"
+                                        on:input={(e) => updateWatermark(activeWm.id, { text: inputVal(e) })}
+                                    />
+                                </label>
+                                <div class="grid grid-cols-4 gap-1">
+                                    {#each WM_FONTS as fam}
+                                        <button
+                                            type="button"
+                                            class="rounded border py-1 text-[10.5px] capitalize"
+                                            style="background: {activeWm.fontFamily === fam ? 'var(--accent-subtle)' : 'var(--bg-base)'}; border-color: {activeWm.fontFamily === fam ? 'var(--accent)' : 'var(--border-subtle)'}; color: var(--text-primary);"
+                                            on:click={() => updateWatermark(activeWm.id, { fontFamily: fam })}
+                                        >
+                                            {fam}
+                                        </button>
+                                    {/each}
+                                </div>
+                                <div class="flex items-center justify-between text-xs">
+                                    <span style="color: var(--text-secondary);">Ink Color</span>
+                                    <input
+                                        type="color"
+                                        value={activeWm.color}
+                                        on:input={(e) => updateWatermark(activeWm.id, { color: inputVal(e) })}
+                                    />
+                                </div>
+                            {/if}
+
+                            <div>
+                                <div class="mb-1 flex justify-between text-[11px]">
+                                    <span style="color: var(--text-secondary);">Scale</span>
+                                    <span class="font-mono-tech" style="color: var(--text-primary);">{Math.round(activeWm.scale * 100)}%</span>
+                                </div>
+                                <input
+                                    type="range"
+                                    min="0.3"
+                                    max="2.5"
+                                    step="0.05"
+                                    value={activeWm.scale}
+                                    class="studio-range"
+                                    on:input={(e) => updateWatermark(activeWm.id, { scale: inputNum(e) })}
+                                />
+                            </div>
+                            <div>
+                                <div class="mb-1 flex justify-between text-[11px]">
+                                    <span style="color: var(--text-secondary);">Opacity</span>
+                                    <span class="font-mono-tech" style="color: var(--text-primary);">{Math.round(activeWm.opacity * 100)}%</span>
+                                </div>
+                                <input
+                                    type="range"
+                                    min="0.1"
+                                    max="1"
+                                    step="0.02"
+                                    value={activeWm.opacity}
+                                    class="studio-range"
+                                    on:input={(e) => updateWatermark(activeWm.id, { opacity: inputNum(e) })}
+                                />
+                            </div>
+                            <div>
+                                <div class="mb-1 flex justify-between text-[11px]">
+                                    <span style="color: var(--text-secondary);">Angle</span>
+                                    <span class="font-mono-tech" style="color: var(--text-primary);">{activeWm.rotation}°</span>
+                                </div>
+                                <input
+                                    type="range"
+                                    min="-45"
+                                    max="45"
+                                    step="1"
+                                    value={activeWm.rotation}
+                                    class="studio-range"
+                                    on:input={(e) => updateWatermark(activeWm.id, { rotation: inputNum(e) })}
+                                />
+                            </div>
+                        </div>
+                    {:else}
+                        <p class="py-4 text-center text-xs" style="color: var(--text-tertiary);">
+                            Add a typography watermark, artist signature, or transparent PNG studio logo above.
+                        </p>
+                    {/if}
+                </div>
+
+            {:else}
+                <!-- Reusable Frame Presets -->
+                <div class="space-y-3">
+                    <button
+                        type="button"
+                        class="flex w-full items-center justify-center gap-1.5 rounded-lg border py-2 text-xs font-medium"
+                        style="border-color: var(--accent); background: var(--accent-subtle); color: var(--accent-text);"
+                        on:click={saveCurrentAsPreset}
+                    >
+                        <Plus size={13} /> Save Current Frame Preset
+                    </button>
+
+                    <div class="space-y-1.5">
+                        {#each $savedFramePresets as preset (preset.id)}
+                            <div
+                                class="flex items-center justify-between gap-2 rounded-lg border p-2.5"
+                                style="background: var(--bg-base); border-color: var(--border-subtle);"
+                            >
+                                <button
+                                    type="button"
+                                    class="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                                    on:click={() => {
+                                        activeFrameRecipe.set(JSON.parse(JSON.stringify(preset)));
+                                        pushToast(`Applied "${preset.name}"`, 'success');
+                                    }}
+                                >
+                                    <Bookmark size={13} style="color: var(--accent);" />
+                                    <div class="min-w-0">
+                                        <div class="truncate text-xs font-medium" style="color: var(--text-primary);">{preset.name}</div>
+                                        <div class="font-mono-tech text-[10px]" style="color: var(--text-tertiary);">
+                                            {preset.template} · {preset.watermarks.length} watermark(s)
+                                        </div>
+                                    </div>
+                                </button>
+                                <button
+                                    type="button"
+                                    class="p-1 opacity-60 hover:opacity-100"
+                                    style="color: var(--danger);"
+                                    on:click={() => savedFramePresets.update((l) => l.filter((x) => x.id !== preset.id))}
+                                >
+                                    <Trash2 size={12} />
+                                </button>
+                            </div>
+                        {/each}
+                    </div>
+                </div>
+            {/if}
+        </div>
+    </aside>
+
+    <SignaturePadModal
+        bind:open={showSignaturePad}
+        defaultInk={recipe.inkColor}
+        on:close={() => (showSignaturePad = false)}
+        on:commit={handleSignatureCommit}
+    />
+</div>

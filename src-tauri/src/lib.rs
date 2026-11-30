@@ -64,15 +64,17 @@ pub fn run() {
             commands::save_edited_photo,
             commands::save_edit_params,
             commands::load_edit_params,
-            // Image processing (LightCraft engine)
+            // Image processing (LightCraft v0.21 engine via galleria-core)
             develop::load_editor_source,
             develop::unload_editor_source,
             develop::process_image,
+            develop::process_image_binary,
             develop::compute_histogram,
             develop::auto_enhance,
             develop::export_image,
             develop::write_xmp_sidecar,
             develop::read_xmp_sidecar,
+            develop::import_lightroom_catalog,
             // Performance & streaming
             commands::scan_directory,
             commands::get_system_info,

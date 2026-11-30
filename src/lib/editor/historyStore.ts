@@ -4,7 +4,7 @@
  * Each adjustment change is recorded after 800ms debounce.
  * Snapshots are named user checkpoints.
  */
-import { writable, get } from 'svelte/store';
+import { writable, derived, get } from 'svelte/store';
 import { type AdjustmentState, cloneAdjustments, defaultAdjustments } from '../editing/adjustments';
 
 export interface HistoryEntry {
@@ -132,6 +132,53 @@ export function deleteSnapshot(id: number): void {
     snapshots.update(s => s.filter(snap => snap.id !== id));
 }
 
+export const canUndo = derived(
+    [historyEntries, currentHistoryIndex],
+    ([$entries, $idx]) => $entries.length > 0 && $idx > 0,
+);
+
+export const canRedo = derived(
+    [historyEntries, currentHistoryIndex],
+    ([$entries, $idx]) => $idx < $entries.length - 1,
+);
+
+export function initHistory(initial: AdjustmentState): void {
+    resetHistory();
+    historyEntries.set([
+        {
+            id: ++entryCounter,
+            label: 'Opened Photograph',
+            adjustments: cloneAdjustments(initial),
+            timestamp: Date.now(),
+        },
+    ]);
+    currentHistoryIndex.set(0);
+}
+
+export function pushHistory(adjustments: AdjustmentState, label: string): void {
+    const entries = get(historyEntries);
+    const idx = get(currentHistoryIndex);
+    const trimmed = idx >= 0 ? entries.slice(0, idx + 1) : entries;
+    let next = [
+        ...trimmed,
+        {
+            id: ++entryCounter,
+            label,
+            adjustments: cloneAdjustments(adjustments),
+            timestamp: Date.now(),
+        },
+    ];
+    if (next.length > MAX_HISTORY) {
+        next = next.slice(next.length - MAX_HISTORY);
+    }
+    historyEntries.set(next);
+    currentHistoryIndex.set(next.length - 1);
+}
+
+export const undoHistory = historyUndo;
+export const redoHistory = historyRedo;
+export const clearHistory = resetHistory;
+
 /**
  * Reset all history (new photo or session)
  */
@@ -143,3 +190,4 @@ export function resetHistory(): void {
     snapshotCounter = 0;
     if (debounceTimer) clearTimeout(debounceTimer);
 }
+

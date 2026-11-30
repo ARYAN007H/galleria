@@ -3,25 +3,21 @@ import { svelte } from "@sveltejs/vite-plugin-svelte";
 
 import svelteConfig from "./svelte.config.js";
 
+const isTauri = Boolean(process.env.TAURI_ENV_PLATFORM || process.env.TAURI_DEV_HOST);
+
 // https://vitejs.dev/config/
 export default defineConfig(async () => ({
     plugins: [svelte(svelteConfig)],
     build: {
-        target: 'esnext',
+        target: "esnext",
     },
 
-    // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
-    //
-    // 1. prevent vite from obscuring rust errors
+    // Prevent Vite from obscuring Rust compiler errors during `tauri dev`
     clearScreen: false,
-    // 2. tauri expects a fixed port, fail if that port is not available
+    // Fixed port 1420 for Tauri desktop dev, port 3000 for browser preview
     server: {
-        port: 1420,
-        strictPort: true,
-        host: true || await internalIpV4(),
+        port: isTauri ? 1420 : 3000,
+        strictPort: isTauri,
+        host: "0.0.0.0",
     },
 }));
-
-function internalIpV4() {
-    return "0.0.0.0";
-}

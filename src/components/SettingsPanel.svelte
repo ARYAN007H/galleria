@@ -1,1437 +1,323 @@
 <script lang="ts">
-    import { icons } from "../lib/icons";
-    import { check } from "@tauri-apps/plugin-updater";
-    import { 
+    import {
         appSettings,
-        showSettings,
         updateSettings,
-        folders,
-        type ExpressiveTier,
-    } from "../lib/store";
-    import type { AccentColor, ColorPalette } from "../lib/store";
+        showSettings,
+        showLibraryManager,
+        showOnboarding,
+        invokeCommand,
+        isTauri,
+        pickFile,
+        saveCustomPreset,
+        sourceDirectories,
+        albums,
+        pushToast,
+        type AccentColor,
+        type ColorPalette,
+    } from '../lib/store';
+    import { applyDevelopSettings, isDevelopSettings } from '../lib/editing/developSettings';
+    import { X, Sun, Moon, FolderArchive, FolderPlus, Compass, Check } from 'lucide-svelte';
 
-    type SettingsTab = "general" | "appearance" | "library" | "shortcuts";
+    const PALETTES: Array<{
+        id: ColorPalette;
+        label: string;
+        swatchLight: string;
+        swatchLightSurface: string;
+        swatchDark: string;
+        swatchDarkSurface: string;
+    }> = [
+        { id: 'default', label: 'Pure', swatchLight: '#F6F7FB', swatchLightSurface: '#ECEFF6', swatchDark: '#0E1015', swatchDarkSurface: '#1D212C' },
+        { id: 'lavender', label: 'Lavender', swatchLight: '#EFEAF9', swatchLightSurface: '#D6CAF0', swatchDark: '#131020', swatchDarkSurface: '#332C52' },
+        { id: 'sage', label: 'Sage', swatchLight: '#E8F2EC', swatchLightSurface: '#C8DFD2', swatchDark: '#0D1612', swatchDarkSurface: '#294036' },
+        { id: 'coral', label: 'Coral', swatchLight: '#F9ECE7', swatchLightSurface: '#E9CBC0', swatchDark: '#1A1110', swatchDarkSurface: '#422D29' },
+        { id: 'ocean', label: 'Ocean', swatchLight: '#E6F0FA', swatchLightSurface: '#C4DBF3', swatchDark: '#0C141F', swatchDarkSurface: '#253A56' },
+        { id: 'mauve', label: 'Mauve', swatchLight: '#F6EBF1', swatchLightSurface: '#E3C6D7', swatchDark: '#191016', swatchDarkSurface: '#432C3C' },
+    ];
 
-    function tierFromValue(v: string): ExpressiveTier {
-        return v as ExpressiveTier;
+    const ACCENTS: Array<{ id: AccentColor; label: string; hex: string }> = [
+        { id: 'blue', label: 'Cobalt', hex: '#0A66FF' },
+        { id: 'indigo', label: 'Indigo', hex: '#4F46E5' },
+        { id: 'purple', label: 'Violet', hex: '#7C3AED' },
+        { id: 'teal', label: 'Teal', hex: '#0D8A7D' },
+        { id: 'green', label: 'Sage', hex: '#1E8E5A' },
+        { id: 'amber', label: 'Brass', hex: '#C9A25B' },
+    ];
+
+    let isImporting = false;
+    let fileInputEl: HTMLInputElement;
+
+    async function handleCatalogImport() {
+        if (!isTauri) {
+            fileInputEl?.click();
+            return;
+        }
+        isImporting = true;
+        try {
+            const selectedPath = await pickFile('Select XMP Sidecar or Recipe JSON', [
+                { name: 'Develop Sidecars & Recipes', extensions: ['xmp', 'json'] },
+            ]);
+            if (!selectedPath) return;
+
+            const res = await invokeCommand<{ imported_photos: number; imported_presets: number; warnings: string[] }>(
+                'import_lightroom_catalog',
+                { archivePath: selectedPath, archive_path: selectedPath },
+            );
+            const total = (res?.imported_presets ?? 0) + (res?.imported_photos ?? 0);
+            if (total > 0) {
+                pushToast(
+                    `Imported ${res.imported_presets} develop recipe${res.imported_presets === 1 ? '' : 's'}`,
+                    'success',
+                );
+            } else {
+                pushToast(res?.warnings?.[0] || 'No develop recipes were found in the selected file.', 'info');
+            }
+        } catch (err) {
+            const msg = typeof err === 'string' ? err : err instanceof Error ? err.message : 'Catalog import failed';
+            pushToast(msg, 'warning');
+        } finally {
+            isImporting = false;
+        }
     }
-    let activeTab: SettingsTab = "general";
 
-    function close() {
-        showSettings.set(false);
-    }
+    async function handleBrowserRecipeFile(e: Event) {
+        const input = e.currentTarget as HTMLInputElement;
+        const file = input.files?.[0];
+        input.value = '';
+        if (!file) return;
 
-    function handleOverlayClick(e: MouseEvent) {
-        if (e.target === e.currentTarget) close();
+        isImporting = true;
+        try {
+            const text = await file.text();
+            if (file.name.toLowerCase().endsWith('.json')) {
+                const parsed = JSON.parse(text);
+                if (isDevelopSettings(parsed)) {
+                    const adj = applyDevelopSettings(parsed);
+                    saveCustomPreset(file.name.replace(/\.json$/i, ''), adj);
+                } else {
+                    pushToast('JSON file is not a LightCraft develop recipe.', 'warning');
+                }
+            } else {
+                pushToast('XMP sidecar parsing requires the Galleria desktop app.', 'info');
+            }
+        } catch {
+            pushToast('Could not parse the selected recipe file.', 'error');
+        } finally {
+            isImporting = false;
+        }
     }
 
     function handleKeydown(e: KeyboardEvent) {
-        if (e.key === "Escape") close();
-    }
-
-    const tabs: { id: SettingsTab; label: string; icon: string }[] = [
-        { id: "general", label: "General", icon: icons.settings },
-        { id: "appearance", label: "Appearance", icon: icons.sun },
-        { id: "library", label: "Library", icon: icons.folder },
-        { id: "shortcuts", label: "Shortcuts", icon: icons.info },
-    ];
-
-    const accentColors: { id: AccentColor; label: string; color: string }[] = [
-        { id: "blue", label: "Blue", color: "#3b82f6" },
-        { id: "purple", label: "Purple", color: "#8b5cf6" },
-        { id: "pink", label: "Pink", color: "#ec4899" },
-        { id: "red", label: "Red", color: "#ef4444" },
-        { id: "orange", label: "Orange", color: "#f97316" },
-        { id: "green", label: "Green", color: "#22c55e" },
-        { id: "teal", label: "Teal", color: "#14b8a6" },
-        { id: "indigo", label: "Indigo", color: "#6366f1" },
-    ];
-
-    const colorPalettes: {
-        id: ColorPalette;
-        label: string;
-        colors: [string, string, string];
-    }[] = [
-        {
-            id: "default",
-            label: "Default",
-            colors: ["#3b82f6", "#3E4759", "#51405E"],
-        },
-        {
-            id: "lavender",
-            label: "Lavender",
-            colors: ["#C9B3FF", "#4A4458", "#EFB8C8"],
-        },
-        {
-            id: "mauve",
-            label: "Mauve",
-            colors: ["#FFB1C8", "#5B3F47", "#F0BD94"],
-        },
-        {
-            id: "sage",
-            label: "Sage",
-            colors: ["#A0D5B1", "#364B40", "#A6CDDD"],
-        },
-        {
-            id: "coral",
-            label: "Coral",
-            colors: ["#FFB4A8", "#5D3F3B", "#DDBF7E"],
-        },
-        {
-            id: "ocean",
-            label: "Ocean",
-            colors: ["#8ECFF2", "#364954", "#CABED0"],
-        },
-    ];
-
-    function toggleFolderHidden(folder: string) {
-        const hidden = [...$appSettings.hiddenFolders];
-        const idx = hidden.indexOf(folder);
-        if (idx >= 0) {
-            hidden.splice(idx, 1);
-        } else {
-            hidden.push(folder);
-        }
-        updateSettings({ hiddenFolders: hidden });
-    }
-
-    function toggleFolderPinned(folder: string) {
-        const pinned = [...$appSettings.pinnedFolders];
-        const idx = pinned.indexOf(folder);
-        if (idx >= 0) {
-            pinned.splice(idx, 1);
-        } else {
-            pinned.push(folder);
-        }
-        updateSettings({ pinnedFolders: pinned });
-    }
-
-    function isFolderHidden(folder: string): boolean {
-        return $appSettings.hiddenFolders.includes(folder);
-    }
-
-    function isFolderPinned(folder: string): boolean {
-        return $appSettings.pinnedFolders.includes(folder);
-    }
-
-    let updateStatus = "";
-    let isCheckingUpdate = false;
-    
-    async function checkForUpdates() {
-        if (isCheckingUpdate) return;
-        isCheckingUpdate = true;
-        updateStatus = "Checking for updates...";
-        try {
-            const update = await check();
-            if (update) {
-                updateStatus = `Downloading v${update.version}...`;
-                await update.downloadAndInstall();
-                updateStatus = "Update installed! Please restart the app.";
-            } else {
-                updateStatus = "You are on the latest version.";
-            }
-        } catch (e) {
-            updateStatus = "Failed to update: " + e;
-        }
-        isCheckingUpdate = false;
-        
-        setTimeout(() => {
-            if (updateStatus === "You are on the latest version." || updateStatus.startsWith("Failed")) {
-                updateStatus = "";
-            }
-        }, 3000);
+        if ($showSettings && e.key === 'Escape') showSettings.set(false);
     }
 </script>
 
 <svelte:window on:keydown={handleKeydown} />
 
-<!-- svelte-ignore a11y-click-events-have-key-events -->
-<!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
-<div
-    class="settings-overlay"
-    on:click={handleOverlayClick}
-    role="dialog"
-    aria-label="Settings"
->
-    <div class="settings-panel">
-        <!-- Sidebar tabs -->
-        <div class="settings-sidebar">
-            <h2 class="settings-title">Settings</h2>
-            <nav class="tab-nav">
-                {#each tabs as tab}
-                    <button
-                        class="tab-btn"
-                        class:active={activeTab === tab.id}
-                        on:click={() => (activeTab = tab.id)}
-                    >
-                        <span class="tab-icon">{@html tab.icon}</span>
-                        <span>{tab.label}</span>
-                    </button>
-                {/each}
-            </nav>
-            <div class="settings-sidebar-footer">
-                <span class="version">Galleria Expressive v0.1.0</span>
-            </div>
-        </div>
-
-        <!-- Content -->
-        <div class="settings-content">
-            <div class="content-header">
-                <h3>{tabs.find((t) => t.id === activeTab)?.label}</h3>
-                <button class="close-btn" on:click={close} title="Close">
-                    {@html icons.close}
+{#if $showSettings}
+    <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-noninteractive-element-interactions -->
+    <div
+        class="fixed inset-0 z-[980] flex items-center justify-center bg-black/45 p-3 backdrop-blur-md sm:p-4"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Settings"
+        on:click|self={() => showSettings.set(false)}
+    >
+        <div
+            class="flex max-h-[88vh] w-full max-w-md flex-col overflow-hidden rounded-[28px] border shadow-2xl"
+            style="background: var(--bg-elevated); border-color: var(--border-subtle);"
+        >
+            <header class="flex items-center justify-between px-5 pb-2 pt-5 sm:px-6">
+                <h2 class="font-display text-lg font-semibold tracking-tight" style="color: var(--text-primary);">
+                    Appearance &amp; Library
+                </h2>
+                <button
+                    type="button"
+                    class="flex h-8 w-8 items-center justify-center rounded-full transition-colors"
+                    style="background: var(--bg-surface); color: var(--text-secondary);"
+                    aria-label="Close Settings"
+                    on:click={() => showSettings.set(false)}
+                >
+                    <X size={16} />
                 </button>
-            </div>
+            </header>
 
-            <div class="content-body">
-                <!-- ═══════ GENERAL TAB ═══════ -->
-                {#if activeTab === "general"}
-                    <div class="settings-group">
-                        <h4 class="group-title">Gallery</h4>
-
-                        <div class="setting-row">
-                            <div class="setting-info">
-                                <span class="setting-icon"
-                                    >{@html icons.grid}</span
-                                >
-                                <div>
-                                    <p class="setting-label">Grid Density</p>
-                                    <p class="setting-desc">
-                                        Default zoom level for the photo grid
-                                    </p>
-                                </div>
+            <div class="space-y-5 overflow-y-auto px-5 pb-6 pt-3 sm:px-6">
+                <!-- Light / Dark Mode -->
+                <section>
+                    <h3 class="mb-2.5 text-[11px] font-semibold uppercase tracking-wider" style="color: var(--text-tertiary);">
+                        Theme
+                    </h3>
+                    <div class="grid grid-cols-2 gap-2.5">
+                        <button
+                            type="button"
+                            class="flex items-center gap-3 rounded-2xl border p-3.5 text-left transition-all"
+                            style="background: {$appSettings.theme === 'light' ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; border-color: {$appSettings.theme === 'light' ? 'var(--accent)' : 'transparent'};"
+                            on:click={() => updateSettings({ theme: 'light' })}
+                        >
+                            <Sun size={18} style="color: var(--accent);" />
+                            <div>
+                                <div class="text-xs font-semibold" style="color: var(--text-primary);">Light</div>
+                                <div class="text-[11px]" style="color: var(--text-tertiary);">Airy gallery</div>
                             </div>
-                            <div class="density-control">
-                                <input
-                                    type="range"
-                                    min="1"
-                                    max="5"
-                                    value={$appSettings.gridZoom}
-                                    on:input={(e) =>
-                                        updateSettings({
-                                            gridZoom: parseInt(
-                                                e.currentTarget.value,
-                                            ),
-                                        })}
-                                    class="density-slider"
-                                />
-                                <span class="density-label"
-                                    >{$appSettings.gridZoom}</span
-                                >
+                        </button>
+                        <button
+                            type="button"
+                            class="flex items-center gap-3 rounded-2xl border p-3.5 text-left transition-all"
+                            style="background: {$appSettings.theme === 'dark' ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; border-color: {$appSettings.theme === 'dark' ? 'var(--accent)' : 'transparent'};"
+                            on:click={() => updateSettings({ theme: 'dark' })}
+                        >
+                            <Moon size={18} style="color: var(--accent);" />
+                            <div>
+                                <div class="text-xs font-semibold" style="color: var(--text-primary);">Dark</div>
+                                <div class="text-[11px]" style="color: var(--text-tertiary);">Midnight studio</div>
                             </div>
-                        </div>
-
-                        <div class="setting-row">
-                            <div class="setting-info">
-                                <span class="setting-icon"
-                                    >{@html icons.image}</span
-                                >
-                                <div>
-                                    <p class="setting-label">
-                                        Filmstrip Scroll
-                                    </p>
-                                    <p class="setting-desc">
-                                        Scroll filmstrip with mouse wheel in
-                                        detail view
-                                    </p>
-                                </div>
-                            </div>
-                            <label class="toggle-switch">
-                                <input
-                                    type="checkbox"
-                                    checked={$appSettings.filmstripScrollEnabled}
-                                    on:change={(e) =>
-                                        updateSettings({
-                                            filmstripScrollEnabled:
-                                                e.currentTarget.checked,
-                                        })}
-                                />
-                                <span class="toggle-track">
-                                    <span class="toggle-thumb"></span>
-                                </span>
-                            </label>
-                        </div>
-
-                        <div class="setting-row">
-                            <div class="setting-info">
-                                <span class="setting-icon"
-                                    >{@html icons.sidebar}</span
-                                >
-                                <div>
-                                    <p class="setting-label">Sidebar</p>
-                                    <p class="setting-desc">
-                                        Show the navigation sidebar
-                                    </p>
-                                </div>
-                            </div>
-                            <label class="toggle-switch">
-                                <input
-                                    type="checkbox"
-                                    checked={$appSettings.showSidebar}
-                                    on:change={(e) =>
-                                        updateSettings({
-                                            showSidebar:
-                                                e.currentTarget.checked,
-                                        })}
-                                />
-                                <span class="toggle-track">
-                                    <span class="toggle-thumb"></span>
-                                </span>
-                            </label>
-                        </div>
-
-                        <div class="setting-row column">
-                            <div class="setting-info">
-                                <span class="setting-icon">{@html icons.settings}</span>
-                                <div>
-                                    <p class="setting-label">Expressive Tier</p>
-                                    <p class="setting-desc">
-                                        Visual quality vs performance (auto-set for 8GB RAM)
-                                    </p>
-                                </div>
-                            </div>
-                            <select
-                                class="tier-select"
-                                value={$appSettings.expressiveTier}
-                                on:change={(e) =>
-                                    updateSettings({
-                                        expressiveTier: tierFromValue(e.currentTarget.value),
-                                        tierAutoDetected: false,
-                                    })}
-                            >
-                                <option value="essential">Essential — fastest</option>
-                                <option value="balanced">Balanced — recommended</option>
-                                <option value="full">Full — cinematic</option>
-                            </select>
-                        </div>
-
-                        <div class="setting-row">
-                            <div class="setting-info">
-                                <span class="setting-icon"
-                                    >{@html icons.settings}</span
-                                >
-                                <div>
-                                    <p class="setting-label">Performance Mode</p>
-                                    <p class="setting-desc">
-                                        Reduces animations for smoother experience on lower-end hardware
-                                    </p>
-                                    {#if $appSettings.performanceModeAuto}
-                                        <span class="perf-chip">Auto-enabled</span>
-                                    {:else if $appSettings.performanceMode}
-                                        <span class="perf-chip manual">Manual</span>
-                                    {/if}
-                                </div>
-                            </div>
-                            <label class="toggle-switch">
-                                <input
-                                    type="checkbox"
-                                    checked={$appSettings.performanceMode}
-                                    on:change={(e) =>
-                                        updateSettings({
-                                            performanceMode: e.currentTarget.checked,
-                                            performanceModeAuto: false,
-                                        })}
-                                />
-                                <span class="toggle-track">
-                                    <span class="toggle-thumb"></span>
-                                </span>
-                            </label>
-                        </div>
-
-                        <div class="setting-row">
-                            <div class="setting-info">
-                                <span class="setting-icon">{@html icons.settings}</span>
-                                <div>
-                                    <p class="setting-label">Software Update</p>
-                                    <p class="setting-desc">Check for and automatically install the latest OTA releases</p>
-                                    {#if updateStatus}
-                                        <span class="perf-chip manual" style="margin-top: 4px; background: var(--md-sys-color-primary-container); color: var(--md-sys-color-on-primary-container)">{updateStatus}</span>
-                                    {/if}
-                                </div>
-                            </div>
-                            <button 
-                                class="tab-btn" 
-                                style="background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); padding: 8px 16px; border-radius: 8px;"
-                                on:click={checkForUpdates}
-                                disabled={isCheckingUpdate}
-                            >
-                                {isCheckingUpdate ? "Checking..." : "Check"}
-                            </button>
-                        </div>
+                        </button>
                     </div>
+                </section>
 
-                    <div class="settings-group">
-                        <h4 class="group-title">Sidebar Folders</h4>
-                        <div class="setting-row">
-                            <div class="setting-info">
-                                <span class="setting-icon"
-                                    >{@html icons.folder}</span
-                                >
-                                <div>
-                                    <p class="setting-label">
-                                        Max Visible Folders
-                                    </p>
-                                    <p class="setting-desc">
-                                        How many folders to show in the sidebar
-                                    </p>
-                                </div>
-                            </div>
-                            <div class="density-control">
-                                <input
-                                    type="range"
-                                    min="3"
-                                    max="20"
-                                    value={$appSettings.maxVisibleFolders}
-                                    on:input={(e) =>
-                                        updateSettings({
-                                            maxVisibleFolders: parseInt(
-                                                e.currentTarget.value,
-                                            ),
-                                        })}
-                                    class="density-slider"
-                                />
-                                <span class="density-label"
-                                    >{$appSettings.maxVisibleFolders}</span
-                                >
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- ═══════ APPEARANCE TAB ═══════ -->
-                {:else if activeTab === "appearance"}
-                    <div class="settings-group">
-                        <h4 class="group-title">Theme</h4>
-                        <div class="setting-row">
-                            <div class="setting-info">
-                                <span class="setting-icon">
-                                    {@html $appSettings.theme === "dark"
-                                        ? icons.moon
-                                        : icons.sun}
-                                </span>
-                                <div>
-                                    <p class="setting-label">Color Mode</p>
-                                    <p class="setting-desc">
-                                        Switch between light and dark
-                                    </p>
-                                </div>
-                            </div>
-                            <div class="theme-toggle">
-                                <button
-                                    class="theme-option"
-                                    class:active={$appSettings.theme ===
-                                        "light"}
-                                    on:click={() =>
-                                        updateSettings({ theme: "light" })}
-                                >
-                                    <span>{@html icons.sun}</span> Light
-                                </button>
-                                <button
-                                    class="theme-option"
-                                    class:active={$appSettings.theme === "dark"}
-                                    on:click={() =>
-                                        updateSettings({ theme: "dark" })}
-                                >
-                                    <span>{@html icons.moon}</span> Dark
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="settings-group">
-                        <h4 class="group-title">Color Palette</h4>
-                        <p class="group-desc">
-                            Choose a coordinated M3 Expressive color scheme
-                        </p>
-                        <div class="palette-grid">
-                            {#each colorPalettes as palette}
-                                <button
-                                    class="palette-card"
-                                    class:active={$appSettings.colorPalette ===
-                                        palette.id}
-                                    on:click={() =>
-                                        updateSettings({
-                                            colorPalette: palette.id,
-                                        })}
-                                    title={palette.label}
-                                >
-                                    <div class="palette-dots">
-                                        {#each palette.colors as color}
-                                            <span
-                                                class="palette-dot"
-                                                style="background: {color}"
-                                            ></span>
-                                        {/each}
-                                    </div>
-                                    <span class="palette-name"
-                                        >{palette.label}</span
-                                    >
-                                    {#if $appSettings.colorPalette === palette.id}
-                                        <div class="palette-check">
-                                            <svg
-                                                width="14"
-                                                height="14"
-                                                viewBox="0 0 24 24"
-                                                fill="currentColor"
-                                            >
-                                                <path
-                                                    d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z"
-                                                />
-                                            </svg>
-                                        </div>
-                                    {/if}
-                                </button>
-                            {/each}
-                        </div>
-                    </div>
-
-                    {#if $appSettings.colorPalette === "default"}
-                        <div class="settings-group">
-                            <h4 class="group-title">Accent Color</h4>
-                            <div class="accent-grid">
-                                {#each accentColors as accent}
-                                    <button
-                                        class="accent-swatch"
-                                        class:active={$appSettings.accentColor ===
-                                            accent.id}
-                                        on:click={() =>
-                                            updateSettings({
-                                                accentColor: accent.id,
-                                            })}
-                                        title={accent.label}
-                                    >
-                                        <span
-                                            class="swatch-circle"
-                                            style="background: {accent.color}"
-                                        >
-                                            {#if $appSettings.accentColor === accent.id}
-                                                <svg
-                                                    width="12"
-                                                    height="12"
-                                                    viewBox="0 0 24 24"
-                                                    fill="white"
-                                                >
-                                                    <path
-                                                        d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z"
-                                                    />
-                                                </svg>
-                                            {/if}
-                                        </span>
-                                        <span class="swatch-label"
-                                            >{accent.label}</span
-                                        >
-                                    </button>
-                                {/each}
-                            </div>
-                        </div>
-                    {/if}
-
-                    <div class="settings-group">
-                        <h4 class="group-title">Layout Mode</h4>
-                        <div class="layout-cards">
+                <!-- Material 3 Expressive Surface Tonal Palette -->
+                <section>
+                    <h3 class="mb-2.5 text-[11px] font-semibold uppercase tracking-wider" style="color: var(--text-tertiary);">
+                        Tonal Surface
+                    </h3>
+                    <div class="grid grid-cols-3 gap-2">
+                        {#each PALETTES as pal (pal.id)}
+                            {@const active = $appSettings.colorPalette === pal.id}
+                            {@const bgTone = $appSettings.theme === 'dark' ? pal.swatchDark : pal.swatchLight}
+                            {@const surfTone = $appSettings.theme === 'dark' ? pal.swatchDarkSurface : pal.swatchLightSurface}
                             <button
-                                class="layout-card"
-                                class:active={$appSettings.layoutMode ===
-                                    "compact"}
-                                on:click={() =>
-                                    updateSettings({ layoutMode: "compact" })}
+                                type="button"
+                                data-palette-option={pal.id}
+                                class="flex items-center gap-2.5 rounded-2xl border px-3 py-2.5 text-left text-xs font-medium transition-all"
+                                style="background: {active ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; border-color: {active ? 'var(--accent)' : 'transparent'}; color: var(--text-primary);"
+                                on:click={() => updateSettings({ colorPalette: pal.id })}
                             >
-                                <span class="layout-card-icon"
-                                    >{@html icons.grid}</span
+                                <span
+                                    class="relative flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-full border border-black/15 shadow-inner"
+                                    style="background: linear-gradient(135deg, {bgTone} 48%, {surfTone} 52%);"
                                 >
-                                <span class="layout-card-name">Compact</span>
-                                <span class="layout-card-desc"
-                                    >Dense grid, minimal spacing</span
-                                >
+                                    {#if active}
+                                        <Check size={11} style="color: var(--accent);" strokeWidth={3} />
+                                    {/if}
+                                </span>
+                                <span class="truncate text-[11.5px]">{pal.label}</span>
                             </button>
+                        {/each}
+                    </div>
+                </section>
+
+                <!-- Accent Swatches -->
+                <section>
+                    <h3 class="mb-2.5 text-[11px] font-semibold uppercase tracking-wider" style="color: var(--text-tertiary);">
+                        Accent
+                    </h3>
+                    <div class="flex flex-wrap gap-2">
+                        {#each ACCENTS as a (a.id)}
+                            {@const active = $appSettings.accentColor === a.id}
                             <button
-                                class="layout-card"
-                                class:active={$appSettings.layoutMode ===
-                                    "default"}
-                                on:click={() =>
-                                    updateSettings({ layoutMode: "default" })}
+                                type="button"
+                                class="flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium transition-all"
+                                style="background: {active ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; border-color: {active ? a.hex : 'transparent'}; color: var(--text-primary);"
+                                on:click={() => updateSettings({ accentColor: a.id })}
                             >
-                                <span class="layout-card-icon"
-                                    >{@html icons.grid}</span
-                                >
-                                <span class="layout-card-name">Default</span>
-                                <span class="layout-card-desc"
-                                    >Standard layout with sidebar</span
-                                >
+                                <span class="h-3 w-3 rounded-full" style="background: {a.hex};" />
+                                {a.label}
                             </button>
-                            <button
-                                class="layout-card"
-                                class:active={$appSettings.layoutMode ===
-                                    "expressive"}
-                                on:click={() =>
-                                    updateSettings({
-                                        layoutMode: "expressive",
-                                    })}
-                            >
-                                <span class="layout-card-icon"
-                                    >{@html icons.image}</span
-                                >
-                                <span class="layout-card-name">Expressive</span>
-                                <span class="layout-card-desc"
-                                    >Immersive full-screen experience</span
-                                >
-                            </button>
-                        </div>
+                        {/each}
                     </div>
+                </section>
 
-                    <!-- ═══════ LIBRARY TAB ═══════ -->
-                {:else if activeTab === "library"}
-                    <div class="settings-group">
-                        <h4 class="group-title">Manage Folders</h4>
-                        <p class="group-desc">
-                            Toggle visibility and pin your favorite folders.
-                            Hidden folders won't appear in the sidebar. Pinned
-                            folders appear at the top.
-                        </p>
+                <!-- Photo-Adaptive M3 Expressive Tinting -->
+                <section class="flex items-center justify-between rounded-2xl p-4" style="background: var(--bg-surface);">
+                    <div class="pr-3">
+                        <div class="text-xs font-semibold" style="color: var(--text-primary);">Dynamic Photo Accent</div>
+                        <div class="text-[11px]" style="color: var(--text-tertiary);">
+                            Adapt Material 3 accent &amp; glow to active photograph in Detail &amp; Exhibition
+                        </div>
+                    </div>
+                    <button
+                        type="button"
+                        role="switch"
+                        aria-checked={$appSettings.dynamicPhotoTint}
+                        data-toggle-dynamic-tint
+                        class="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors"
+                        style="background: {$appSettings.dynamicPhotoTint ? 'var(--accent)' : 'var(--border-strong)'};"
+                        on:click={() => updateSettings({ dynamicPhotoTint: !$appSettings.dynamicPhotoTint })}
+                    >
+                        <span
+                            class="inline-block h-4 w-4 rounded-full bg-white shadow transition-transform"
+                            style="transform: translateX({$appSettings.dynamicPhotoTint ? '22px' : '4px'});"
+                        />
+                    </button>
+                </section>
 
-                        {#if $folders.length > 0}
-                            <div class="folder-management">
-                                {#each $folders as folder}
-                                    <div
-                                        class="folder-row"
-                                        class:hidden-folder={isFolderHidden(
-                                            folder,
-                                        )}
-                                    >
-                                        <span class="folder-icon"
-                                            >{@html icons.folder}</span
-                                        >
-                                        <span class="folder-name truncate"
-                                            >{folder.split("/").pop() ||
-                                                folder}</span
-                                        >
-                                        <div class="folder-actions">
-                                            <button
-                                                class="folder-action-btn"
-                                                class:pinned={isFolderPinned(
-                                                    folder,
-                                                )}
-                                                on:click={() =>
-                                                    toggleFolderPinned(folder)}
-                                                title={isFolderPinned(folder)
-                                                    ? "Unpin"
-                                                    : "Pin to top"}
-                                            >
-                                                {@html icons.star}
-                                            </button>
-                                            <button
-                                                class="folder-action-btn"
-                                                class:eye-hidden={isFolderHidden(
-                                                    folder,
-                                                )}
-                                                on:click={() =>
-                                                    toggleFolderHidden(folder)}
-                                                title={isFolderHidden(folder)
-                                                    ? "Show"
-                                                    : "Hide"}
-                                            >
-                                                {#if isFolderHidden(folder)}
-                                                    <svg
-                                                        width="16"
-                                                        height="16"
-                                                        viewBox="0 0 24 24"
-                                                        fill="none"
-                                                        stroke="currentColor"
-                                                        stroke-width="2"
-                                                    >
-                                                        <path
-                                                            d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"
-                                                        />
-                                                        <line
-                                                            x1="1"
-                                                            y1="1"
-                                                            x2="23"
-                                                            y2="23"
-                                                        />
-                                                    </svg>
-                                                {:else}
-                                                    <svg
-                                                        width="16"
-                                                        height="16"
-                                                        viewBox="0 0 24 24"
-                                                        fill="none"
-                                                        stroke="currentColor"
-                                                        stroke-width="2"
-                                                    >
-                                                        <path
-                                                            d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"
-                                                        />
-                                                        <circle
-                                                            cx="12"
-                                                            cy="12"
-                                                            r="3"
-                                                        />
-                                                    </svg>
-                                                {/if}
-                                            </button>
-                                        </div>
-                                    </div>
-                                {/each}
-                            </div>
-                        {:else}
-                            <div class="empty-state-sm">
-                                No folders indexed yet. Import a folder first.
-                            </div>
-                        {/if}
+                <!-- Photo Libraries & Collections -->
+                <section class="flex items-center justify-between rounded-2xl p-4" style="background: var(--bg-surface);">
+                    <div class="pr-3">
+                        <div class="text-xs font-semibold" style="color: var(--text-primary);">Library &amp; Folders</div>
+                        <div class="text-[11px]" style="color: var(--text-tertiary);">
+                            {$sourceDirectories.length} folder{$sourceDirectories.length === 1 ? '' : 's'} · {$albums.length} album{$albums.length === 1 ? '' : 's'}
+                        </div>
                     </div>
+                    <button
+                        type="button"
+                        class="flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-opacity hover:opacity-90"
+                        style="background: var(--accent-subtle); color: var(--accent-text);"
+                        on:click={() => {
+                            showSettings.set(false);
+                            showLibraryManager.set(true);
+                        }}
+                    >
+                        <FolderPlus size={13} />
+                        Manage
+                    </button>
+                </section>
 
-                    <!-- ═══════ SHORTCUTS TAB ═══════ -->
-                {:else if activeTab === "shortcuts"}
-                    <div class="settings-group">
-                        <h4 class="group-title">Navigation</h4>
-                        <div class="shortcuts-list">
-                            <div class="shortcut">
-                                <div class="shortcut-keys">
-                                    <kbd>←</kbd> <kbd>→</kbd>
-                                </div>
-                                <span class="shortcut-label"
-                                    >Navigate photos</span
-                                >
-                            </div>
-                            <div class="shortcut">
-                                <div class="shortcut-keys"><kbd>Esc</kbd></div>
-                                <span class="shortcut-label">Close / Back</span>
-                            </div>
-                            <div class="shortcut">
-                                <div class="shortcut-keys"><kbd>I</kbd></div>
-                                <span class="shortcut-label"
-                                    >Toggle photo info</span
-                                >
-                            </div>
-                        </div>
+                <!-- Sidecar & Recipe Import -->
+                <section class="flex items-center justify-between rounded-2xl p-4" style="background: var(--bg-surface);">
+                    <div class="pr-3">
+                        <div class="text-xs font-semibold" style="color: var(--text-primary);">XMP &amp; Recipe Import</div>
+                        <div class="text-[11px]" style="color: var(--text-tertiary);">Import .xmp sidecars or .json recipes</div>
                     </div>
-                    <div class="settings-group">
-                        <h4 class="group-title">Actions</h4>
-                        <div class="shortcuts-list">
-                            <div class="shortcut">
-                                <div class="shortcut-keys">
-                                    <kbd>Ctrl</kbd> + <kbd>F</kbd>
-                                </div>
-                                <span class="shortcut-label">Focus search</span>
-                            </div>
-                            <div class="shortcut">
-                                <div class="shortcut-keys">
-                                    <kbd>Ctrl</kbd> + <kbd>,</kbd>
-                                </div>
-                                <span class="shortcut-label">Open settings</span
-                                >
-                            </div>
-                            <div class="shortcut">
-                                <div class="shortcut-keys">
-                                    <kbd>Ctrl</kbd> + <kbd>⇧</kbd> +
-                                    <kbd>A</kbd>
-                                </div>
-                                <span class="shortcut-label"
-                                    >Toggle multi-select</span
-                                >
-                            </div>
-                        </div>
+                    <input
+                        bind:this={fileInputEl}
+                        type="file"
+                        accept=".xmp,.json"
+                        class="hidden"
+                        on:change={handleBrowserRecipeFile}
+                    />
+                    <button
+                        type="button"
+                        disabled={isImporting}
+                        class="flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-opacity hover:opacity-90"
+                        style="background: var(--accent); color: var(--accent-on);"
+                        on:click={handleCatalogImport}
+                    >
+                        <FolderArchive size={13} />
+                        {isImporting ? 'Importing…' : 'Import'}
+                    </button>
+                </section>
+
+                <!-- Replay Interactive Onboarding -->
+                <section class="flex items-center justify-between rounded-2xl p-4" style="background: var(--bg-surface);">
+                    <div class="pr-3">
+                        <div class="text-xs font-semibold" style="color: var(--text-primary);">Welcome Walkthrough</div>
+                        <div class="text-[11px]" style="color: var(--text-tertiary);">Tour studio features &amp; local photo import</div>
                     </div>
-                    <div class="settings-group">
-                        <h4 class="group-title">Gestures</h4>
-                        <div class="shortcuts-list">
-                            <div class="shortcut">
-                                <div class="shortcut-keys">Swipe ← →</div>
-                                <span class="shortcut-label"
-                                    >Navigate in detail view</span
-                                >
-                            </div>
-                            <div class="shortcut">
-                                <div class="shortcut-keys">Pinch</div>
-                                <span class="shortcut-label"
-                                    >Zoom grid in/out</span
-                                >
-                            </div>
-                            <div class="shortcut">
-                                <div class="shortcut-keys">
-                                    Scroll filmstrip
-                                </div>
-                                <span class="shortcut-label">Browse photos</span
-                                >
-                            </div>
-                        </div>
-                    </div>
-                {/if}
+                    <button
+                        type="button"
+                        class="flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-opacity hover:opacity-90"
+                        style="background: var(--bg-elevated); color: var(--text-primary);"
+                        on:click={() => {
+                            showSettings.set(false);
+                            showOnboarding.set(true);
+                        }}
+                    >
+                        <Compass size={13} style="color: var(--accent-text);" />
+                        Replay Tour
+                    </button>
+                </section>
             </div>
         </div>
     </div>
-</div>
-
-<style>
-    /* ── M3 Settings Dialog ── */
-    .settings-overlay {
-        position: fixed;
-        inset: 0;
-        z-index: 1000;
-        background: rgba(0, 0, 0, 0.5);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        animation: fadeIn var(--duration-fast) var(--ease-emphasized-decel);
-    }
-
-    .settings-panel {
-        width: min(700px, 92vw);
-        max-height: 82vh;
-        display: flex;
-        border-radius: var(--radius-2xl);
-        background: var(--md-sys-color-surface-container);
-        border: 1px solid var(--md-sys-color-outline-variant);
-        box-shadow: var(--shadow-float);
-        animation: fadeInScale var(--duration-base) var(--ease-spring);
-        overflow: hidden;
-    }
-
-    /* ── Settings Sidebar ── */
-    .settings-sidebar {
-        width: 190px;
-        display: flex;
-        flex-direction: column;
-        border-right: 1px solid var(--md-sys-color-outline-variant);
-        background: var(--md-sys-color-surface-container-low);
-        padding: var(--sp-4);
-        flex-shrink: 0;
-    }
-
-    .settings-title {
-        font-size: var(--text-lg);
-        font-weight: 700;
-        letter-spacing: var(--letter-tight);
-        padding: var(--sp-2) var(--sp-3) var(--sp-5);
-    }
-
-    .tab-nav {
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
-        flex: 1;
-    }
-
-    .tab-btn {
-        display: flex;
-        align-items: center;
-        gap: var(--sp-3);
-        padding: 10px var(--sp-4);
-        border-radius: var(--radius-full);
-        font-size: var(--text-base);
-        font-weight: 500;
-        color: var(--text-secondary);
-        transition: var(--transition-base);
-        text-align: left;
-    }
-
-    .tab-btn:hover {
-        background: var(--accent-subtle);
-    }
-
-    .tab-btn.active {
-        background: var(--md-sys-color-secondary-container);
-        color: var(--md-sys-color-on-secondary-container);
-        font-weight: 600;
-    }
-
-    .tab-icon {
-        display: flex;
-        flex-shrink: 0;
-    }
-
-    .tab-icon :global(svg) {
-        width: 18px;
-        height: 18px;
-    }
-
-    .settings-sidebar-footer {
-        padding-top: var(--sp-4);
-        border-top: 1px solid var(--md-sys-color-outline-variant);
-    }
-
-    .version {
-        font-size: var(--text-xs);
-        color: var(--text-tertiary);
-        font-weight: 500;
-    }
-
-    /* ── Content Area ── */
-    .settings-content {
-        flex: 1;
-        display: flex;
-        flex-direction: column;
-        min-width: 0;
-    }
-
-    .content-header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        padding: var(--sp-4) var(--sp-6);
-        border-bottom: 1px solid var(--md-sys-color-outline-variant);
-    }
-
-    .content-header h3 {
-        font-size: var(--text-md);
-        font-weight: 700;
-    }
-
-    .close-btn {
-        width: 32px;
-        height: 32px;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        border-radius: var(--radius-full);
-        color: var(--text-tertiary);
-        transition: var(--transition-fast);
-    }
-
-    .close-btn :global(svg) {
-        width: 16px;
-        height: 16px;
-    }
-
-    .close-btn:hover {
-        background: var(--accent-subtle);
-        color: var(--text-primary);
-    }
-
-    .content-body {
-        flex: 1;
-        overflow-y: auto;
-        padding: var(--sp-5) var(--sp-6);
-    }
-
-    .settings-group {
-        margin-bottom: var(--sp-8);
-    }
-
-    .group-title {
-        font-size: 11px;
-        font-weight: 700;
-        text-transform: uppercase;
-        letter-spacing: var(--letter-prominent);
-        color: var(--text-tertiary);
-        margin-bottom: var(--sp-3);
-    }
-
-    .group-desc {
-        font-size: var(--text-sm);
-        color: var(--text-tertiary);
-        margin-bottom: var(--sp-4);
-        line-height: 1.6;
-    }
-
-    .setting-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        padding: var(--sp-3) 0;
-        gap: var(--sp-4);
-    }
-
-    .setting-row + .setting-row {
-        border-top: 1px solid var(--md-sys-color-outline-variant);
-    }
-
-    .setting-info {
-        display: flex;
-        align-items: center;
-        gap: var(--sp-3);
-        flex: 1;
-        min-width: 0;
-    }
-
-    .setting-icon {
-        display: flex;
-        color: var(--text-tertiary);
-        flex-shrink: 0;
-    }
-
-    .setting-icon :global(svg) {
-        width: 18px;
-        height: 18px;
-    }
-
-    .setting-label {
-        font-size: var(--text-base);
-        font-weight: 500;
-        color: var(--text-primary);
-    }
-
-    .setting-desc {
-        font-size: var(--text-sm);
-        color: var(--text-tertiary);
-        margin-top: 2px;
-    }
-
-    /* ── M3 Segmented Button (Theme Toggle) ── */
-    .theme-toggle {
-        display: flex;
-        gap: 0;
-        background: var(--md-sys-color-surface-container-high);
-        border: 1px solid var(--md-sys-color-outline-variant);
-        border-radius: var(--radius-full);
-        padding: 2px;
-    }
-
-    .theme-option {
-        display: flex;
-        align-items: center;
-        gap: var(--sp-1);
-        padding: 6px var(--sp-4);
-        border-radius: var(--radius-full);
-        font-size: var(--text-sm);
-        font-weight: 500;
-        color: var(--text-tertiary);
-        transition: var(--transition-base);
-        white-space: nowrap;
-    }
-
-    .theme-option :global(svg) {
-        width: 14px;
-        height: 14px;
-    }
-
-    .theme-option.active {
-        background: var(--md-sys-color-secondary-container);
-        color: var(--md-sys-color-on-secondary-container);
-        font-weight: 600;
-    }
-
-    /* ── M3 Switch ── */
-    .toggle-switch {
-        position: relative;
-        cursor: pointer;
-        flex-shrink: 0;
-    }
-
-    .toggle-switch input {
-        position: absolute;
-        opacity: 0;
-        width: 0;
-        height: 0;
-    }
-
-    .toggle-track {
-        display: block;
-        width: 52px;
-        height: 32px;
-        background: var(--md-sys-color-surface-container-highest);
-        border: 2px solid var(--md-sys-color-outline);
-        border-radius: var(--radius-full);
-        transition: all var(--duration-base) var(--ease-emphasized);
-        position: relative;
-    }
-
-    .toggle-switch input:checked + .toggle-track {
-        background: var(--accent);
-        border-color: var(--accent);
-    }
-
-    .toggle-thumb {
-        position: absolute;
-        top: 4px;
-        left: 4px;
-        width: 20px;
-        height: 20px;
-        background: var(--md-sys-color-outline);
-        border-radius: var(--radius-full);
-        transition: all var(--duration-base) var(--ease-emphasized);
-    }
-
-    .toggle-switch input:checked + .toggle-track .toggle-thumb {
-        transform: translateX(20px);
-        width: 24px;
-        height: 24px;
-        top: 2px;
-        background: white;
-    }
-
-    /* ── M3 Slider ── */
-    .density-control {
-        display: flex;
-        align-items: center;
-        gap: var(--sp-2);
-    }
-
-    .density-slider {
-        -webkit-appearance: none;
-        appearance: none;
-        width: 90px;
-        height: 4px;
-        background: var(--md-sys-color-surface-container-highest);
-        border-radius: var(--radius-full);
-        outline: none;
-        cursor: pointer;
-    }
-
-    .density-slider::-webkit-slider-thumb {
-        -webkit-appearance: none;
-        appearance: none;
-        width: 16px;
-        height: 16px;
-        border-radius: 50%;
-        background: var(--accent);
-        cursor: pointer;
-        box-shadow: var(--shadow-sm);
-        transition: transform var(--duration-fast) var(--ease-spring);
-    }
-
-    .density-slider::-webkit-slider-thumb:hover {
-        transform: scale(1.2);
-    }
-
-    .density-label {
-        font-size: var(--text-sm);
-        color: var(--text-tertiary);
-        font-weight: 500;
-        width: 20px;
-        text-align: center;
-        font-variant-numeric: tabular-nums;
-    }
-
-    /* ── M3 Color Chips ── */
-    .accent-grid {
-        display: grid;
-        grid-template-columns: repeat(4, 1fr);
-        gap: var(--sp-2);
-    }
-
-    .accent-swatch {
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        gap: 8px;
-        padding: var(--sp-3);
-        border-radius: var(--radius-lg);
-        background: var(--md-sys-color-surface-container-high);
-        border: 2px solid transparent;
-        transition: var(--transition-base);
-    }
-
-    .accent-swatch:hover {
-        background: var(--md-sys-color-surface-container-highest);
-    }
-
-    .accent-swatch.active {
-        border-color: var(--accent);
-        background: var(--accent-subtle);
-    }
-
-    .swatch-circle {
-        width: 32px;
-        height: 32px;
-        border-radius: var(--radius-full);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        box-shadow: var(--shadow-sm);
-    }
-
-    .swatch-label {
-        font-size: 11px;
-        font-weight: 500;
-        color: var(--text-tertiary);
-    }
-
-    .accent-swatch.active .swatch-label {
-        color: var(--accent);
-        font-weight: 600;
-    }
-
-    /* ── M3 Color Palette Picker ── */
-    .palette-grid {
-        display: grid;
-        grid-template-columns: repeat(3, 1fr);
-        gap: var(--sp-2);
-    }
-
-    .palette-card {
-        position: relative;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        gap: 8px;
-        padding: var(--sp-3) var(--sp-2);
-        border-radius: var(--radius-xl);
-        background: var(--md-sys-color-surface-container-high);
-        border: 2px solid transparent;
-        transition: var(--transition-base);
-        cursor: pointer;
-    }
-
-    .palette-card:hover {
-        background: var(--md-sys-color-surface-container-highest);
-        transform: scale(1.02);
-    }
-
-    .palette-card.active {
-        border-color: var(--accent);
-        background: var(--accent-subtle);
-    }
-
-    .palette-dots {
-        display: flex;
-        gap: 4px;
-        align-items: center;
-    }
-
-    .palette-dot {
-        width: 18px;
-        height: 18px;
-        border-radius: 9px;
-        box-shadow: var(--shadow-xs);
-        transition: transform 0.2s var(--ease-spring);
-    }
-
-    .palette-card:hover .palette-dot {
-        transform: scale(1.1);
-    }
-
-    .palette-dot:first-child {
-        width: 22px;
-        height: 22px;
-        border-radius: 11px;
-    }
-
-    .palette-name {
-        font-size: 11px;
-        font-weight: 500;
-        color: var(--text-tertiary);
-    }
-
-    .palette-card.active .palette-name {
-        color: var(--accent);
-        font-weight: 600;
-    }
-
-    .palette-check {
-        position: absolute;
-        top: 6px;
-        right: 6px;
-        width: 20px;
-        height: 20px;
-        border-radius: 10px;
-        background: var(--accent);
-        color: white;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        animation: fadeInScale 0.2s var(--ease-emphasized-decel);
-    }
-
-    /* ── M3 Layout Cards ── */
-    .layout-cards {
-        display: grid;
-        grid-template-columns: repeat(3, 1fr);
-        gap: var(--sp-3);
-    }
-
-    .layout-card {
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        gap: 6px;
-        padding: var(--sp-5) var(--sp-3);
-        border-radius: var(--radius-xl);
-        background: var(--md-sys-color-surface-container-high);
-        border: 2px solid transparent;
-        transition: var(--transition-base);
-        text-align: center;
-    }
-
-    .layout-card:hover {
-        background: var(--md-sys-color-surface-container-highest);
-    }
-
-    .layout-card.active {
-        border-color: var(--accent);
-        background: var(--accent-subtle);
-    }
-
-    .layout-card-icon {
-        display: flex;
-        color: var(--text-tertiary);
-    }
-
-    .layout-card-icon :global(svg) {
-        width: 28px;
-        height: 28px;
-    }
-
-    .layout-card.active .layout-card-icon {
-        color: var(--accent);
-    }
-
-    .layout-card-name {
-        font-size: var(--text-base);
-        font-weight: 600;
-        color: var(--text-primary);
-    }
-
-    .layout-card-desc {
-        font-size: 11px;
-        color: var(--text-tertiary);
-        line-height: 1.4;
-    }
-
-    /* ── Folder Management ── */
-    .folder-management {
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
-        max-height: 320px;
-        overflow-y: auto;
-    }
-
-    .folder-row {
-        display: flex;
-        align-items: center;
-        gap: var(--sp-3);
-        padding: 8px var(--sp-3);
-        border-radius: var(--radius-full);
-        transition: var(--transition-fast);
-    }
-
-    .folder-row:hover {
-        background: var(--accent-subtle);
-    }
-
-    .folder-row.hidden-folder {
-        opacity: 0.4;
-    }
-
-    .folder-icon {
-        display: flex;
-        color: var(--accent);
-        flex-shrink: 0;
-    }
-
-    .folder-icon :global(svg) {
-        width: 18px;
-        height: 18px;
-    }
-
-    .folder-name {
-        flex: 1;
-        font-size: var(--text-base);
-        min-width: 0;
-    }
-
-    .folder-actions {
-        display: flex;
-        gap: 2px;
-        opacity: 0;
-        transition: opacity var(--duration-fast) var(--ease-standard);
-    }
-
-    .folder-row:hover .folder-actions {
-        opacity: 1;
-    }
-
-    .folder-action-btn {
-        width: 28px;
-        height: 28px;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        border-radius: var(--radius-full);
-        color: var(--text-tertiary);
-        transition: var(--transition-fast);
-    }
-
-    .folder-action-btn :global(svg) {
-        width: 16px;
-        height: 16px;
-    }
-
-    .folder-action-btn:hover {
-        background: var(--accent-subtle);
-        color: var(--accent);
-    }
-
-    .folder-action-btn.pinned {
-        color: var(--accent);
-    }
-
-    .folder-action-btn.pinned :global(svg) {
-        fill: var(--accent);
-    }
-
-    .folder-action-btn.eye-hidden {
-        color: var(--color-danger);
-    }
-
-    .empty-state-sm {
-        padding: var(--sp-6);
-        text-align: center;
-        font-size: var(--text-base);
-        color: var(--text-tertiary);
-    }
-
-    /* ── Shortcuts ── */
-    .shortcuts-list {
-        display: flex;
-        flex-direction: column;
-        gap: var(--sp-2);
-    }
-
-    .shortcut {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: var(--sp-3);
-        padding: 10px var(--sp-4);
-        border-radius: var(--radius-lg);
-        background: var(--md-sys-color-surface-container-high);
-    }
-
-    .shortcut-keys {
-        display: flex;
-        align-items: center;
-        gap: 4px;
-        font-size: var(--text-sm);
-    }
-
-    .shortcut-label {
-        font-size: var(--text-sm);
-        color: var(--text-tertiary);
-        font-weight: 500;
-    }
-
-    kbd {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        min-width: 24px;
-        height: 24px;
-        padding: 0 6px;
-        background: var(--md-sys-color-surface-container-highest);
-        border: 1px solid var(--md-sys-color-outline-variant);
-        border-radius: var(--radius-sm);
-        font-family: var(--font-mono);
-        font-size: 11px;
-        color: var(--text-secondary);
-    }
-
-    /* ── Performance Mode Chip ── */
-    .perf-chip {
-        display: inline-flex;
-        align-items: center;
-        margin-top: 4px;
-        padding: 2px 10px;
-        border-radius: var(--radius-full);
-        font-size: 10px;
-        font-weight: 600;
-        letter-spacing: 0.02em;
-        background: var(--accent-subtle);
-        color: var(--accent-text);
-    }
-
-    .perf-chip.manual {
-        background: var(--md-sys-color-surface-container-highest);
-        color: var(--text-secondary);
-    }
-</style>
+{/if}

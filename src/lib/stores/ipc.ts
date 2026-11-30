@@ -55,8 +55,19 @@ export async function showMessageBox(msg: string, options?: any): Promise<void> 
     await message(msg, options)
 }
 
+export { isTauri }
+
 export async function pickDirectory(title: string): Promise<string | null> {
     const selected = await open({ directory: true, multiple: false, title })
+    if (!selected) return null
+    return typeof selected === 'string' ? selected : selected[0]
+}
+
+export async function pickFile(
+    title: string,
+    filters?: Array<{ name: string; extensions: string[] }>,
+): Promise<string | null> {
+    const selected = await open({ directory: false, multiple: false, title, filters })
     if (!selected) return null
     return typeof selected === 'string' ? selected : selected[0]
 }

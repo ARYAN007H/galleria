@@ -1,10 +1,10 @@
 [package]
 name = "galleria_expressive"
-version = "0.16.2"
-description = "Photo and media viewer with Liquid Glass UI"
-authors = ["you"]
+version = "0.21.0"
+description = "Personal art museum, EXIF print atelier, and LightCraft v0.21 GPU RAW darkroom"
+authors = ["ARYAN007H"]
 edition = "2021"
-rust-version = "1.70"
+rust-version = "1.78"
 
 [lib]
 name = "galleria_expressive"
@@ -36,24 +36,20 @@ notify = "6"
 tauri-plugin-updater = "2.0.0-beta.0"
 bytemuck = "1"
 
-# LightCraft develop engine (https://github.com/storytold/lightcraft), MIT OR Apache-2.0.
-# Pinned to the local checkout at release 0.14.0 (commit 662df66f, 0.14.x); bump by pulling that repo.
-# avif-serialize pinned to the exact version lightcraft's Cargo.lock builds with (0.8.6 lacks
-# Aviffy::set_content_light_level, which codecs' AVIF encoder calls).
-avif-serialize = "=0.8.9"
+# Headless Galleria Core (UI-agnostic LightCraft v0.21 session + framing recipes)
+galleria-core = { path = "../crates/galleria-core" }
+
+# Direct engine/codecs access for thumbnail fallback (RAWs)
 lightcraft-engine = { path = "../../lightcraft/crates/engine", default-features = false }
-lightcraft-gpu = { path = "../../lightcraft/crates/gpu" }
 lightcraft-pipeline = { path = "../../lightcraft/crates/pipeline" }
 lightcraft-develop = { path = "../../lightcraft/crates/develop" }
 lightcraft-codecs = { path = "../../lightcraft/crates/codecs" }
-lightcraft-raster = { path = "../../lightcraft/crates/raster" }
-lightcraft-raw = { path = "../../lightcraft/crates/raw" }
-lightcraft-meta = { path = "../../lightcraft/crates/meta" }
-lightcraft-catalog = { path = "../../lightcraft/crates/catalog" }
 
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+ai-masks = ["galleria-core/ai-masks"]
+denoise = ["galleria-core/denoise"]
 
 # The develop pipeline does per-pixel f32 work; without this `tauri dev` renders at opt-level 0.
 [profile.dev.package."*"]

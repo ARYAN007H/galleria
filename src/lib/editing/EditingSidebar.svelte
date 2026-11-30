@@ -1,398 +1,774 @@
 <script lang="ts">
     import { createEventDispatcher } from 'svelte';
+    import {
+        defaultAdjustments,
+        filterPresets,
+        type AdjustmentState,
+        type FilterPreset,
+    } from './adjustments';
+    import { applyPresetCleanly } from './developSettings';
+    import { renderBrowserDevelop } from './browserEngine';
+    import type { HistogramData } from './imageProcessor';
+    import {
+        customPresets,
+        saveCustomPreset,
+        deleteCustomPreset,
+        developClipboard,
+        showBatchSyncModal,
+        batchSyncTargetIds,
+        photos,
+        openPromptDialog,
+        pushToast,
+    } from '../store';
+
     import Histogram from './Histogram.svelte';
+    import SliderRow from './SliderRow.svelte';
     import BasicPanel from './panels/BasicPanel.svelte';
     import ToneCurvePanel from './panels/ToneCurvePanel.svelte';
     import HSLPanel from './panels/HSLPanel.svelte';
+    import PointColorPanel from './panels/PointColorPanel.svelte';
     import ColorGradingPanel from './panels/ColorGradingPanel.svelte';
+    import LensBlurPanel from './panels/LensBlurPanel.svelte';
     import DetailPanel from './panels/DetailPanel.svelte';
     import LensPanel from './panels/LensPanel.svelte';
+    import TransformPanel from './panels/TransformPanel.svelte';
     import EffectsPanel from './panels/EffectsPanel.svelte';
     import CalibrationPanel from './panels/CalibrationPanel.svelte';
+    import MaskingPanel from './panels/MaskingPanel.svelte';
+    import HealPanel from './panels/HealPanel.svelte';
     import HistoryPanel from './panels/HistoryPanel.svelte';
     import SnapshotPanel from './panels/SnapshotPanel.svelte';
-    import MaskingPanel from './panels/MaskingPanel.svelte';
+
     import {
-        type AdjustmentState,
-        type FilterPreset,
-        defaultAdjustments,
-        filterPresets,
-        cloneAdjustments,
-    } from './adjustments';
-    import type { HistogramData } from './imageProcessor';
+        SlidersHorizontal,
+        Film,
+        Crop,
+        Layers,
+        Bandage,
+        History,
+        ChevronDown,
+        ChevronRight,
+        Copy,
+        ClipboardPaste,
+        Share2,
+        Plus,
+        Trash2,
+        RotateCcw,
+        RotateCw,
+        FlipHorizontal2,
+        FlipVertical2,
+        Check,
+    } from 'lucide-svelte';
 
     export let adjustments: AdjustmentState;
-    export let histogramData: HistogramData | null = null;
-    export let showOriginal: boolean = false;
-    export let activeTool: string = 'adjust';
-
-    // Mask Tool Bindings
-    export let activeMaskId: string | null = null;
-    export let activeNewType: string | null = null;
+    export let histogram: HistogramData | null = null;
+    export let selectedMaskId: string | null = null;
+    export let autoEnhancing = false;
+    export let activeTool: 'adjust' | 'crop' | 'mask' | 'heal' | 'lensblur' = 'adjust';
+    export let healMode: 'heal' | 'clone' = 'heal';
+    export let healSize = 3;
+    export let healFeather = 55;
+    export let healOpacity = 100;
+    export let photoId = 0;
+    export let photoFilename = '';
+    export let photoSrc = '';
+    export let showShadowClipping = false;
+    export let showHighlightClipping = false;
+    export let hasShadowClip = false;
+    export let hasHighlightClip = false;
+    export let showMaskOverlay = false;
+    export let maskBrushSize = 7.5;
+    export let maskBrushFeather = 50;
+    $: void photoFilename.length;
 
     const dispatch = createEventDispatcher<{
-        change: Partial<AdjustmentState>;
-        scrub: Partial<AdjustmentState>;
+        change: { key: keyof AdjustmentState; value: unknown } | Partial<AdjustmentState>;
+        scrub: { key: keyof AdjustmentState; value: unknown } | Partial<AdjustmentState>;
+        replaceState: AdjustmentState;
+        previewState: AdjustmentState | null;
+        autoEnhance: void;
         resetAll: void;
-        beforeAfter: boolean;
+        selectMask: string | null;
+        activateTool: 'adjust' | 'crop' | 'mask' | 'heal' | 'lensblur';
+        applyCropRatio: number | null;
+        commitCrop: void;
         copySettings: void;
         pasteSettings: void;
-        maskSelect: any;
-        activeNewType: any;
+        toggleShadowClip: void;
+        toggleHighlightClip: void;
+        toggleMaskOverlay: void;
     }>();
 
-    // ── Section rail: one panel visible at a time (no accordion scroll) ──
-    const sections = [
-        { id: 'light', label: 'Light', icon: '☀' },
-        { id: 'curve', label: 'Curves', icon: '⟋' },
-        { id: 'color', label: 'Color', icon: '🎨' },
-        { id: 'grading', label: 'Grading', icon: '🎭' },
-        { id: 'detail', label: 'Detail', icon: '△' },
-        { id: 'lens', label: 'Lens', icon: '◎' },
-        { id: 'effects', label: 'Effects', icon: '✦' },
-        { id: 'calib', label: 'Calib', icon: '⚙' },
-        { id: 'history', label: 'History', icon: '🕐' },
-        { id: 'snaps', label: 'Snaps', icon: '📷' },
-    ] as const;
-    type SectionId = typeof sections[number]['id'];
-    let activeSection: SectionId = 'light';
+    type SidebarTab = 'develop' | 'recipes' | 'crop' | 'masks' | 'retouch' | 'history';
+    let activeTab: SidebarTab = 'develop';
+    let lastTool: typeof activeTool = activeTool;
 
-    function onPanelChange(e: CustomEvent<Partial<AdjustmentState>>) {
-        dispatch('change', e.detail);
-    }
-
-    function onPanelScrub(e: CustomEvent<Partial<AdjustmentState>>) {
-        dispatch('scrub', e.detail);
-    }
-
-    function onHistoryRestore(e: CustomEvent<AdjustmentState>) {
-        // Full state from history — emit as change
-        if (e.detail && Object.keys(e.detail).length > 0) {
-            dispatch('change', e.detail);
-        } else {
-            dispatch('resetAll');
+    // Only return to Adjust when activeTool transitions FROM crop -> adjust (e.g. after Apply Crop)
+    $: if (activeTool !== lastTool) {
+        if (lastTool === 'crop' && activeTool === 'adjust' && activeTab === 'crop') {
+            activeTab = 'develop';
         }
+        lastTool = activeTool;
     }
 
-    function onSnapshotRestore(e: CustomEvent<AdjustmentState>) {
-        dispatch('change', e.detail);
+    let openSections: Record<string, boolean> = {
+        basic: true,
+        curve: false,
+        hsl: false,
+        pointColor: false,
+        grading: false,
+        lensBlur: false,
+        detail: false,
+        effects: true,
+        transform: false,
+        optics: false,
+        calibration: false,
+    };
+
+    let presetAmount = 100;
+    let recipeThumbMap: Record<string, string> = {};
+    let thumbGenNonce = 0;
+    let lastThumbPhotoKey = '';
+
+    $: allPresets = [...$customPresets, ...filterPresets];
+    $: activePresetObj = allPresets.find((p) => p.id === adjustments.activePresetId) ?? null;
+
+    // Generate crisp live 160px previews of the active photo for every Film Recipe when Recipes tab opens
+    $: if (activeTab === 'recipes' && photoSrc && `${photoId}:${photoSrc}:${allPresets.length}` !== lastThumbPhotoKey) {
+        lastThumbPhotoKey = `${photoId}:${photoSrc}:${allPresets.length}`;
+        generateRecipeThumbnails(photoSrc, allPresets);
     }
 
-    function applyPreset(preset: FilterPreset) {
-        const base = cloneAdjustments(defaultAdjustments);
-        const merged = { ...base, ...preset.adjustments };
-        // Emit the full state for presets to ensure all values are reset
-        const partial: Partial<AdjustmentState> = {};
-        for (const key of Object.keys(preset.adjustments) as (keyof AdjustmentState)[]) {
-            (partial as any)[key] = (preset.adjustments as any)[key];
-        }
-        dispatch('change', partial);
+    function generateRecipeThumbnails(src: string, presets: FilterPreset[]) {
+        if (typeof document === 'undefined' || !src) return;
+        const nonce = ++thumbGenNonce;
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = async () => {
+            if (nonce !== thumbGenNonce) return;
+            // Downscale source once to 160px max edge for ultra-fast batch recipe rendering
+            const scale = Math.min(1, 160 / Math.max(1, img.naturalWidth, img.naturalHeight));
+            const baseW = Math.max(1, Math.round(img.naturalWidth * scale));
+            const baseH = Math.max(1, Math.round(img.naturalHeight * scale));
+            const baseCanvas = document.createElement('canvas');
+            baseCanvas.width = baseW;
+            baseCanvas.height = baseH;
+            const bCtx = baseCanvas.getContext('2d');
+            if (!bCtx) return;
+            bCtx.drawImage(img, 0, 0, baseW, baseH);
+
+            const outCanvas = document.createElement('canvas');
+            const nextMap: Record<string, string> = {};
+            for (const preset of presets) {
+                if (nonce !== thumbGenNonce) return;
+                const state = applyPresetCleanly(defaultAdjustments, preset.id, preset.adjustments, 100);
+                const rendered = renderBrowserDevelop(baseCanvas, state, true, 160);
+                outCanvas.width = rendered.width;
+                outCanvas.height = rendered.height;
+                const oCtx = outCanvas.getContext('2d');
+                if (oCtx) {
+                    oCtx.putImageData(new ImageData(new Uint8ClampedArray(rendered.rgba), rendered.width, rendered.height), 0, 0);
+                    nextMap[preset.id] = outCanvas.toDataURL('image/jpeg', 0.82);
+                    recipeThumbMap = { ...nextMap };
+                }
+                // Yield between thumbnails so UI stays silky responsive
+                await new Promise((r) => setTimeout(r, 0));
+            }
+        };
+        img.src = src;
     }
 
-    function resetAll() {
-        dispatch('resetAll');
+    function toggleSection(id: string) {
+        openSections = { ...openSections, [id]: !openSections[id] };
     }
 
-    function toggleBeforeAfter() {
-        showOriginal = !showOriginal;
-        dispatch('beforeAfter', showOriginal);
+    function applyRecipe(preset: FilterPreset) {
+        presetAmount = 100;
+        dispatch('previewState', null);
+        const next = applyPresetCleanly(adjustments, preset.id, preset.adjustments, 100);
+        dispatch('replaceState', next);
     }
 
-    let copiedSettings: AdjustmentState | null = null;
+    function previewRecipeHover(preset: FilterPreset) {
+        const next = applyPresetCleanly(adjustments, preset.id, preset.adjustments, 100);
+        dispatch('previewState', next);
+    }
 
-    function copySettings() {
-        copiedSettings = cloneAdjustments(adjustments);
+    function clearRecipeHover() {
+        dispatch('previewState', null);
+    }
+
+    function handlePresetAmountInput(e: Event) {
+        presetAmount = Number((e.currentTarget as HTMLInputElement).value);
+        if (!activePresetObj) return;
+        const next = applyPresetCleanly(adjustments, activePresetObj.id, activePresetObj.adjustments, presetAmount);
+        dispatch('replaceState', next);
+    }
+
+    async function handleSaveCustomRecipe() {
+        const name = await openPromptDialog({
+            title: 'Save Custom Film Recipe',
+            message: 'Store the current color, tone, and grain adjustments as a reusable recipe.',
+            placeholder: 'e.g. Kyoto Warm Night',
+            confirmLabel: 'Save Recipe',
+        });
+        if (!name) return;
+        saveCustomPreset(name, adjustments);
+        pushToast(`Saved "${name}" to Recipes`, 'success');
+    }
+
+    function openBatchSync() {
         dispatch('copySettings');
+        batchSyncTargetIds.set($photos.map((p) => p.id));
+        showBatchSyncModal.set(true);
     }
 
-    function pasteSettings() {
-        if (copiedSettings) {
-            dispatch('change', copiedSettings);
-        }
-        dispatch('pasteSettings');
+    function selectTab(id: SidebarTab) {
+        activeTab = id;
+        if (id === 'crop') dispatch('activateTool', 'crop');
+        else if (id === 'masks') dispatch('activateTool', 'mask');
+        else if (id === 'retouch') dispatch('activateTool', 'heal');
+        else dispatch('activateTool', 'adjust');
     }
+
+    function emit(key: keyof AdjustmentState, value: unknown) {
+        dispatch('change', { key, value });
+    }
+
+    function scrub(key: keyof AdjustmentState, value: unknown) {
+        dispatch('scrub', { key, value });
+    }
+
+    const TABS: Array<{ id: SidebarTab; label: string; icon: typeof SlidersHorizontal }> = [
+        { id: 'develop', label: 'Adjust', icon: SlidersHorizontal },
+        { id: 'recipes', label: 'Recipes', icon: Film },
+        { id: 'crop', label: 'Crop', icon: Crop },
+        { id: 'masks', label: 'Masks', icon: Layers },
+        { id: 'retouch', label: 'Heal', icon: Bandage },
+        { id: 'history', label: 'History', icon: History },
+    ];
+
+    const CROP_RATIOS: Array<{ label: string; ratio: number | null }> = [
+        { label: 'Free', ratio: null },
+        { label: '1:1', ratio: 1 },
+        { label: '4:5', ratio: 4 / 5 },
+        { label: '3:2', ratio: 3 / 2 },
+        { label: '16:9', ratio: 16 / 9 },
+    ];
 </script>
 
-<aside class="editing-sidebar">
-    <!-- Presets Strip -->
-    <div class="presets-strip">
-        <div class="presets-scroll">
-            {#each filterPresets as preset}
-                <button class="preset-chip" on:click={() => applyPreset(preset)}>
-                    <span class="preset-name">{preset.name}</span>
+<aside
+    class="flex h-[45vh] w-full shrink-0 flex-col overflow-hidden rounded-3xl border lg:h-full lg:w-[336px]"
+    style="background: var(--bg-elevated); border-color: var(--border-subtle);"
+>
+    <!-- Histogram + Clean 6-Icon Segmented Inspector Switcher -->
+    <div class="shrink-0 space-y-3 border-b p-3.5" style="border-color: var(--border-subtle);">
+        <Histogram
+            {histogram}
+            hdrEnabled={adjustments.hdrEnabled}
+            hdrMaxBoost={adjustments.hdrMaxBoost}
+            {showShadowClipping}
+            {showHighlightClipping}
+            {hasShadowClip}
+            {hasHighlightClip}
+            on:toggleShadowClip
+            on:toggleHighlightClip
+        />
+
+        <div
+            class="grid grid-cols-6 gap-0.5 rounded-2xl p-1"
+            style="background: var(--bg-base);"
+            role="tablist"
+            aria-label="Darkroom Inspector Tabs"
+        >
+            {#each TABS as tab (tab.id)}
+                {@const active = activeTab === tab.id}
+                <button
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    data-darkroom-tab={tab.id}
+                    class="flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[10px] font-medium transition-colors"
+                    style="background: {active ? 'var(--accent-subtle)' : 'transparent'}; color: {active ? 'var(--accent-text)' : 'var(--text-tertiary)'};"
+                    on:click={() => selectTab(tab.id)}
+                >
+                    <svelte:component this={tab.icon} size={13} strokeWidth={active ? 2 : 1.7} />
+                    <span>{tab.label}</span>
                 </button>
             {/each}
         </div>
     </div>
 
-    <!-- Histogram (always visible) -->
-    <Histogram data={histogramData} />
-
-    <!-- Section rail + single active panel -->
-    <div class="panels-area">
-        {#if activeTool === 'mask'}
-            <div class="panels-scroll">
-                <MaskingPanel
-                    {adjustments}
-                    bind:activeMaskId
-                    bind:activeNewType
-                    on:select={(e) => dispatch('maskSelect', e.detail)}
-                    on:activeNewType={(e) => dispatch('activeNewType', e.detail)}
-                    on:change={onPanelChange}
-                />
-            </div>
-        {:else}
-            <div class="panel-rail" role="tablist" aria-label="Edit sections">
-                {#each sections as s}
+    <!-- Scrollable Inspector Content -->
+    <div class="flex-1 overflow-y-auto px-3.5 py-3.5">
+        {#if activeTab === 'develop'}
+            <div class="space-y-2.5">
+                <section class="overflow-hidden rounded-2xl" style="background: var(--bg-surface);">
                     <button
-                        class="rail-btn"
-                        class:active={activeSection === s.id}
-                        title={s.label}
-                        aria-label={s.label}
-                        on:click={() => activeSection = s.id}
+                        type="button"
+                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
+                        style="color: var(--text-primary);"
+                        on:click={() => toggleSection('basic')}
                     >
-                        <span class="rail-icon">{s.icon}</span>
-                        <span class="rail-label">{s.label}</span>
+                        <span>Light &amp; Color</span>
+                        {#if openSections.basic}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
                     </button>
-                {/each}
+                    {#if openSections.basic}
+                        <div class="border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
+                            <BasicPanel
+                                {adjustments}
+                                {autoEnhancing}
+                                on:change
+                                on:scrub
+                                on:autoEnhance
+                            />
+                        </div>
+                    {/if}
+                </section>
+
+                <section class="overflow-hidden rounded-2xl" style="background: var(--bg-surface);">
+                    <button
+                        type="button"
+                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
+                        style="color: var(--text-primary);"
+                        on:click={() => toggleSection('curve')}
+                    >
+                        <span>Tone Curve</span>
+                        {#if openSections.curve}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+                    </button>
+                    {#if openSections.curve}
+                        <div class="border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
+                            <ToneCurvePanel {adjustments} histogramData={histogram} on:change on:scrub />
+                        </div>
+                    {/if}
+                </section>
+
+                <section class="overflow-hidden rounded-2xl" style="background: var(--bg-surface);">
+                    <button
+                        type="button"
+                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
+                        style="color: var(--text-primary);"
+                        on:click={() => toggleSection('hsl')}
+                    >
+                        <span>Color Mixer · HSL</span>
+                        {#if openSections.hsl}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+                    </button>
+                    {#if openSections.hsl}
+                        <div class="border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
+                            <HSLPanel {adjustments} on:change on:scrub />
+                        </div>
+                    {/if}
+                </section>
+
+                <section class="overflow-hidden rounded-2xl" style="background: var(--bg-surface);">
+                    <button
+                        type="button"
+                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
+                        style="color: var(--text-primary);"
+                        on:click={() => toggleSection('pointColor')}
+                    >
+                        <span>Point Color</span>
+                        {#if openSections.pointColor}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+                    </button>
+                    {#if openSections.pointColor}
+                        <div class="border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
+                            <PointColorPanel {adjustments} on:change on:scrub />
+                        </div>
+                    {/if}
+                </section>
+
+                <section class="overflow-hidden rounded-2xl" style="background: var(--bg-surface);">
+                    <button
+                        type="button"
+                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
+                        style="color: var(--text-primary);"
+                        on:click={() => toggleSection('grading')}
+                    >
+                        <span>Color Grading</span>
+                        {#if openSections.grading}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+                    </button>
+                    {#if openSections.grading}
+                        <div class="border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
+                            <ColorGradingPanel {adjustments} on:change on:scrub />
+                        </div>
+                    {/if}
+                </section>
+
+                <section class="overflow-hidden rounded-2xl" style="background: var(--bg-surface);">
+                    <button
+                        type="button"
+                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
+                        style="color: var(--text-primary);"
+                        on:click={() => toggleSection('lensBlur')}
+                    >
+                        <span>Lens Blur · Bokeh</span>
+                        {#if openSections.lensBlur}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+                    </button>
+                    {#if openSections.lensBlur}
+                        <div class="border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
+                            <LensBlurPanel
+                                {adjustments}
+                                on:change
+                                on:scrub
+                                on:pickFocusPoint={() => dispatch('activateTool', 'lensblur')}
+                            />
+                        </div>
+                    {/if}
+                </section>
+
+                <section class="overflow-hidden rounded-2xl" style="background: var(--bg-surface);">
+                    <button
+                        type="button"
+                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
+                        style="color: var(--text-primary);"
+                        on:click={() => toggleSection('effects')}
+                    >
+                        <span>Vignette &amp; Film Grain</span>
+                        {#if openSections.effects}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+                    </button>
+                    {#if openSections.effects}
+                        <div class="border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
+                            <EffectsPanel {adjustments} on:change on:scrub />
+                        </div>
+                    {/if}
+                </section>
+
+                <section class="overflow-hidden rounded-2xl" style="background: var(--bg-surface);">
+                    <button
+                        type="button"
+                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
+                        style="color: var(--text-primary);"
+                        on:click={() => toggleSection('transform')}
+                    >
+                        <span>Upright &amp; Geometry</span>
+                        {#if openSections.transform}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+                    </button>
+                    {#if openSections.transform}
+                        <div class="border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
+                            <TransformPanel {adjustments} on:change on:scrub />
+                        </div>
+                    {/if}
+                </section>
+
+                <section class="overflow-hidden rounded-2xl" style="background: var(--bg-surface);">
+                    <button
+                        type="button"
+                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
+                        style="color: var(--text-primary);"
+                        on:click={() => toggleSection('detail')}
+                    >
+                        <span>Detail &amp; Noise</span>
+                        {#if openSections.detail}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+                    </button>
+                    {#if openSections.detail}
+                        <div class="border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
+                            <DetailPanel {adjustments} on:change on:scrub />
+                        </div>
+                    {/if}
+                </section>
+
+                <section class="overflow-hidden rounded-2xl" style="background: var(--bg-surface);">
+                    <button
+                        type="button"
+                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
+                        style="color: var(--text-primary);"
+                        on:click={() => toggleSection('optics')}
+                    >
+                        <span>Optics &amp; Defringe</span>
+                        {#if openSections.optics}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+                    </button>
+                    {#if openSections.optics}
+                        <div class="border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
+                            <LensPanel {adjustments} on:change on:scrub />
+                        </div>
+                    {/if}
+                </section>
+
+                <section class="overflow-hidden rounded-2xl" style="background: var(--bg-surface);">
+                    <button
+                        type="button"
+                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
+                        style="color: var(--text-primary);"
+                        on:click={() => toggleSection('calibration')}
+                    >
+                        <span>Camera Calibration</span>
+                        {#if openSections.calibration}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+                    </button>
+                    {#if openSections.calibration}
+                        <div class="border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
+                            <CalibrationPanel {adjustments} on:change on:scrub />
+                        </div>
+                    {/if}
+                </section>
             </div>
 
-            <div class="panels-scroll">
-                {#if activeSection === 'light'}
-                    <BasicPanel {adjustments} expanded={true} on:change={onPanelChange} on:scrub={onPanelScrub} />
-                {:else if activeSection === 'curve'}
-                    <ToneCurvePanel {adjustments} {histogramData} expanded={true} on:change={onPanelChange} on:scrub={onPanelScrub} />
-                {:else if activeSection === 'color'}
-                    <HSLPanel {adjustments} expanded={true} on:change={onPanelChange} on:scrub={onPanelScrub} />
-                {:else if activeSection === 'grading'}
-                    <ColorGradingPanel {adjustments} expanded={true} on:change={onPanelChange} on:scrub={onPanelScrub} />
-                {:else if activeSection === 'detail'}
-                    <DetailPanel {adjustments} expanded={true} on:change={onPanelChange} on:scrub={onPanelScrub} />
-                {:else if activeSection === 'lens'}
-                    <LensPanel {adjustments} expanded={true} on:change={onPanelChange} on:scrub={onPanelScrub} />
-                {:else if activeSection === 'effects'}
-                    <EffectsPanel {adjustments} expanded={true} on:change={onPanelChange} on:scrub={onPanelScrub} />
-                {:else if activeSection === 'calib'}
-                    <CalibrationPanel {adjustments} expanded={true} on:change={onPanelChange} on:scrub={onPanelScrub} />
-                {:else if activeSection === 'history'}
-                    <HistoryPanel on:restore={onHistoryRestore} />
-                {:else if activeSection === 'snaps'}
-                    <SnapshotPanel {adjustments} on:restore={onSnapshotRestore} />
+        {:else if activeTab === 'recipes'}
+            <div class="space-y-4">
+                <div class="flex items-center justify-between">
+                    <span class="text-xs font-semibold" style="color: var(--text-secondary);">
+                        Film Recipes
+                    </span>
+                    <button
+                        type="button"
+                        class="flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-medium"
+                        style="background: var(--accent-subtle); color: var(--accent-text);"
+                        on:click={handleSaveCustomRecipe}
+                    >
+                        <Plus size={12} /> Save Current
+                    </button>
+                </div>
+
+                {#if activePresetObj}
+                    <div class="rounded-2xl p-3" style="background: var(--bg-surface);">
+                        <div class="mb-1.5 flex items-center justify-between text-xs">
+                            <span class="font-medium" style="color: var(--text-primary);">{activePresetObj.name}</span>
+                            <span class="font-mono-tech text-[11px]" style="color: var(--accent-text);">{presetAmount}%</span>
+                        </div>
+                        <input
+                            type="range"
+                            min="0"
+                            max="200"
+                            value={presetAmount}
+                            class="studio-range"
+                            on:input={handlePresetAmountInput}
+                        />
+                    </div>
                 {/if}
+
+                <div class="grid grid-cols-2 gap-2" role="list" on:mouseleave={clearRecipeHover}>
+                    {#each allPresets as preset (preset.id)}
+                        {@const isActive = adjustments.activePresetId === preset.id}
+                        {@const thumbUrl = recipeThumbMap[preset.id]}
+                        <div
+                            class="group relative flex flex-col overflow-hidden rounded-2xl transition-all"
+                            style="background: {isActive ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; box-shadow: {isActive ? 'inset 0 0 0 1.5px var(--accent)' : 'none'};"
+                        >
+                            <button
+                                type="button"
+                                data-recipe-card={preset.id}
+                                class="flex flex-col text-left"
+                                on:mouseenter={() => previewRecipeHover(preset)}
+                                on:focus={() => previewRecipeHover(preset)}
+                                on:blur={clearRecipeHover}
+                                on:click={() => applyRecipe(preset)}
+                            >
+                                <!-- Live Mini Photo Preview Swatch -->
+                                <div class="relative aspect-[16/10] w-full overflow-hidden bg-black/20">
+                                    {#if thumbUrl}
+                                        <img
+                                            src={thumbUrl}
+                                            alt="{preset.name} preview"
+                                            class="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                                        />
+                                    {:else}
+                                        <div
+                                            class="h-full w-full"
+                                            style="background: linear-gradient(135deg, {preset.swatch[0]}, {preset.swatch[1]} 55%, {preset.swatch[2]});"
+                                        />
+                                    {/if}
+                                    <span
+                                        class="font-mono-tech absolute right-1.5 top-1.5 rounded-full bg-black/60 px-1.5 py-0.5 text-[9px] font-semibold text-white backdrop-blur-sm"
+                                    >
+                                        {preset.stockCode || 'LUT'}
+                                    </span>
+                                </div>
+                                <div class="px-2.5 py-2">
+                                    <div class="flex items-center justify-between gap-1">
+                                        <span class="truncate text-[11.5px] font-semibold" style="color: var(--text-primary);">
+                                            {preset.name}
+                                        </span>
+                                    </div>
+                                    <div class="mt-0.5 flex items-center justify-between">
+                                        <span class="text-[10px] capitalize" style="color: var(--text-tertiary);">
+                                            {preset.category}
+                                        </span>
+                                        <div class="flex items-center gap-0.5">
+                                            {#each preset.swatch as hex}
+                                                <span class="h-2 w-2 rounded-full" style="background: {hex};" />
+                                            {/each}
+                                        </div>
+                                    </div>
+                                </div>
+                            </button>
+                            {#if preset.category === 'custom'}
+                                <button
+                                    type="button"
+                                    class="absolute left-1.5 top-1.5 rounded-full bg-black/60 p-1 opacity-0 transition-opacity group-hover:opacity-100"
+                                    style="color: #FCA5A5;"
+                                    aria-label="Delete custom recipe"
+                                    on:click={() => deleteCustomPreset(preset.id)}
+                                >
+                                    <Trash2 size={11} />
+                                </button>
+                            {/if}
+                        </div>
+                    {/each}
+                </div>
+            </div>
+
+        {:else if activeTab === 'crop'}
+            <div class="space-y-4">
+                <div class="rounded-2xl p-3.5 space-y-3" style="background: var(--bg-surface);">
+                    <p class="text-xs font-semibold" style="color: var(--text-primary);">Aspect Ratio</p>
+                    <div class="grid grid-cols-3 gap-1.5">
+                        {#each CROP_RATIOS as ar (ar.label)}
+                            <button
+                                type="button"
+                                class="rounded-xl py-2 text-xs font-medium transition-colors hover:opacity-90"
+                                style="background: var(--bg-elevated); color: var(--text-primary);"
+                                on:click={() => dispatch('applyCropRatio', ar.ratio)}
+                            >
+                                {ar.label}
+                            </button>
+                        {/each}
+                    </div>
+                </div>
+
+                <div class="rounded-2xl p-3.5 space-y-2.5" style="background: var(--bg-surface);">
+                    <p class="text-xs font-semibold" style="color: var(--text-primary);">Orientation</p>
+                    <SliderRow
+                        label="Straighten"
+                        value={adjustments.cropRotation}
+                        min={-45}
+                        max={45}
+                        step={0.5}
+                        defaultValue={0}
+                        unit="°"
+                        on:scrub={(e) => scrub('cropRotation', e.detail)}
+                        on:change={(e) => emit('cropRotation', e.detail)}
+                    />
+                    <div class="grid grid-cols-3 gap-1.5 pt-1">
+                        <button
+                            type="button"
+                            class="flex items-center justify-center gap-1 rounded-xl py-2 text-xs font-medium"
+                            style="background: var(--bg-elevated); color: var(--text-primary);"
+                            on:click={() => emit('cropRotation', ((adjustments.cropRotation || 0) + 90) % 360)}
+                        >
+                            <RotateCw size={13} /> 90°
+                        </button>
+                        <button
+                            type="button"
+                            class="flex items-center justify-center gap-1 rounded-xl py-2 text-xs font-medium"
+                            style="background: {adjustments.flipH ? 'var(--accent-subtle)' : 'var(--bg-elevated)'}; color: {adjustments.flipH ? 'var(--accent-text)' : 'var(--text-primary)'};"
+                            on:click={() => emit('flipH', !adjustments.flipH)}
+                        >
+                            <FlipHorizontal2 size={13} /> Flip H
+                        </button>
+                        <button
+                            type="button"
+                            class="flex items-center justify-center gap-1 rounded-xl py-2 text-xs font-medium"
+                            style="background: {adjustments.flipV ? 'var(--accent-subtle)' : 'var(--bg-elevated)'}; color: {adjustments.flipV ? 'var(--accent-text)' : 'var(--text-primary)'};"
+                            on:click={() => emit('flipV', !adjustments.flipV)}
+                        >
+                            <FlipVertical2 size={13} /> Flip V
+                        </button>
+                    </div>
+                </div>
+
+                <button
+                    type="button"
+                    class="flex w-full items-center justify-center gap-1.5 rounded-full py-2.5 text-xs font-semibold"
+                    style="background: var(--accent); color: var(--accent-on);"
+                    on:click={() => dispatch('commitCrop')}
+                >
+                    <Check size={14} /> Apply Crop
+                </button>
+            </div>
+
+        {:else if activeTab === 'masks'}
+            <MaskingPanel
+                {adjustments}
+                {selectedMaskId}
+                {showMaskOverlay}
+                bind:brushSize={maskBrushSize}
+                bind:brushFeather={maskBrushFeather}
+                on:change
+                on:scrub
+                on:selectMask
+                on:toggleMaskOverlay
+            />
+
+        {:else if activeTab === 'retouch'}
+            <HealPanel
+                {adjustments}
+                bind:healMode
+                bind:brushSize={healSize}
+                bind:brushFeather={healFeather}
+                bind:brushOpacity={healOpacity}
+                on:change
+                on:activateHealTool={() => dispatch('activateTool', 'heal')}
+            />
+
+        {:else if activeTab === 'history'}
+            <div class="space-y-4">
+                <SnapshotPanel
+                    {adjustments}
+                    expanded={true}
+                    on:restore={(e) => dispatch('replaceState', e.detail)}
+                />
+                <div class="border-t pt-3" style="border-color: var(--border-subtle);">
+                    <HistoryPanel
+                        expanded={true}
+                        on:restore={(e) => {
+                            if (e.detail && 'exposure' in e.detail) {
+                                dispatch('replaceState', e.detail);
+                            } else {
+                                dispatch('resetAll');
+                            }
+                        }}
+                    />
+                </div>
             </div>
         {/if}
     </div>
 
-    <!-- Bottom Actions -->
-    <div class="sidebar-actions">
-        <div class="action-row">
-            <button class="action-btn" on:click={toggleBeforeAfter} class:active={showOriginal} title="Before / After">
-                <span>👁</span>
-                <span>{showOriginal ? 'After' : 'Before'}</span>
+    <!-- Clean Rounded Bottom Clipboard & Reset Bar -->
+    <footer
+        class="flex shrink-0 items-center justify-between gap-1.5 border-t px-3.5 py-2.5"
+        style="border-color: var(--border-subtle); background: var(--bg-elevated);"
+    >
+        <div class="flex items-center gap-1">
+            <button
+                type="button"
+                class="flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap transition-colors hover:opacity-90"
+                style="background: var(--bg-surface); color: var(--text-primary);"
+                title="Copy Edits"
+                on:click={() => dispatch('copySettings')}
+            >
+                <Copy size={11} />
+                Copy
             </button>
-            <button class="action-btn" on:click={copySettings} title="Copy Settings">
-                <span>📋</span>
-                <span>Copy</span>
+            <button
+                type="button"
+                disabled={!$developClipboard}
+                class="flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap disabled:opacity-35"
+                style="background: var(--bg-surface); color: var(--text-primary);"
+                title="Paste Edits"
+                on:click={() => dispatch('pasteSettings')}
+            >
+                <ClipboardPaste size={11} />
+                Paste
             </button>
-            <button class="action-btn" on:click={pasteSettings} disabled={!copiedSettings} title="Paste Settings">
-                <span>📌</span>
-                <span>Paste</span>
+            <button
+                type="button"
+                class="flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap"
+                style="background: var(--accent-subtle); color: var(--accent-text);"
+                title="Batch Sync Edits"
+                on:click={openBatchSync}
+            >
+                <Share2 size={11} />
+                Sync
             </button>
         </div>
-        <button class="reset-all-btn" on:click={resetAll}>
-            Reset All
+
+        <button
+            type="button"
+            class="flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap hover:underline"
+            style="color: var(--text-tertiary);"
+            on:click={() => dispatch('resetAll')}
+        >
+            <RotateCcw size={11} />
+            Reset
         </button>
-    </div>
+    </footer>
 </aside>
-
-<style>
-    .editing-sidebar {
-        width: 100%;
-        height: 100%;
-        display: flex;
-        flex-direction: column;
-        background: var(--md-sys-color-surface, #1a1a1f);
-        border-left: 1px solid rgba(255, 255, 255, 0.06);
-        flex-shrink: 0;
-    }
-
-    /* Presets Strip */
-    .presets-strip {
-        flex-shrink: 0;
-        padding: 10px 12px;
-        border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-    }
-
-    .presets-scroll {
-        display: flex;
-        gap: 6px;
-        overflow-x: auto;
-        scrollbar-width: none;
-    }
-
-    .presets-scroll::-webkit-scrollbar { display: none; }
-
-    .preset-chip {
-        flex-shrink: 0;
-        padding: 6px 14px;
-        border-radius: 20px;
-        background: var(--md-sys-color-surface-container-high, rgba(255,255,255,0.08));
-        border: 1px solid rgba(255, 255, 255, 0.06);
-        color: var(--md-sys-color-on-surface-variant, rgba(255,255,255,0.6));
-        font-family: 'Instrument Sans', sans-serif;
-        font-size: 12px;
-        font-weight: 500;
-        cursor: pointer;
-        transition: all 200ms cubic-bezier(0.2, 0, 0, 1);
-        white-space: nowrap;
-    }
-
-    .preset-chip:hover {
-        background: var(--md-sys-color-primary, #a0c4ff);
-        color: var(--md-sys-color-on-primary, #003258);
-        border-color: transparent;
-        transform: scale(1.04);
-    }
-
-    /* Section rail + panel */
-    .panels-area {
-        flex: 1;
-        display: flex;
-        min-height: 0;
-    }
-
-    .panel-rail {
-        width: 44px;
-        flex-shrink: 0;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        gap: 1px;
-        padding: 6px 3px;
-        overflow-y: auto;
-        border-right: 1px solid rgba(255, 255, 255, 0.05);
-        scrollbar-width: none;
-    }
-    .panel-rail::-webkit-scrollbar { display: none; }
-
-    .rail-btn {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        width: 34px;
-        height: 30px;
-        border-radius: 9px;
-        border: none;
-        background: transparent;
-        color: rgba(255, 255, 255, 0.45);
-        cursor: pointer;
-        transition: all 130ms ease;
-        flex-shrink: 0;
-    }
-
-    .rail-btn:hover { background: rgba(255, 255, 255, 0.06); color: rgba(255, 255, 255, 0.85); }
-
-    .rail-btn.active {
-        background: var(--md-sys-color-primary-container, rgba(160, 196, 255, 0.16));
-        color: var(--md-sys-color-on-primary-container, #a0c4ff);
-    }
-
-    .rail-icon { font-size: 15px; line-height: 1; }
-    .rail-label {
-        display: none;
-    }
-
-    /* Panels scroll */
-    .panels-scroll {
-        flex: 1;
-        overflow-y: auto;
-        padding: 8px 8px;
-        scrollbar-width: thin;
-        scrollbar-color: rgba(255,255,255,0.1) transparent;
-    }
-
-    .panels-scroll::-webkit-scrollbar {
-        width: 4px;
-    }
-
-    .panels-scroll::-webkit-scrollbar-track {
-        background: transparent;
-    }
-
-    .panels-scroll::-webkit-scrollbar-thumb {
-        background: rgba(255,255,255,0.1);
-        border-radius: 2px;
-    }
-
-    /* Bottom Actions */
-    .sidebar-actions {
-        flex-shrink: 0;
-        padding: 10px 12px;
-        border-top: 1px solid rgba(255, 255, 255, 0.06);
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-    }
-
-    .action-row {
-        display: flex;
-        gap: 4px;
-    }
-
-    .action-btn {
-        flex: 1;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: 4px;
-        padding: 6px 8px;
-        border-radius: 12px;
-        background: var(--md-sys-color-surface-container, rgba(255,255,255,0.06));
-        border: none;
-        color: var(--md-sys-color-on-surface-variant, rgba(255,255,255,0.6));
-        font-family: 'Instrument Sans', sans-serif;
-        font-size: 11px;
-        font-weight: 500;
-        cursor: pointer;
-        transition: all 150ms ease;
-    }
-
-    .action-btn:hover {
-        background: rgba(255, 255, 255, 0.1);
-        color: rgba(255, 255, 255, 0.9);
-    }
-
-    .action-btn.active {
-        background: var(--md-sys-color-primary, #a0c4ff);
-        color: var(--md-sys-color-on-primary, #003258);
-    }
-
-    .action-btn:disabled {
-        opacity: 0.3;
-        cursor: default;
-    }
-
-    .action-btn span:first-child {
-        font-size: 13px;
-    }
-
-    .reset-all-btn {
-        width: 100%;
-        padding: 8px;
-        border-radius: 12px;
-        background: rgba(220, 38, 38, 0.12);
-        border: none;
-        color: #f87171;
-        font-family: 'Instrument Sans', sans-serif;
-        font-size: 13px;
-        font-weight: 600;
-        cursor: pointer;
-        transition: all 200ms cubic-bezier(0.2, 0, 0, 1);
-    }
-
-    .reset-all-btn:hover {
-        background: rgba(220, 38, 38, 0.2);
-        color: #fca5a5;
-        transform: scale(1.02);
-    }
-</style>

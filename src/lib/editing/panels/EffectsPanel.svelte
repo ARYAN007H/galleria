@@ -1,71 +1,90 @@
 <script lang="ts">
-    import SliderRow from '../SliderRow.svelte';
     import { createEventDispatcher } from 'svelte';
     import type { AdjustmentState } from '../adjustments';
+    import SliderRow from '../SliderRow.svelte';
+    import { Dices } from 'lucide-svelte';
 
     export let adjustments: AdjustmentState;
-    export let expanded: boolean = false;
 
-    const dispatch = createEventDispatcher<{ change: Partial<AdjustmentState>; scrub: Partial<AdjustmentState> }>();
+    const dispatch = createEventDispatcher<{
+        change: { key: keyof AdjustmentState; value: unknown };
+        scrub: { key: keyof AdjustmentState; value: unknown };
+    }>();
 
-    function update(key: keyof AdjustmentState, e: CustomEvent<number>) {
-        dispatch('change', { [key]: e.detail });
+    function emit(key: keyof AdjustmentState, value: unknown) {
+        dispatch('change', { key, value });
     }
 
-    function scrub(key: keyof AdjustmentState, e: CustomEvent<number>) {
-        dispatch('scrub', { [key]: e.detail });
+    function scrub(key: keyof AdjustmentState, value: unknown) {
+        dispatch('scrub', { key, value });
     }
 
-    function resetPanel() {
-        dispatch('change', {
-            vignetteAmount: 0, vignetteMidpoint: 50, vignetteRoundness: 0,
-            vignetteFeather: 50, vignetteHighlights: 0,
-            grainAmount: 0, grainSize: 25, grainRoughness: 50,
-        });
+    function randomizeSeed() {
+        emit('grainSeed', Math.floor(Math.random() * 99999));
     }
 
-    function toggle() { expanded = !expanded; }
+    function handleVignetteStyle(e: Event) {
+        emit('vignetteStyle', (e.currentTarget as HTMLSelectElement).value);
+    }
 </script>
 
-<script context="module">
-    import { slide } from 'svelte/transition';
-</script>
-
-<div class="panel-card">
-    <button class="panel-header" on:click={toggle}>
-        <span class="panel-icon">✦</span>
-        <span class="panel-title">Effects</span>
-        <button class="reset-btn" on:click|stopPropagation={resetPanel}>↺</button>
-        <span class="expand-icon" class:rotated={expanded}>▾</span>
-    </button>
-    {#if expanded}
-        <div class="panel-body" transition:slide|local={{ duration: 250 }}>
-            <div class="group-label">Post-Crop Vignette</div>
-            <SliderRow label="Amount" value={adjustments.vignetteAmount} min={-100} max={100} step={1} defaultValue={0} on:change={(e) => update('vignetteAmount', e)} on:scrub={(e) => scrub('vignetteAmount', e)} />
-            <SliderRow label="Midpoint" value={adjustments.vignetteMidpoint} min={0} max={100} step={1} defaultValue={50} on:change={(e) => update('vignetteMidpoint', e)} on:scrub={(e) => scrub('vignetteMidpoint', e)} />
-            <SliderRow label="Roundness" value={adjustments.vignetteRoundness} min={-100} max={100} step={1} defaultValue={0} on:change={(e) => update('vignetteRoundness', e)} on:scrub={(e) => scrub('vignetteRoundness', e)} />
-            <SliderRow label="Feather" value={adjustments.vignetteFeather} min={0} max={100} step={1} defaultValue={50} on:change={(e) => update('vignetteFeather', e)} on:scrub={(e) => scrub('vignetteFeather', e)} />
-            <SliderRow label="Highlights" value={adjustments.vignetteHighlights} min={0} max={100} step={1} defaultValue={0} on:change={(e) => update('vignetteHighlights', e)} on:scrub={(e) => scrub('vignetteHighlights', e)} />
-
-            <div class="group-label" style="margin-top: 12px;">Grain</div>
-            <SliderRow label="Amount" value={adjustments.grainAmount} min={0} max={100} step={1} defaultValue={0} on:change={(e) => update('grainAmount', e)} on:scrub={(e) => scrub('grainAmount', e)} />
-            <SliderRow label="Size" value={adjustments.grainSize} min={1} max={50} step={1} defaultValue={25} on:change={(e) => update('grainSize', e)} on:scrub={(e) => scrub('grainSize', e)} />
-            <SliderRow label="Roughness" value={adjustments.grainRoughness} min={0} max={100} step={1} defaultValue={50} on:change={(e) => update('grainRoughness', e)} on:scrub={(e) => scrub('grainRoughness', e)} />
+<div class="space-y-4">
+    <!-- Post-Crop Vignette -->
+    <div class="space-y-0.5">
+        <div class="mb-1 flex items-center justify-between">
+            <span class="font-mono-tech text-[10px] uppercase tracking-[0.12em]" style="color: var(--text-tertiary);">
+                Post-Crop Vignette
+            </span>
+            <select
+                value={adjustments.vignetteStyle}
+                aria-label="Vignette style"
+                class="rounded border px-2 py-0.5 text-[10.5px] outline-none"
+                style="background: var(--bg-surface); border-color: var(--border-subtle); color: var(--text-primary);"
+                on:change={handleVignetteStyle}
+            >
+                <option value="highlightPriority">Highlight Priority</option>
+                <option value="colorPriority">Color Priority</option>
+                <option value="paintOverlay">Paint Overlay</option>
+            </select>
         </div>
-    {/if}
-</div>
 
-<style>
-    .panel-card { background: var(--md-sys-color-surface-container, #22222a); border-radius: 16px; overflow: hidden; margin-bottom: 8px; }
-    .panel-header { display: flex; align-items: center; gap: 8px; width: 100%; padding: 12px 14px; background: none; border: none; color: var(--md-sys-color-on-surface, rgba(255,255,255,0.85)); cursor: pointer; transition: background 150ms; }
-    .panel-header:hover { background: rgba(255,255,255,0.04); }
-    .panel-icon { font-size: 16px; width: 20px; text-align: center; }
-    .panel-title { flex: 1; text-align: left; font-family: 'Instrument Sans', sans-serif; font-size: 14px; font-weight: 600; }
-    .reset-btn { width: 24px; height: 24px; border-radius: 8px; background: transparent; border: none; color: rgba(255,255,255,0.4); font-size: 14px; cursor: pointer; opacity: 0; transition: opacity 150ms; }
-    .panel-header:hover .reset-btn { opacity: 1; }
-    .expand-icon { font-size: 12px; color: rgba(255,255,255,0.4); transition: transform 250ms cubic-bezier(0.2, 0, 0, 1); }
-    .expand-icon.rotated { transform: rotate(0deg); }
-    .expand-icon:not(.rotated) { transform: rotate(-90deg); }
-    .panel-body { padding: 0 14px 14px; }
-    .group-label { font-family: 'Instrument Sans', sans-serif; font-size: 10px; font-weight: 600; color: rgba(255,255,255,0.4); text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 4px; padding-top: 4px; }
-</style>
+        <SliderRow label="Amount" value={adjustments.vignetteAmount} min={-100} max={100} step={1} defaultValue={0} on:scrub={(e) => scrub('vignetteAmount', e.detail)} on:change={(e) => emit('vignetteAmount', e.detail)} />
+        <SliderRow label="Midpoint" value={adjustments.vignetteMidpoint} min={0} max={100} step={1} defaultValue={50} on:scrub={(e) => scrub('vignetteMidpoint', e.detail)} on:change={(e) => emit('vignetteMidpoint', e.detail)} />
+        <SliderRow label="Roundness" value={adjustments.vignetteRoundness} min={-100} max={100} step={1} defaultValue={0} on:scrub={(e) => scrub('vignetteRoundness', e.detail)} on:change={(e) => emit('vignetteRoundness', e.detail)} />
+        <SliderRow label="Feather" value={adjustments.vignetteFeather} min={0} max={100} step={1} defaultValue={50} on:scrub={(e) => scrub('vignetteFeather', e.detail)} on:change={(e) => emit('vignetteFeather', e.detail)} />
+        <SliderRow label="Highlights" value={adjustments.vignetteHighlights} min={0} max={100} step={1} defaultValue={0} on:scrub={(e) => scrub('vignetteHighlights', e.detail)} on:change={(e) => emit('vignetteHighlights', e.detail)} />
+    </div>
+
+    <!-- Process V4 Resolution-Independent Film Grain (LightCraft v0.21) -->
+    <div class="space-y-1 border-t pt-3" style="border-color: var(--border-subtle);">
+        <div class="mb-1 flex items-center justify-between">
+            <span class="font-mono-tech text-[10px] uppercase tracking-[0.12em]" style="color: var(--text-tertiary);">
+                Film Grain · Process V{adjustments.grainVersion}
+            </span>
+            <div class="flex items-center gap-1.5">
+                <button
+                    type="button"
+                    class="rounded border px-1.5 py-0.5 font-mono-tech text-[10px]"
+                    style="border-color: var(--border-subtle); background: {adjustments.grainVersion === 4 ? 'var(--accent-subtle)' : 'transparent'}; color: {adjustments.grainVersion === 4 ? 'var(--accent-text)' : 'var(--text-tertiary)'};"
+                    on:click={() => emit('grainVersion', adjustments.grainVersion === 4 ? 3 : 4)}
+                >
+                    V{adjustments.grainVersion}
+                </button>
+                <button
+                    type="button"
+                    class="flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px]"
+                    style="border-color: var(--border-subtle); color: var(--text-secondary);"
+                    title="Randomize organic grain seed"
+                    on:click={randomizeSeed}
+                >
+                    <Dices size={11} />
+                    Seed
+                </button>
+            </div>
+        </div>
+
+        <SliderRow label="Amount" value={adjustments.grainAmount} min={0} max={100} step={1} defaultValue={0} on:scrub={(e) => scrub('grainAmount', e.detail)} on:change={(e) => emit('grainAmount', e.detail)} />
+        <SliderRow label="Size" value={adjustments.grainSize} min={1} max={100} step={1} defaultValue={25} on:scrub={(e) => scrub('grainSize', e.detail)} on:change={(e) => emit('grainSize', e.detail)} />
+        <SliderRow label="Roughness" value={adjustments.grainRoughness} min={0} max={100} step={1} defaultValue={50} on:scrub={(e) => scrub('grainRoughness', e.detail)} on:change={(e) => emit('grainRoughness', e.detail)} />
+    </div>
+</div>
