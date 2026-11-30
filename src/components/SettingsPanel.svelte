@@ -160,6 +160,30 @@
                     </div>
                 </section>
 
+                <!-- Photo-Adaptive M3 Expressive Tinting -->
+                <section class="flex items-center justify-between rounded-2xl p-4" style="background: var(--bg-surface);">
+                    <div class="pr-3">
+                        <div class="text-xs font-semibold" style="color: var(--text-primary);">Dynamic Photo Accent</div>
+                        <div class="text-[11px]" style="color: var(--text-tertiary);">
+                            Adapt Material 3 accent &amp; glow to active photograph in Detail &amp; Exhibition
+                        </div>
+                    </div>
+                    <button
+                        type="button"
+                        role="switch"
+                        aria-checked={$appSettings.dynamicPhotoTint}
+                        data-toggle-dynamic-tint
+                        class="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors"
+                        style="background: {$appSettings.dynamicPhotoTint ? 'var(--accent)' : 'var(--border-strong)'};"
+                        on:click={() => updateSettings({ dynamicPhotoTint: !$appSettings.dynamicPhotoTint })}
+                    >
+                        <span
+                            class="inline-block h-4 w-4 rounded-full bg-white shadow transition-transform"
+                            style="transform: translateX({$appSettings.dynamicPhotoTint ? '22px' : '4px'});"
+                        />
+                    </button>
+                </section>
+
                 <!-- Catalog Import -->
                 <section class="flex items-center justify-between rounded-2xl p-4" style="background: var(--bg-surface);">
                     <div>

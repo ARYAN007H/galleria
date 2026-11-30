@@ -10,8 +10,12 @@
         showChronicleAtlas,
         showCuratorDesk,
         showSurveyCompare,
+        showSettings,
         surveyPhotoIds,
         selectedPhotoIds,
+        photoFlags,
+        cullingHud,
+        showCullingHud,
         setPhotoRating,
         togglePhotoFlag,
         initAutoScan,
@@ -33,9 +37,12 @@
     import CuratorDesk from './components/CuratorDesk.svelte';
     import SurveyCompareModal from './components/SurveyCompareModal.svelte';
     import BatchSyncModal from './components/BatchSyncModal.svelte';
+    import CommandPalette from './components/CommandPalette.svelte';
     import AppModalHost from './components/AppModalHost.svelte';
 
     let darkroomPhoto: Photo | null = null;
+    let showCommandPalette = false;
+    let pendingDarkroomRecipeId: string | null = null;
 
     $: activeDarkroomPhoto = darkroomPhoto ?? $selectedPhoto ?? $photos[0] ?? null;
     $: currentAtelierPhoto = $activeAtelierPhoto ?? darkroomPhoto ?? $selectedPhoto ?? $photos[0] ?? null;
@@ -58,8 +65,7 @@
         activeWorkspace.set('exhibition');
     }
 
-    function handleWorkspaceSwitch(e: CustomEvent<StudioWorkspace>) {
-        const next = e.detail;
+    function switchWorkspace(next: StudioWorkspace) {
         selectedPhoto.set(null);
         if (next === 'darkroom' && !darkroomPhoto && $photos[0]) {
             darkroomPhoto = $photos[0];
@@ -70,7 +76,21 @@
         activeWorkspace.set(next);
     }
 
+    function handleWorkspaceSwitch(e: CustomEvent<StudioWorkspace>) {
+        switchWorkspace(e.detail);
+    }
+
+    function handleApplyRecipeFromPalette(e: CustomEvent<string>) {
+        pendingDarkroomRecipeId = e.detail;
+        if (!darkroomPhoto && $photos[0]) {
+            darkroomPhoto = $selectedPhoto ?? $photos[0];
+        }
+        selectedPhoto.set(null);
+        activeWorkspace.set('darkroom');
+    }
+
     function handleGlobalKeydown(e: KeyboardEvent) {
+        if (showCommandPalette || $showSettings) return;
         if (
             e.target instanceof HTMLInputElement ||
             e.target instanceof HTMLTextAreaElement ||
@@ -78,18 +98,69 @@
         ) {
             return;
         }
+        if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+        const lower = e.key.toLowerCase();
+
+        // Single-key workspace jumps when not inside DetailView or Darkroom
+        if (!$selectedPhoto && $activeWorkspace !== 'darkroom') {
+            if (lower === 'g') {
+                e.preventDefault();
+                switchWorkspace('gallery');
+                return;
+            }
+            if (lower === 'd') {
+                e.preventDefault();
+                switchWorkspace('darkroom');
+                return;
+            }
+            if (lower === 'f') {
+                e.preventDefault();
+                switchWorkspace('atelier');
+                return;
+            }
+            if (lower === 'b') {
+                e.preventDefault();
+                switchWorkspace('storyboards');
+                return;
+            }
+            if (lower === 'e') {
+                e.preventDefault();
+                switchWorkspace('exhibition');
+                return;
+            }
+            if (e.key === ',') {
+                e.preventDefault();
+                showSettings.set(true);
+                return;
+            }
+        }
+
         if ($activeWorkspace === 'gallery' && !$selectedPhoto) {
             const firstSelected = Array.from($selectedPhotoIds)[0];
-            if (e.key.toLowerCase() === 's' && !e.metaKey && !e.ctrlKey) {
+            if (lower === 's') {
                 const ids = Array.from($selectedPhotoIds);
                 surveyPhotoIds.set(
                     ids.length >= 2 ? ids.slice(0, 4) : $filteredPhotos.slice(0, 2).map((p) => p.id),
                 );
                 showSurveyCompare.set(true);
             } else if (firstSelected) {
-                if (e.key.toLowerCase() === 'p') togglePhotoFlag(firstSelected, 'pick');
-                else if (e.key.toLowerCase() === 'x') togglePhotoFlag(firstSelected, 'reject');
-                else if (e.key >= '1' && e.key <= '5') setPhotoRating(firstSelected, Number(e.key));
+                if (lower === 'p') {
+                    const prev = $photoFlags[firstSelected] ?? 'none';
+                    togglePhotoFlag(firstSelected, 'pick');
+                    showCullingHud(prev === 'pick' ? 'Flag Cleared' : 'Picked', undefined, prev === 'pick' ? 'neutral' : 'accent');
+                } else if (lower === 'x') {
+                    const prev = $photoFlags[firstSelected] ?? 'none';
+                    togglePhotoFlag(firstSelected, 'reject');
+                    showCullingHud(prev === 'reject' ? 'Flag Cleared' : 'Rejected', undefined, prev === 'reject' ? 'neutral' : 'danger');
+                } else if (e.key >= '1' && e.key <= '5') {
+                    const stars = Number(e.key);
+                    setPhotoRating(firstSelected, stars);
+                    showCullingHud('★'.repeat(stars) + '☆'.repeat(5 - stars), `${stars} of 5 Stars`, 'accent');
+                } else if (e.key === '0') {
+                    setPhotoRating(firstSelected, 0);
+                    showCullingHud('Rating Cleared', undefined, 'neutral');
+                }
             }
         }
     }
@@ -113,10 +184,13 @@
                 on:openDarkroom={(e) => openDarkroom(e.detail)}
                 on:openAtelier={(e) => openAtelier(e.detail)}
                 on:startExhibition={(e) => startExhibition(e.detail)}
+                on:openPalette={() => (showCommandPalette = true)}
             />
         {:else if $activeWorkspace === 'darkroom' && activeDarkroomPhoto}
             <PhotoEditor
                 photo={activeDarkroomPhoto}
+                initialRecipeId={pendingDarkroomRecipeId}
+                on:consumedInitialRecipe={() => (pendingDarkroomRecipeId = null)}
                 on:close={() => activeWorkspace.set('gallery')}
                 on:selectPhoto={(e) => (darkroomPhoto = e.detail)}
                 on:openAtelier={(e) => openAtelier(e.detail)}
@@ -139,6 +213,32 @@
 
     <!-- Simple Floating Material 3 Expressive Navigation Pill -->
     <BottomPill on:switchWorkspace={handleWorkspaceSwitch} />
+
+    <!-- Translucent Spring Culling HUD Overlay -->
+    {#if $cullingHud}
+        <div
+            data-culling-hud
+            class="pointer-events-none fixed left-1/2 top-20 z-[1300] -translate-x-1/2 rounded-full border px-5 py-2.5 text-center shadow-2xl backdrop-blur-2xl"
+            style="background: var(--bg-glass-strong); border-color: {$cullingHud.tone === 'danger' ? 'var(--danger)' : $cullingHud.tone === 'accent' ? 'var(--accent)' : 'var(--border-default)'}; color: {$cullingHud.tone === 'danger' ? 'var(--danger)' : $cullingHud.tone === 'accent' ? 'var(--accent-text)' : 'var(--text-primary)'};"
+        >
+            <div class="text-sm font-semibold tracking-wide">{$cullingHud.label}</div>
+            {#if $cullingHud.sublabel}
+                <div class="mt-0.5 text-[11px] opacity-75" style="color: var(--text-secondary);">
+                    {$cullingHud.sublabel}
+                </div>
+            {/if}
+        </div>
+    {/if}
+
+    <!-- Spotlight Command Palette (Cmd/Ctrl + K) -->
+    <CommandPalette
+        bind:open={showCommandPalette}
+        on:switchWorkspace={handleWorkspaceSwitch}
+        on:openDarkroom={(e) => openDarkroom(e.detail)}
+        on:openAtelier={(e) => openAtelier(e.detail)}
+        on:openDetail={(e) => selectedPhoto.set(e.detail)}
+        on:applyRecipeFromPalette={handleApplyRecipeFromPalette}
+    />
 
     <!-- Overlays & Studio Modals -->
     <DetailView
@@ -166,3 +266,4 @@
     <BatchSyncModal />
     <AppModalHost />
 </div>
+

@@ -1,17 +1,20 @@
 <script lang="ts">
     import { createEventDispatcher } from 'svelte';
     import type { ExportImageOptions } from './imageProcessor';
-    import { X, Download, Frame, FileCode2 } from 'lucide-svelte';
+    import { X, Download, Frame, FileCode2, SplitSquareHorizontal, Film } from 'lucide-svelte';
 
     export let photoFilename = 'photograph.jpg';
     export let exporting = false;
     export let hdrEnabled = false;
+    export let recordingWipe = false;
 
     const dispatch = createEventDispatcher<{
         close: void;
         export: ExportImageOptions;
         exportXmp: void;
         sendToAtelier: void;
+        exportBeforeAfterCard: void;
+        exportBeforeAfterWipe: void;
     }>();
 
     let format: ExportImageOptions['format'] = 'jpeg';
@@ -63,11 +66,12 @@
             </div>
             <button
                 type="button"
-                class="rounded p-1 opacity-75 hover:opacity-100"
-                style="color: var(--text-secondary);"
+                class="rounded-full p-1.5 opacity-75 hover:opacity-100"
+                style="background: var(--bg-surface); color: var(--text-secondary);"
+                aria-label="Close Export Dialog"
                 on:click={() => dispatch('close')}
             >
-                <X size={16} />
+                <X size={15} />
             </button>
         </header>
 
@@ -81,7 +85,7 @@
                     {#each FORMATS as f (f.id)}
                         <button
                             type="button"
-                            class="rounded-md border py-2 text-center font-mono-tech text-[11px] font-semibold transition-colors"
+                            class="rounded-xl border py-2 text-center font-mono-tech text-[11px] font-semibold transition-colors"
                             style="background: {format === f.id ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; border-color: {format === f.id ? 'var(--accent)' : 'var(--border-subtle)'}; color: {format === f.id ? 'var(--accent-text)' : 'var(--text-secondary)'};"
                             on:click={() => (format = f.id)}
                         >
@@ -101,7 +105,7 @@
                 </div>
             {/if}
 
-            <!-- Bit Depth & HDR -->
+            <!-- Bit Depth & Resolution -->
             <div class="grid grid-cols-2 gap-3">
                 <div>
                     <span class="font-mono-tech mb-1.5 block text-[10px] uppercase tracking-[0.12em]" style="color: var(--text-tertiary);">
@@ -110,7 +114,7 @@
                     <div class="grid grid-cols-2 gap-1">
                         <button
                             type="button"
-                            class="rounded border py-1.5 font-mono-tech text-xs"
+                            class="rounded-xl border py-1.5 font-mono-tech text-xs"
                             style="background: {bitDepth === 8 ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; border-color: {bitDepth === 8 ? 'var(--accent)' : 'var(--border-subtle)'}; color: var(--text-primary);"
                             on:click={() => (bitDepth = 8)}
                         >
@@ -118,7 +122,7 @@
                         </button>
                         <button
                             type="button"
-                            class="rounded border py-1.5 font-mono-tech text-xs"
+                            class="rounded-xl border py-1.5 font-mono-tech text-xs"
                             style="background: {bitDepth === 16 ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; border-color: {bitDepth === 16 ? 'var(--accent)' : 'var(--border-subtle)'}; color: var(--text-primary);"
                             on:click={() => (bitDepth = 16)}
                         >
@@ -133,7 +137,7 @@
                     </span>
                     <select
                         bind:value={maxLongEdge}
-                        class="w-full rounded border px-2.5 py-1.5 text-xs outline-none"
+                        class="w-full rounded-xl border px-2.5 py-1.5 text-xs outline-none"
                         style="background: var(--bg-surface); border-color: var(--border-subtle); color: var(--text-primary);"
                     >
                         <option value={0}>Original Full Res</option>
@@ -144,7 +148,7 @@
                 </div>
             </div>
 
-            <div class="flex items-center justify-between rounded-lg border px-3 py-2.5" style="background: var(--bg-surface); border-color: var(--border-subtle);">
+            <div class="flex items-center justify-between rounded-2xl border px-3.5 py-2.5" style="background: var(--bg-surface); border-color: var(--border-subtle);">
                 <div>
                     <div class="text-xs font-medium" style="color: var(--text-primary);">HDR Gain Map Output</div>
                     <div class="text-[10.5px]" style="color: var(--text-tertiary);">Preserve extended highlight headroom</div>
@@ -158,6 +162,37 @@
                     {hdr ? 'HDR ON' : 'SDR'}
                 </button>
             </div>
+
+            <!-- Signature Feature: One-Click Before / After Showcase Exports -->
+            <div class="rounded-2xl border p-3.5 space-y-2.5" style="background: var(--bg-surface); border-color: var(--border-subtle);">
+                <div>
+                    <div class="text-xs font-semibold" style="color: var(--text-primary);">Before / After Showcase</div>
+                    <div class="text-[10.5px]" style="color: var(--text-tertiary);">Share your color grade transformation in one click</div>
+                </div>
+                <div class="grid grid-cols-2 gap-2">
+                    <button
+                        type="button"
+                        data-export-before-after-card
+                        class="flex items-center justify-center gap-1.5 rounded-xl border py-2 text-xs font-medium transition-colors hover:opacity-90"
+                        style="background: var(--bg-elevated); border-color: var(--border-subtle); color: var(--text-primary);"
+                        on:click={() => dispatch('exportBeforeAfterCard')}
+                    >
+                        <SplitSquareHorizontal size={13} style="color: var(--accent);" />
+                        Split Card PNG
+                    </button>
+                    <button
+                        type="button"
+                        data-export-before-after-wipe
+                        disabled={recordingWipe}
+                        class="flex items-center justify-center gap-1.5 rounded-xl border py-2 text-xs font-medium transition-colors hover:opacity-90 disabled:opacity-50"
+                        style="background: var(--bg-elevated); border-color: var(--border-subtle); color: var(--text-primary);"
+                        on:click={() => dispatch('exportBeforeAfterWipe')}
+                    >
+                        <Film size={13} style="color: var(--accent);" />
+                        {recordingWipe ? 'Recording…' : 'Wipe Reveal'}
+                    </button>
+                </div>
+            </div>
         </div>
 
         <footer
@@ -167,7 +202,7 @@
             <div class="flex items-center gap-2">
                 <button
                     type="button"
-                    class="flex items-center gap-1 rounded border px-2.5 py-1.5 text-xs"
+                    class="flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs"
                     style="border-color: var(--border-default); color: var(--text-secondary);"
                     title="Export non-destructive XMP sidecar"
                     on:click={() => dispatch('exportXmp')}
@@ -177,7 +212,7 @@
                 </button>
                 <button
                     type="button"
-                    class="flex items-center gap-1 rounded border px-2.5 py-1.5 text-xs"
+                    class="flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs"
                     style="border-color: var(--border-default); color: var(--text-primary);"
                     on:click={() => dispatch('sendToAtelier')}
                 >

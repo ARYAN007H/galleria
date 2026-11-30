@@ -26,6 +26,7 @@ export interface AppSettings {
     performanceModeAuto: boolean;
     expressiveTier: ExpressiveTier;
     tierAutoDetected: boolean;
+    dynamicPhotoTint: boolean;
 }
 
 const defaultSettings: AppSettings = {
@@ -43,6 +44,7 @@ const defaultSettings: AppSettings = {
     performanceModeAuto: false,
     expressiveTier: 'balanced',
     tierAutoDetected: false,
+    dynamicPhotoTint: true,
 };
 
 const STORAGE_KEY = 'galleria-m3-expressive-v1';
@@ -192,3 +194,26 @@ export function toggleTheme(): void {
 export function updateSettings(partial: Partial<AppSettings>): void {
     appSettings.update((s) => ({ ...s, ...partial }));
 }
+
+export function applyDynamicAccentOverride(tokens: {
+    accent: string;
+    accentText: string;
+    accentSubtle: string;
+    accentOn: string;
+} | null): void {
+    if (typeof document === 'undefined') return;
+    if (!tokens) {
+        let current: AppSettings | null = null;
+        const unsub = appSettings.subscribe((s) => (current = s));
+        unsub();
+        if (current) applyAccent((current as AppSettings).accentColor, (current as AppSettings).theme);
+        return;
+    }
+    const root = document.documentElement;
+    root.style.setProperty('--accent', tokens.accent);
+    root.style.setProperty('--accent-text', tokens.accentText);
+    root.style.setProperty('--accent-subtle', tokens.accentSubtle);
+    root.style.setProperty('--m3-pill-active', tokens.accentSubtle);
+    root.style.setProperty('--accent-on', tokens.accentOn);
+}
+

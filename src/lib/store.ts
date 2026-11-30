@@ -5,3 +5,5 @@ export * from './stores/ui';
 export * from './stores/selection';
 export * from './stores/collections';
 export * from './stores/studio';
+export * from './stores/heroTransition';
+

@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { createEventDispatcher, onMount, onDestroy } from 'svelte';
+    import { createEventDispatcher, onMount, onDestroy, tick } from 'svelte';
     import {
         photos,
         invokeCommand,
@@ -9,17 +9,20 @@
         setEditedPreview,
         editedPreviewCache,
         pushToast,
+        consumeHeroOrigin,
         type Photo,
     } from '../lib/store';
     import { getCuratedRecord } from '../lib/tauriMock';
     import {
         defaultAdjustments,
         cloneAdjustments,
+        filterPresets,
         type AdjustmentState,
         type MaskLayer,
     } from '../lib/editing/adjustments';
     import {
         applyDevelopSettings,
+        applyPresetCleanly,
         isDevelopSettings,
         toDevelopSettings,
     } from '../lib/editing/developSettings';
@@ -33,6 +36,17 @@
         type HistogramData,
         type ExportImageOptions,
     } from '../lib/editing/imageProcessor';
+    import { evalMaskWeight } from '../lib/editing/browserEngine';
+    import {
+        applyClippingOverlay,
+        computeLoupeZoom,
+        clampLoupePan,
+        buildRubylithOverlay,
+        composeBeforeAfterCard,
+        recordBeforeAfterWipe,
+        type LoupeState,
+    } from '../lib/editing/darkroomTools';
+    import { WebGLDevelopRenderer, canUseWebGLFastPath } from '../lib/editing/webglPreview';
     import {
         initHistory,
         pushHistory,
@@ -58,19 +72,24 @@
         Frame,
         Eye,
         Check,
+        ZoomIn,
+        ZoomOut,
     } from 'lucide-svelte';
 
     export let photo: Photo;
+    export let initialRecipeId: string | null = null;
 
     const dispatch = createEventDispatcher<{
         close: void;
         selectPhoto: Photo;
         openAtelier: Photo;
+        consumedInitialRecipe: void;
     }>();
 
     type EditorTool = 'adjust' | 'crop' | 'mask' | 'heal' | 'lensblur';
 
     let adjustments: AdjustmentState = cloneAdjustments(defaultAdjustments);
+    let previewAdjustments: AdjustmentState | null = null;
     let histogram: HistogramData | null = null;
     let activeTool: EditorTool = 'adjust';
     let selectedMaskId: string | null = null;
@@ -80,10 +99,29 @@
     let healFeather = 55;
     let healOpacity = 100;
 
+    // Pro Darkroom Overlays & Tools
+    let showShadowClipping = false;
+    let showHighlightClipping = false;
+    let hasShadowClip = false;
+    let hasHighlightClip = false;
+    let showMaskOverlay = false;
+    let maskBrushSize = 7.5;
+    let maskBrushFeather = 50;
+
+    // Loupe Zoom & Spacebar Pan
+    let loupe: LoupeState = { zoom: 1, panX: 0, panY: 0 };
+    let spaceHeld = false;
+    let panningLoupe = false;
+    let panStart = { x: 0, y: 0, panX: 0, panY: 0 };
+
+    // Live Brush Ring Cursor
+    let brushCursor = { x: 0, y: 0, visible: false };
+
     let isLoading = true;
     let autoEnhancing = false;
     let isSaving = false;
     let isExporting = false;
+    let recordingWipe = false;
     let showExportDialog = false;
 
     let compareMode: 'off' | 'original' | 'split' = 'off';
@@ -92,14 +130,65 @@
 
     let canvasEl: HTMLCanvasElement;
     let origCanvasEl: HTMLCanvasElement;
+    let rubylithCanvasEl: HTMLCanvasElement;
+    let stageFrameEl: HTMLDivElement;
     let currentPhotoId = -1;
     let paintingBrush = false;
     let maskScrubRaf = 0;
 
+    let lastRenderedRgba: Uint8ClampedArray | null = null;
+    let lastRenderedW = 0;
+    let lastRenderedH = 0;
+    let webglRenderer: WebGLDevelopRenderer | null = null;
+    let heroStyle = '';
+
     $: rec = getCuratedRecord(photo.id);
+    $: photoSrc = convertFileSource(photo.path);
+    $: selectedMask = adjustments.masks.find((m) => m.id === selectedMaskId) ?? null;
+    $: isBrushActive = activeTool === 'mask' && selectedMask?.type === 'brush';
     $: if (photo && photo.id !== currentPhotoId) {
         currentPhotoId = photo.id;
         initForPhoto(photo);
+    }
+
+    $: if (initialRecipeId && !isLoading) {
+        applyPaletteRecipe(initialRecipeId);
+    }
+
+    function applyPaletteRecipe(recipeId: string) {
+        const preset = filterPresets.find((p) => p.id === recipeId);
+        if (preset) {
+            adjustments = applyPresetCleanly(adjustments, preset.id, preset.adjustments, 100);
+            pushHistory(adjustments, `Recipe: ${preset.name}`);
+            runDevelopRender(false);
+            pushToast(`Applied ${preset.name} recipe`, 'success');
+        }
+        dispatch('consumedInitialRecipe');
+    }
+
+    async function runHeroEntryAnimation(photoId: number) {
+        const origin = consumeHeroOrigin(photoId);
+        if (!origin) return;
+        await tick();
+        if (!stageFrameEl) return;
+        const target = stageFrameEl.getBoundingClientRect();
+        if (target.width <= 0 || target.height <= 0) return;
+
+        const dx = origin.left + origin.width / 2 - (target.left + target.width / 2);
+        const dy = origin.top + origin.height / 2 - (target.top + target.height / 2);
+        const sx = Math.max(0.18, origin.width / target.width);
+        const sy = Math.max(0.18, origin.height / target.height);
+        const s = Math.min(sx, sy);
+
+        heroStyle = `transform: translate(${dx}px, ${dy}px) scale(${s}); opacity: 0.7; transition: none;`;
+        requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+                heroStyle = 'transform: translate(0, 0) scale(1); opacity: 1; transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease-out;';
+                setTimeout(() => {
+                    heroStyle = '';
+                }, 340);
+            });
+        });
     }
 
     async function initForPhoto(target: Photo) {
@@ -107,6 +196,9 @@
         compareMode = 'off';
         activeTool = 'adjust';
         selectedMaskId = null;
+        previewAdjustments = null;
+        showMaskOverlay = false;
+        loupe = { zoom: 1, panX: 0, panY: 0 };
         clearHistory();
 
         try {
@@ -125,11 +217,23 @@
                 // Fresh start
             }
 
+            if (initialRecipeId) {
+                const preset = filterPresets.find((p) => p.id === initialRecipeId);
+                if (preset) {
+                    initial = applyPresetCleanly(initial, preset.id, preset.adjustments, 100);
+                }
+                dispatch('consumedInitialRecipe');
+            }
+
             adjustments = initial;
             initHistory(initial);
 
             await renderOriginalCanvas(target.path);
+            if (webglRenderer && origCanvasEl && origCanvasEl.width > 0) {
+                webglRenderer.uploadSource(origCanvasEl);
+            }
             await runDevelopRender(false);
+            runHeroEntryAnimation(target.id);
         } catch (err) {
             console.error('Failed to open photo in Darkroom:', err);
             pushToast('Could not initialize Darkroom source', 'error');
@@ -151,14 +255,91 @@
         }
     }
 
-    async function runDevelopRender(draft = false) {
+    function renderRubylithCanvas() {
+        if (!rubylithCanvasEl) return;
+        const ctx = rubylithCanvasEl.getContext('2d');
+        if (!ctx) return;
+
+        if (!showMaskOverlay || activeTool !== 'mask' || !selectedMask) {
+            ctx.clearRect(0, 0, rubylithCanvasEl.width, rubylithCanvasEl.height);
+            return;
+        }
+
+        const baseW = lastRenderedW || canvasEl?.width || 600;
+        const baseH = lastRenderedH || canvasEl?.height || 400;
+        const scale = Math.min(1, 520 / Math.max(1, baseW, baseH));
+        const w = Math.max(1, Math.round(baseW * scale));
+        const h = Math.max(1, Math.round(baseH * scale));
+
+        if (rubylithCanvasEl.width !== w || rubylithCanvasEl.height !== h) {
+            rubylithCanvasEl.width = w;
+            rubylithCanvasEl.height = h;
+        }
+
+        // Downsample source RGBA only when needed for lum/color range masks
+        let sampleRgba: Uint8ClampedArray | undefined;
+        if (
+            (selectedMask.type === 'luminance_range' || selectedMask.type === 'color_range') &&
+            lastRenderedRgba &&
+            lastRenderedW > 0
+        ) {
+            sampleRgba = new Uint8ClampedArray(w * h * 4);
+            for (let y = 0; y < h; y++) {
+                const sy = Math.min(lastRenderedH - 1, Math.floor((y / h) * lastRenderedH));
+                for (let x = 0; x < w; x++) {
+                    const sx = Math.min(lastRenderedW - 1, Math.floor((x / w) * lastRenderedW));
+                    const srcIdx = (sy * lastRenderedW + sx) * 4;
+                    const dstIdx = (y * w + x) * 4;
+                    sampleRgba[dstIdx] = lastRenderedRgba[srcIdx];
+                    sampleRgba[dstIdx + 1] = lastRenderedRgba[srcIdx + 1];
+                    sampleRgba[dstIdx + 2] = lastRenderedRgba[srcIdx + 2];
+                    sampleRgba[dstIdx + 3] = 255;
+                }
+            }
+        }
+
+        const overlay = buildRubylithOverlay(w, h, selectedMask, evalMaskWeight, sampleRgba);
+        ctx.putImageData(new ImageData(new Uint8ClampedArray(overlay), w, h), 0, 0);
+    }
+
+    async function runDevelopRender(draft = false, stateOverride?: AdjustmentState) {
         if (!photo || !canvasEl) return;
+        const effectiveAdj = stateOverride ?? previewAdjustments ?? adjustments;
         const applyCrop = activeTool !== 'crop';
-        const res = await processImage(photo.path, adjustments, draft, draft ? 900 : 1600, {
+
+        // 120fps WebGL2 fast path during live slider scrubbing on hardware GPUs
+        if (
+            draft &&
+            applyCrop &&
+            webglRenderer?.isAvailable &&
+            canUseWebGLFastPath(effectiveAdj)
+        ) {
+            const ok = webglRenderer.renderToCanvas(
+                canvasEl,
+                effectiveAdj,
+                showShadowClipping,
+                showHighlightClipping,
+            );
+            if (ok) return;
+        }
+
+        const res = await processImage(photo.path, effectiveAdj, draft, draft ? 900 : 1600, {
             draft,
             applyCrop,
         });
         if (!res.imageData) return;
+
+        lastRenderedW = res.imageData.width;
+        lastRenderedH = res.imageData.height;
+        lastRenderedRgba = new Uint8ClampedArray(res.imageData.data);
+
+        const displayBuf = new Uint8ClampedArray(res.imageData.data);
+        const clipStats = applyClippingOverlay(displayBuf, {
+            showShadows: showShadowClipping,
+            showHighlights: showHighlightClipping,
+        });
+        hasShadowClip = clipStats.hasShadowClip;
+        hasHighlightClip = clipStats.hasHighlightClip;
 
         if (canvasEl.width !== res.imageData.width || canvasEl.height !== res.imageData.height) {
             canvasEl.width = res.imageData.width;
@@ -166,11 +347,57 @@
         }
         const ctx = canvasEl.getContext('2d');
         if (ctx) {
-            ctx.putImageData(res.imageData, 0, 0);
+            ctx.putImageData(new ImageData(displayBuf, res.imageData.width, res.imageData.height), 0, 0);
         }
         if (res.histogram) {
             histogram = res.histogram;
         }
+        renderRubylithCanvas();
+    }
+
+    function repaintClippingOverlayOnly() {
+        if (!lastRenderedRgba || !canvasEl || lastRenderedW <= 0 || lastRenderedH <= 0) return;
+        const displayBuf = new Uint8ClampedArray(lastRenderedRgba);
+        const stats = applyClippingOverlay(displayBuf, {
+            showShadows: showShadowClipping,
+            showHighlights: showHighlightClipping,
+        });
+        hasShadowClip = stats.hasShadowClip;
+        hasHighlightClip = stats.hasHighlightClip;
+        const ctx = canvasEl.getContext('2d');
+        ctx?.putImageData(new ImageData(displayBuf, lastRenderedW, lastRenderedH), 0, 0);
+    }
+
+    function toggleShadowClipping() {
+        showShadowClipping = !showShadowClipping;
+        repaintClippingOverlayOnly();
+    }
+
+    function toggleHighlightClipping() {
+        showHighlightClipping = !showHighlightClipping;
+        repaintClippingOverlayOnly();
+    }
+
+    function toggleAllClipping() {
+        const next = !(showShadowClipping || showHighlightClipping);
+        showShadowClipping = next;
+        showHighlightClipping = next;
+        repaintClippingOverlayOnly();
+        pushToast(next ? 'Clipping warnings ON (Shadows blue · Highlights red)' : 'Clipping warnings OFF', 'info');
+    }
+
+    function toggleMaskOverlay() {
+        showMaskOverlay = !showMaskOverlay;
+        renderRubylithCanvas();
+    }
+
+    function setLoupeZoom(targetZoom: number, cursorX = 0.5, cursorY = 0.5) {
+        loupe = computeLoupeZoom(loupe, targetZoom, cursorX, cursorY);
+    }
+
+    function cycleLoupeZoom(cursorX = 0.5, cursorY = 0.5) {
+        if (loupe.zoom < 1.5) setLoupeZoom(2, cursorX, cursorY);
+        else setLoupeZoom(1, 0.5, 0.5);
     }
 
     type AdjustmentPatchEvent = { key: keyof AdjustmentState; value: unknown } | Partial<AdjustmentState>;
@@ -202,9 +429,15 @@
     }
 
     function handleReplaceState(e: CustomEvent<AdjustmentState>) {
+        previewAdjustments = null;
         adjustments = cloneAdjustments(e.detail);
         pushHistory(adjustments, 'Apply Recipe');
         runDevelopRender(false);
+    }
+
+    function handlePreviewState(e: CustomEvent<AdjustmentState | null>) {
+        previewAdjustments = e.detail ? cloneAdjustments(e.detail) : null;
+        runDevelopRender(Boolean(previewAdjustments));
     }
 
     function handleMaskOverlayScrub(e: CustomEvent<MaskLayer[]>) {
@@ -313,9 +546,80 @@
         pushToast('Exported XMP sidecar', 'success');
     }
 
+    function getCleanAfterCanvas(): HTMLCanvasElement {
+        const clean = document.createElement('canvas');
+        if (lastRenderedRgba && lastRenderedW > 0 && lastRenderedH > 0) {
+            clean.width = lastRenderedW;
+            clean.height = lastRenderedH;
+            const ctx = clean.getContext('2d');
+            ctx?.putImageData(
+                new ImageData(new Uint8ClampedArray(lastRenderedRgba), lastRenderedW, lastRenderedH),
+                0,
+                0,
+            );
+            return clean;
+        }
+        return canvasEl;
+    }
+
+    function handleExportBeforeAfterCard() {
+        if (!origCanvasEl || !canvasEl) return;
+        const afterClean = getCleanAfterCanvas();
+        const activeRecipe = filterPresets.find((p) => p.id === adjustments.activePresetId);
+        const card = composeBeforeAfterCard(origCanvasEl, afterClean, {
+            title: rec?.title || photo.filename,
+            subtitle: rec ? `${rec.camera} · ${rec.focalLength} ${rec.aperture}` : photo.filename,
+            recipeName: activeRecipe?.name,
+            splitPct,
+        });
+        const a = document.createElement('a');
+        a.href = card.toDataURL('image/png');
+        const stem = (rec?.title || photo.filename).toLowerCase().replace(/[^a-z0-9]+/g, '_');
+        a.download = `${stem}_before_after_card.png`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        pushToast('Exported Before / After Split Card PNG', 'success');
+    }
+
+    async function handleExportBeforeAfterWipe() {
+        if (!origCanvasEl || !canvasEl || recordingWipe) return;
+        recordingWipe = true;
+        try {
+            const afterClean = getCleanAfterCanvas();
+            const activeRecipe = filterPresets.find((p) => p.id === adjustments.activePresetId);
+            const blob = await recordBeforeAfterWipe(origCanvasEl, afterClean, {
+                title: rec?.title || photo.filename,
+                subtitle: rec ? `${rec.camera} · ${rec.focalLength} ${rec.aperture}` : photo.filename,
+                recipeName: activeRecipe?.name,
+            });
+            if (!blob) {
+                handleExportBeforeAfterCard();
+                return;
+            }
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            const stem = (rec?.title || photo.filename).toLowerCase().replace(/[^a-z0-9]+/g, '_');
+            a.download = `${stem}_before_after_wipe.webm`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 4000);
+            pushToast('Exported animated Before / After Wipe Reveal (WebM)', 'success');
+        } catch (err) {
+            console.error(err);
+            pushToast('Wipe recording unavailable — exported Split Card PNG instead', 'info');
+            handleExportBeforeAfterCard();
+        } finally {
+            recordingWipe = false;
+        }
+    }
+
     function handleSendToAtelier() {
         if (canvasEl && canvasEl.width > 0) {
-            setEditedPreview(photo.id, canvasEl.toDataURL('image/jpeg', 0.92));
+            const clean = getCleanAfterCanvas();
+            setEditedPreview(photo.id, clean.toDataURL('image/jpeg', 0.92));
         }
         showExportDialog = false;
         dispatch('openAtelier', photo);
@@ -324,9 +628,13 @@
     function setTool(tool: EditorTool) {
         const prev = activeTool;
         activeTool = tool;
+        if (tool === 'crop') {
+            loupe = { zoom: 1, panX: 0, panY: 0 };
+        }
         if (prev === 'crop' || tool === 'crop') {
             runDevelopRender(false);
         }
+        renderRubylithCanvas();
     }
 
     function applyCropRatio(ratio: number | null) {
@@ -358,7 +666,7 @@
         setTool('adjust');
     }
 
-    function getCanvasNormCoords(e: PointerEvent): { x: number; y: number } | null {
+    function getCanvasNormCoords(e: PointerEvent | MouseEvent): { x: number; y: number } | null {
         if (!canvasEl) return null;
         const rect = canvasEl.getBoundingClientRect();
         if (rect.width === 0 || rect.height === 0) return null;
@@ -368,7 +676,27 @@
         };
     }
 
+    function handleCanvasDblClick(e: MouseEvent) {
+        if (activeTool !== 'adjust') return;
+        const pt = getCanvasNormCoords(e);
+        cycleLoupeZoom(pt?.x ?? 0.5, pt?.y ?? 0.5);
+    }
+
+    function handleCanvasWheel(e: WheelEvent) {
+        if (!isBrushActive) return;
+        e.preventDefault();
+        const delta = e.deltaY < 0 ? 1.2 : -1.2;
+        maskBrushSize = Math.max(1.5, Math.min(25, Number((maskBrushSize + delta).toFixed(1))));
+    }
+
     function handleCanvasPointerDown(e: PointerEvent) {
+        // Spacebar Hand-Pan or zoomed drag in adjust mode
+        if ((spaceHeld || activeTool === 'adjust') && loupe.zoom > 1.01) {
+            panningLoupe = true;
+            panStart = { x: e.clientX, y: e.clientY, panX: loupe.panX, panY: loupe.panY };
+            return;
+        }
+
         const pt = getCanvasNormCoords(e);
         if (!pt) return;
 
@@ -409,9 +737,9 @@
                 paintingBrush = true;
                 const stroke = {
                     points: [pt],
-                    size: 0.075,
-                    feather: 50,
-                    flow: 75,
+                    size: maskBrushSize / 100,
+                    feather: maskBrushFeather,
+                    flow: 78,
                     density: 100,
                     erase: e.altKey,
                 };
@@ -425,10 +753,35 @@
     }
 
     function handleCanvasPointerMove(e: PointerEvent) {
+        if (panningLoupe && canvasEl) {
+            const rect = canvasEl.getBoundingClientRect();
+            const dx = (e.clientX - panStart.x) / Math.max(1, rect.width);
+            const dy = (e.clientY - panStart.y) / Math.max(1, rect.height);
+            const clamped = clampLoupePan(loupe.zoom, panStart.panX + dx, panStart.panY + dy);
+            loupe = { ...loupe, ...clamped };
+            return;
+        }
+
         if (draggingSplit && canvasEl) {
             const rect = canvasEl.getBoundingClientRect();
             splitPct = Math.max(4, Math.min(96, ((e.clientX - rect.left) / rect.width) * 100));
             return;
+        }
+
+        if (isBrushActive && stageFrameEl) {
+            const rect = stageFrameEl.getBoundingClientRect();
+            const inside =
+                e.clientX >= rect.left &&
+                e.clientX <= rect.right &&
+                e.clientY >= rect.top &&
+                e.clientY <= rect.bottom;
+            brushCursor = {
+                x: e.clientX - rect.left,
+                y: e.clientY - rect.top,
+                visible: inside,
+            };
+        } else if (brushCursor.visible) {
+            brushCursor = { ...brushCursor, visible: false };
         }
 
         if (paintingBrush && selectedMaskId) {
@@ -447,6 +800,7 @@
     }
 
     function handleCanvasPointerUp() {
+        if (panningLoupe) panningLoupe = false;
         if (draggingSplit) draggingSplit = false;
         if (paintingBrush) {
             paintingBrush = false;
@@ -457,34 +811,65 @@
 
     function handleKeydown(e: KeyboardEvent) {
         if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        const lower = e.key.toLowerCase();
+        if ((e.metaKey || e.ctrlKey) && lower === 'z') {
             e.preventDefault();
             if (e.shiftKey) handleRedo();
             else handleUndo();
         } else if (e.key === '\\') {
             e.preventDefault();
             compareMode = compareMode === 'original' ? 'off' : 'original';
-        } else if (e.key.toLowerCase() === 'y' && !e.metaKey && !e.ctrlKey) {
+        } else if (lower === 'y' && !e.metaKey && !e.ctrlKey) {
             e.preventDefault();
             compareMode = compareMode === 'split' ? 'off' : 'split';
+        } else if (lower === 'j' && !e.metaKey && !e.ctrlKey) {
+            e.preventDefault();
+            toggleAllClipping();
+        } else if (lower === 'z' && !e.metaKey && !e.ctrlKey) {
+            e.preventDefault();
+            cycleLoupeZoom(0.5, 0.5);
+        } else if (lower === 'o' && !e.metaKey && !e.ctrlKey && activeTool === 'mask') {
+            e.preventDefault();
+            toggleMaskOverlay();
+        } else if (e.key === '[' && isBrushActive) {
+            e.preventDefault();
+            maskBrushSize = Math.max(1.5, Number((maskBrushSize - 1.5).toFixed(1)));
+        } else if (e.key === ']' && isBrushActive) {
+            e.preventDefault();
+            maskBrushSize = Math.min(25, Number((maskBrushSize + 1.5).toFixed(1)));
+        } else if (e.key === ' ' && loupe.zoom > 1.01) {
+            e.preventDefault();
+            spaceHeld = true;
         } else if (e.key === 'Escape' && activeTool !== 'adjust') {
             setTool('adjust');
         }
     }
 
+    function handleKeyup(e: KeyboardEvent) {
+        if (e.key === ' ') spaceHeld = false;
+    }
+
     onMount(() => {
+        webglRenderer = new WebGLDevelopRenderer();
         window.addEventListener('keydown', handleKeydown);
+        window.addEventListener('keyup', handleKeyup);
         window.addEventListener('pointermove', handleCanvasPointerMove);
         window.addEventListener('pointerup', handleCanvasPointerUp);
     });
 
     onDestroy(() => {
         window.removeEventListener('keydown', handleKeydown);
+        window.removeEventListener('keyup', handleKeyup);
         window.removeEventListener('pointermove', handleCanvasPointerMove);
         window.removeEventListener('pointerup', handleCanvasPointerUp);
         if (maskScrubRaf) cancelAnimationFrame(maskScrubRaf);
+        webglRenderer?.dispose();
         unloadEditorSource();
     });
+
+    $: brushDiameterPx = canvasEl
+        ? Math.max(14, Math.round((maskBrushSize / 100) * Math.min(canvasEl.clientWidth || 600, canvasEl.clientHeight || 400) * 2))
+        : 36;
 </script>
 
 <!-- Dedicated Neutral Darkroom Surface (Apple Photos Edit aesthetic — single ultra-clean header) -->
@@ -513,7 +898,7 @@
             </div>
         </div>
 
-        <!-- Center: Quiet Floating Compare & Undo Pill -->
+        <!-- Center: Quiet Floating Compare, Loupe Zoom & Undo Pill -->
         <div
             class="flex items-center gap-1 rounded-full p-1"
             style="background: var(--bg-elevated); border: 1px solid var(--border-subtle);"
@@ -538,6 +923,23 @@
             >
                 <SplitSquareHorizontal size={13} />
                 Split
+            </button>
+            <span class="mx-0.5 h-3.5 w-px" style="background: var(--border-subtle);" />
+            <button
+                type="button"
+                data-loupe-zoom
+                class="flex items-center gap-1 rounded-full px-2.5 py-1 font-mono-tech text-[11px] font-medium whitespace-nowrap transition-colors"
+                style="background: {loupe.zoom > 1.01 ? 'var(--accent-subtle)' : 'transparent'}; color: {loupe.zoom > 1.01 ? 'var(--accent-text)' : 'var(--text-secondary)'};"
+                title="Toggle 200% Loupe Zoom (Z) · Hold Space to pan"
+                on:click={() => cycleLoupeZoom(0.5, 0.5)}
+            >
+                {#if loupe.zoom > 1.01}
+                    <ZoomOut size={12} />
+                    {Math.round(loupe.zoom * 100)}%
+                {:else}
+                    <ZoomIn size={12} />
+                    Fit
+                {/if}
             </button>
             <span class="mx-0.5 h-3.5 w-px" style="background: var(--border-subtle);" />
             <button
@@ -602,95 +1004,137 @@
         <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
             <!-- Canvas Stage -->
             <div class="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-4">
-                <div class="relative inline-flex max-h-full max-w-full items-center justify-center">
-                    <canvas
-                        bind:this={canvasEl}
-                        data-darkroom-canvas
-                        on:pointerdown={handleCanvasPointerDown}
-                        class="block max-h-[calc(100vh-174px)] max-w-full rounded-xl shadow-[0_24px_64px_rgba(0,0,0,0.65)]"
-                        style="cursor: {activeTool === 'heal' || activeTool === 'lensblur' ? 'crosshair' : activeTool === 'mask' ? 'default' : 'default'}; opacity: {compareMode === 'original' ? 0 : 1};"
-                    />
+                <div
+                    bind:this={stageFrameEl}
+                    class="relative inline-flex max-h-full max-w-full items-center justify-center overflow-hidden rounded-xl shadow-[0_24px_64px_rgba(0,0,0,0.65)]"
+                    style={heroStyle}
+                >
+                    <div
+                        class="relative inline-flex items-center justify-center transition-transform duration-150 ease-out"
+                        style="transform: scale({loupe.zoom}) translate({loupe.panX * 100}%, {loupe.panY * 100}%); transform-origin: center center;"
+                    >
+                        <canvas
+                            bind:this={canvasEl}
+                            data-darkroom-canvas
+                            on:pointerdown={handleCanvasPointerDown}
+                            on:dblclick={handleCanvasDblClick}
+                            on:wheel={handleCanvasWheel}
+                            class="block max-h-[calc(100vh-174px)] max-w-full"
+                            style="cursor: {panningLoupe ? 'grabbing' : (spaceHeld || (activeTool === 'adjust' && loupe.zoom > 1.01)) ? 'grab' : activeTool === 'heal' || activeTool === 'lensblur' ? 'crosshair' : isBrushActive ? 'none' : 'default'}; opacity: {compareMode === 'original' ? 0 : 1};"
+                        />
 
-                    <!-- Original Overlay for Original / Split Curtain -->
-                    <canvas
-                        bind:this={origCanvasEl}
-                        class="pointer-events-none absolute inset-0 h-full w-full rounded-xl object-contain"
-                        style="opacity: {compareMode === 'off' ? 0 : 1}; clip-path: {compareMode === 'split' ? `inset(0 ${100 - splitPct}% 0 0)` : 'none'};"
-                    />
+                        <!-- Rubylith Mask Coverage Overlay (O key) -->
+                        <canvas
+                            bind:this={rubylithCanvasEl}
+                            data-rubylith-canvas
+                            class="pointer-events-none absolute inset-0 z-10 h-full w-full"
+                            style="opacity: {showMaskOverlay && activeTool === 'mask' && selectedMask ? 1 : 0};"
+                        />
 
-                    <!-- Draggable Split-Curtain Handle -->
-                    {#if compareMode === 'split'}
-                        <div
-                            class="absolute inset-y-0 z-20 flex -translate-x-1/2 cursor-ew-resize items-center"
-                            style="left: {splitPct}%;"
-                            on:pointerdown|stopPropagation={() => (draggingSplit = true)}
-                        >
-                            <div class="h-full w-[2px] bg-white shadow-[0_0_8px_rgba(0,0,0,0.75)]" />
-                            <div class="absolute left-1/2 top-1/2 flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white/80 bg-black/75 text-white shadow-lg backdrop-blur-md">
-                                <SplitSquareHorizontal size={14} />
+                        <!-- Original Overlay for Original / Split Curtain -->
+                        <canvas
+                            bind:this={origCanvasEl}
+                            class="pointer-events-none absolute inset-0 h-full w-full object-contain"
+                            style="opacity: {compareMode === 'off' ? 0 : 1}; clip-path: {compareMode === 'split' ? `inset(0 ${100 - splitPct}% 0 0)` : 'none'};"
+                        />
+
+                        <!-- Draggable Split-Curtain Handle -->
+                        {#if compareMode === 'split'}
+                            <div
+                                class="absolute inset-y-0 z-20 flex -translate-x-1/2 cursor-ew-resize items-center"
+                                style="left: {splitPct}%;"
+                                on:pointerdown|stopPropagation={() => (draggingSplit = true)}
+                            >
+                                <div class="h-full w-[2px] bg-white shadow-[0_0_8px_rgba(0,0,0,0.75)]" />
+                                <div class="absolute left-1/2 top-1/2 flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white/80 bg-black/75 text-white shadow-lg backdrop-blur-md">
+                                    <SplitSquareHorizontal size={14} />
+                                </div>
                             </div>
-                        </div>
-                        <span class="pointer-events-none absolute left-3 top-3 z-20 rounded-full bg-black/65 px-2.5 py-0.5 text-[10.5px] font-medium text-white backdrop-blur-md">
-                            Before
-                        </span>
-                        <span class="pointer-events-none absolute right-3 top-3 z-20 rounded-full bg-black/65 px-2.5 py-0.5 text-[10.5px] font-medium text-white backdrop-blur-md">
-                            After
-                        </span>
-                    {:else if compareMode === 'original'}
-                        <span class="pointer-events-none absolute left-3 top-3 z-20 rounded-full bg-black/65 px-2.5 py-0.5 text-[10.5px] font-medium text-white backdrop-blur-md">
-                            Original
-                        </span>
-                    {/if}
+                            <span class="pointer-events-none absolute left-3 top-3 z-20 rounded-full bg-black/65 px-2.5 py-0.5 text-[10.5px] font-medium text-white backdrop-blur-md">
+                                Before
+                            </span>
+                            <span class="pointer-events-none absolute right-3 top-3 z-20 rounded-full bg-black/65 px-2.5 py-0.5 text-[10.5px] font-medium text-white backdrop-blur-md">
+                                After
+                            </span>
+                        {:else if compareMode === 'original'}
+                            <span class="pointer-events-none absolute left-3 top-3 z-20 rounded-full bg-black/65 px-2.5 py-0.5 text-[10.5px] font-medium text-white backdrop-blur-md">
+                                Original
+                            </span>
+                        {/if}
 
-                    <!-- Bokeh Focus Crosshair -->
-                    {#if activeTool === 'lensblur' && adjustments.lensBlurEnabled}
+                        <!-- Bokeh Focus Crosshair -->
+                        {#if activeTool === 'lensblur' && adjustments.lensBlurEnabled}
+                            <div
+                                class="pointer-events-none absolute z-20 h-9 w-9 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 shadow-lg"
+                                style="left: {adjustments.lensBlurFocusX * 100}%; top: {adjustments.lensBlurFocusY * 100}%; border-color: var(--accent);"
+                            >
+                                <div
+                                    class="absolute left-1/2 top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full"
+                                    style="background: var(--accent);"
+                                />
+                            </div>
+                        {/if}
+
+                        <!-- Heal Spot Rings -->
+                        {#if activeTool === 'heal'}
+                            {#each adjustments.spots as sp (sp.id)}
+                                <div
+                                    class="pointer-events-none absolute z-20 -translate-x-1/2 -translate-y-1/2 rounded-full border border-dashed"
+                                    style="left: {sp.x * 100}%; top: {sp.y * 100}%; width: {Math.max(16, sp.radius * 420)}px; height: {Math.max(16, sp.radius * 420)}px; border-color: var(--accent);"
+                                />
+                            {/each}
+                        {/if}
+
+                        <!-- Interactive Crop Overlay -->
+                        {#if activeTool === 'crop' && canvasEl}
+                            <CropOverlay
+                                bind:cropX={adjustments.cropX}
+                                bind:cropY={adjustments.cropY}
+                                bind:cropWidth={adjustments.cropWidth}
+                                bind:cropHeight={adjustments.cropHeight}
+                                previewWidth={canvasEl.clientWidth || 800}
+                                previewHeight={canvasEl.clientHeight || 600}
+                                on:change={() => {
+                                    adjustments = { ...adjustments };
+                                }}
+                            />
+                        {/if}
+
+                        <!-- Interactive Linear/Radial Mask Overlay -->
+                        {#if activeTool === 'mask' && selectedMaskId && canvasEl}
+                            <MaskingOverlay
+                                masks={adjustments.masks}
+                                activeMaskId={selectedMaskId}
+                                previewWidth={canvasEl.clientWidth || 800}
+                                previewHeight={canvasEl.clientHeight || 600}
+                                on:select={(e) => {
+                                    selectedMaskId = e.detail;
+                                    renderRubylithCanvas();
+                                }}
+                                on:scrub={handleMaskOverlayScrub}
+                                on:changeEnd={handleMaskOverlayEnd}
+                            />
+                        {/if}
+                    </div>
+
+                    <!-- Live Brush Size & Feather Ring Cursor -->
+                    {#if isBrushActive && brushCursor.visible}
                         <div
-                            class="pointer-events-none absolute z-20 h-9 w-9 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 shadow-lg"
-                            style="left: {adjustments.lensBlurFocusX * 100}%; top: {adjustments.lensBlurFocusY * 100}%; border-color: var(--accent);"
+                            class="pointer-events-none absolute z-40 -translate-x-1/2 -translate-y-1/2 rounded-full border border-white/90 shadow-[0_0_0_1px_rgba(0,0,0,0.65)]"
+                            style="left: {brushCursor.x}px; top: {brushCursor.y}px; width: {brushDiameterPx}px; height: {brushDiameterPx}px;"
                         >
                             <div
-                                class="absolute left-1/2 top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full"
-                                style="background: var(--accent);"
+                                class="absolute inset-0 m-auto rounded-full border border-dashed border-white/55"
+                                style="width: {Math.max(20, 100 - maskBrushFeather * 0.65)}%; height: {Math.max(20, 100 - maskBrushFeather * 0.65)}%;"
                             />
                         </div>
                     {/if}
 
-                    <!-- Heal Spot Rings -->
-                    {#if activeTool === 'heal'}
-                        {#each adjustments.spots as sp (sp.id)}
-                            <div
-                                class="pointer-events-none absolute z-20 -translate-x-1/2 -translate-y-1/2 rounded-full border border-dashed"
-                                style="left: {sp.x * 100}%; top: {sp.y * 100}%; width: {Math.max(16, sp.radius * 420)}px; height: {Math.max(16, sp.radius * 420)}px; border-color: var(--accent);"
-                            />
-                        {/each}
-                    {/if}
-
-                    <!-- Interactive Crop Overlay -->
-                    {#if activeTool === 'crop' && canvasEl}
-                        <CropOverlay
-                            bind:cropX={adjustments.cropX}
-                            bind:cropY={adjustments.cropY}
-                            bind:cropWidth={adjustments.cropWidth}
-                            bind:cropHeight={adjustments.cropHeight}
-                            previewWidth={canvasEl.clientWidth || 800}
-                            previewHeight={canvasEl.clientHeight || 600}
-                            on:change={() => {
-                                adjustments = { ...adjustments };
-                            }}
-                        />
-                    {/if}
-
-                    <!-- Fixed Interactive Linear/Radial Mask Overlay (Zero Cursor Glitch!) -->
-                    {#if activeTool === 'mask' && selectedMaskId && canvasEl}
-                        <MaskingOverlay
-                            masks={adjustments.masks}
-                            activeMaskId={selectedMaskId}
-                            previewWidth={canvasEl.clientWidth || 800}
-                            previewHeight={canvasEl.clientHeight || 600}
-                            on:select={(e) => (selectedMaskId = e.detail)}
-                            on:scrub={handleMaskOverlayScrub}
-                            on:changeEnd={handleMaskOverlayEnd}
-                        />
+                    <!-- Live Recipe Hover Preview Indicator -->
+                    {#if previewAdjustments}
+                        <span class="pointer-events-none absolute bottom-3 left-1/2 z-30 -translate-x-1/2 rounded-full bg-black/70 px-3 py-1 text-[11px] font-medium text-white backdrop-blur-md">
+                            Previewing Recipe · Click to apply
+                        </span>
                     {/if}
                 </div>
 
@@ -741,6 +1185,12 @@
                             Done
                         </button>
                     </div>
+                {:else if loupe.zoom > 1.01}
+                    <div
+                        class="pointer-events-none absolute bottom-2 left-1/2 z-[50] -translate-x-1/2 rounded-full bg-black/70 px-3 py-1 text-[11px] text-white/90 backdrop-blur-md"
+                    >
+                        {Math.round(loupe.zoom * 100)}% Loupe · Drag to pan · Press Z to fit
+                    </div>
                 {/if}
 
                 {#if isLoading}
@@ -780,6 +1230,14 @@
             {selectedMaskId}
             {autoEnhancing}
             {activeTool}
+            {photoSrc}
+            {showShadowClipping}
+            {showHighlightClipping}
+            {hasShadowClip}
+            {hasHighlightClip}
+            {showMaskOverlay}
+            bind:maskBrushSize
+            bind:maskBrushFeather
             bind:healMode
             bind:healSize
             bind:healFeather
@@ -789,17 +1247,22 @@
             on:scrub={handleScrub}
             on:change={handleChange}
             on:replaceState={handleReplaceState}
+            on:previewState={handlePreviewState}
             on:autoEnhance={handleAutoEnhance}
             on:resetAll={handleResetAll}
             on:selectMask={(e) => {
                 selectedMaskId = e.detail;
                 if (e.detail) setTool('mask');
+                renderRubylithCanvas();
             }}
             on:activateTool={(e) => setTool(e.detail)}
             on:applyCropRatio={(e) => applyCropRatio(e.detail)}
             on:commitCrop={commitCrop}
             on:copySettings={handleCopySettings}
             on:pasteSettings={handlePasteSettings}
+            on:toggleShadowClip={toggleShadowClipping}
+            on:toggleHighlightClip={toggleHighlightClipping}
+            on:toggleMaskOverlay={toggleMaskOverlay}
         />
     </div>
 
@@ -808,10 +1271,14 @@
             photoFilename={photo.filename}
             exporting={isExporting}
             hdrEnabled={adjustments.hdrEnabled}
+            {recordingWipe}
             on:close={() => (showExportDialog = false)}
             on:export={handleExport}
             on:exportXmp={handleExportXmp}
             on:sendToAtelier={handleSendToAtelier}
+            on:exportBeforeAfterCard={handleExportBeforeAfterCard}
+            on:exportBeforeAfterWipe={handleExportBeforeAfterWipe}
         />
     {/if}
 </div>
+

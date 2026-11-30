@@ -7,6 +7,7 @@
         type FilterPreset,
     } from './adjustments';
     import { applyPresetCleanly } from './developSettings';
+    import { renderBrowserDevelop } from './browserEngine';
     import type { HistogramData } from './imageProcessor';
     import {
         customPresets,
@@ -70,12 +71,21 @@
     export let healOpacity = 100;
     export let photoId = 0;
     export let photoFilename = '';
-    $: void (photoId + photoFilename.length);
+    export let photoSrc = '';
+    export let showShadowClipping = false;
+    export let showHighlightClipping = false;
+    export let hasShadowClip = false;
+    export let hasHighlightClip = false;
+    export let showMaskOverlay = false;
+    export let maskBrushSize = 7.5;
+    export let maskBrushFeather = 50;
+    $: void photoFilename.length;
 
     const dispatch = createEventDispatcher<{
         change: { key: keyof AdjustmentState; value: unknown } | Partial<AdjustmentState>;
         scrub: { key: keyof AdjustmentState; value: unknown } | Partial<AdjustmentState>;
         replaceState: AdjustmentState;
+        previewState: AdjustmentState | null;
         autoEnhance: void;
         resetAll: void;
         selectMask: string | null;
@@ -84,6 +94,9 @@
         commitCrop: void;
         copySettings: void;
         pasteSettings: void;
+        toggleShadowClip: void;
+        toggleHighlightClip: void;
+        toggleMaskOverlay: void;
     }>();
 
     type SidebarTab = 'develop' | 'recipes' | 'crop' | 'masks' | 'retouch' | 'history';
@@ -113,9 +126,57 @@
     };
 
     let presetAmount = 100;
+    let recipeThumbMap: Record<string, string> = {};
+    let thumbGenNonce = 0;
+    let lastThumbPhotoKey = '';
 
     $: allPresets = [...$customPresets, ...filterPresets];
     $: activePresetObj = allPresets.find((p) => p.id === adjustments.activePresetId) ?? null;
+
+    // Generate crisp live 160px previews of the active photo for every Film Recipe when Recipes tab opens
+    $: if (activeTab === 'recipes' && photoSrc && `${photoId}:${photoSrc}:${allPresets.length}` !== lastThumbPhotoKey) {
+        lastThumbPhotoKey = `${photoId}:${photoSrc}:${allPresets.length}`;
+        generateRecipeThumbnails(photoSrc, allPresets);
+    }
+
+    function generateRecipeThumbnails(src: string, presets: FilterPreset[]) {
+        if (typeof document === 'undefined' || !src) return;
+        const nonce = ++thumbGenNonce;
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = async () => {
+            if (nonce !== thumbGenNonce) return;
+            // Downscale source once to 160px max edge for ultra-fast batch recipe rendering
+            const scale = Math.min(1, 160 / Math.max(1, img.naturalWidth, img.naturalHeight));
+            const baseW = Math.max(1, Math.round(img.naturalWidth * scale));
+            const baseH = Math.max(1, Math.round(img.naturalHeight * scale));
+            const baseCanvas = document.createElement('canvas');
+            baseCanvas.width = baseW;
+            baseCanvas.height = baseH;
+            const bCtx = baseCanvas.getContext('2d');
+            if (!bCtx) return;
+            bCtx.drawImage(img, 0, 0, baseW, baseH);
+
+            const outCanvas = document.createElement('canvas');
+            const nextMap: Record<string, string> = {};
+            for (const preset of presets) {
+                if (nonce !== thumbGenNonce) return;
+                const state = applyPresetCleanly(defaultAdjustments, preset.id, preset.adjustments, 100);
+                const rendered = renderBrowserDevelop(baseCanvas, state, true, 160);
+                outCanvas.width = rendered.width;
+                outCanvas.height = rendered.height;
+                const oCtx = outCanvas.getContext('2d');
+                if (oCtx) {
+                    oCtx.putImageData(new ImageData(new Uint8ClampedArray(rendered.rgba), rendered.width, rendered.height), 0, 0);
+                    nextMap[preset.id] = outCanvas.toDataURL('image/jpeg', 0.82);
+                    recipeThumbMap = { ...nextMap };
+                }
+                // Yield between thumbnails so UI stays silky responsive
+                await new Promise((r) => setTimeout(r, 0));
+            }
+        };
+        img.src = src;
+    }
 
     function toggleSection(id: string) {
         openSections = { ...openSections, [id]: !openSections[id] };
@@ -123,8 +184,18 @@
 
     function applyRecipe(preset: FilterPreset) {
         presetAmount = 100;
+        dispatch('previewState', null);
         const next = applyPresetCleanly(adjustments, preset.id, preset.adjustments, 100);
         dispatch('replaceState', next);
+    }
+
+    function previewRecipeHover(preset: FilterPreset) {
+        const next = applyPresetCleanly(adjustments, preset.id, preset.adjustments, 100);
+        dispatch('previewState', next);
+    }
+
+    function clearRecipeHover() {
+        dispatch('previewState', null);
     }
 
     function handlePresetAmountInput(e: Event) {
@@ -196,6 +267,12 @@
             {histogram}
             hdrEnabled={adjustments.hdrEnabled}
             hdrMaxBoost={adjustments.hdrMaxBoost}
+            {showShadowClipping}
+            {showHighlightClipping}
+            {hasShadowClip}
+            {hasHighlightClip}
+            on:toggleShadowClip
+            on:toggleHighlightClip
         />
 
         <div
@@ -458,40 +535,66 @@
                     </div>
                 {/if}
 
-                <div class="grid grid-cols-2 gap-2">
+                <div class="grid grid-cols-2 gap-2" role="list" on:mouseleave={clearRecipeHover}>
                     {#each allPresets as preset (preset.id)}
                         {@const isActive = adjustments.activePresetId === preset.id}
+                        {@const thumbUrl = recipeThumbMap[preset.id]}
                         <div
-                            class="group relative flex flex-col overflow-hidden rounded-2xl transition-colors"
+                            class="group relative flex flex-col overflow-hidden rounded-2xl transition-all"
                             style="background: {isActive ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; box-shadow: {isActive ? 'inset 0 0 0 1.5px var(--accent)' : 'none'};"
                         >
                             <button
                                 type="button"
-                                class="flex flex-col p-3 text-left"
+                                data-recipe-card={preset.id}
+                                class="flex flex-col text-left"
+                                on:mouseenter={() => previewRecipeHover(preset)}
+                                on:focus={() => previewRecipeHover(preset)}
+                                on:blur={clearRecipeHover}
                                 on:click={() => applyRecipe(preset)}
                             >
-                                <div class="mb-2 flex items-center justify-between">
-                                    <div class="flex items-center gap-1">
-                                        {#each preset.swatch as hex}
-                                            <span class="h-2.5 w-2.5 rounded-full" style="background: {hex};" />
-                                        {/each}
-                                    </div>
-                                    <span class="font-mono-tech text-[9.5px]" style="color: var(--text-tertiary);">
+                                <!-- Live Mini Photo Preview Swatch -->
+                                <div class="relative aspect-[16/10] w-full overflow-hidden bg-black/20">
+                                    {#if thumbUrl}
+                                        <img
+                                            src={thumbUrl}
+                                            alt="{preset.name} preview"
+                                            class="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                                        />
+                                    {:else}
+                                        <div
+                                            class="h-full w-full"
+                                            style="background: linear-gradient(135deg, {preset.swatch[0]}, {preset.swatch[1]} 55%, {preset.swatch[2]});"
+                                        />
+                                    {/if}
+                                    <span
+                                        class="font-mono-tech absolute right-1.5 top-1.5 rounded-full bg-black/60 px-1.5 py-0.5 text-[9px] font-semibold text-white backdrop-blur-sm"
+                                    >
                                         {preset.stockCode || 'LUT'}
                                     </span>
                                 </div>
-                                <span class="truncate text-xs font-semibold" style="color: var(--text-primary);">
-                                    {preset.name}
-                                </span>
-                                <span class="text-[10.5px] capitalize" style="color: var(--text-tertiary);">
-                                    {preset.category}
-                                </span>
+                                <div class="px-2.5 py-2">
+                                    <div class="flex items-center justify-between gap-1">
+                                        <span class="truncate text-[11.5px] font-semibold" style="color: var(--text-primary);">
+                                            {preset.name}
+                                        </span>
+                                    </div>
+                                    <div class="mt-0.5 flex items-center justify-between">
+                                        <span class="text-[10px] capitalize" style="color: var(--text-tertiary);">
+                                            {preset.category}
+                                        </span>
+                                        <div class="flex items-center gap-0.5">
+                                            {#each preset.swatch as hex}
+                                                <span class="h-2 w-2 rounded-full" style="background: {hex};" />
+                                            {/each}
+                                        </div>
+                                    </div>
+                                </div>
                             </button>
                             {#if preset.category === 'custom'}
                                 <button
                                     type="button"
-                                    class="absolute right-2 top-2 rounded-full p-1 opacity-0 transition-opacity group-hover:opacity-100"
-                                    style="color: var(--danger);"
+                                    class="absolute left-1.5 top-1.5 rounded-full bg-black/60 p-1 opacity-0 transition-opacity group-hover:opacity-100"
+                                    style="color: #FCA5A5;"
                                     aria-label="Delete custom recipe"
                                     on:click={() => deleteCustomPreset(preset.id)}
                                 >
@@ -576,9 +679,13 @@
             <MaskingPanel
                 {adjustments}
                 {selectedMaskId}
+                {showMaskOverlay}
+                bind:brushSize={maskBrushSize}
+                bind:brushFeather={maskBrushFeather}
                 on:change
                 on:scrub
                 on:selectMask
+                on:toggleMaskOverlay
             />
 
         {:else if activeTab === 'retouch'}

@@ -27,11 +27,22 @@
         convertFileSource,
         toggleFavorite,
         pushToast,
+        captureHeroOrigin,
         type Photo,
         type GalleryViewMode,
         type CullFilter,
     } from '../lib/store';
     import { getCuratedRecord } from '../lib/tauriMock';
+    import {
+        defaultExifFilter,
+        extractCameraFacets,
+        isExifFilterActive,
+        matchesExifFilter,
+        type ExifFilterCriteria,
+        type FocalBucket,
+        type OrientationFilter,
+        type StatusFilter,
+    } from '../lib/filters/exifFilter';
     import {
         Search,
         SlidersHorizontal,
@@ -53,6 +64,7 @@
         Compass,
         Sparkles,
         Pencil,
+        Command,
     } from 'lucide-svelte';
 
     const dispatch = createEventDispatcher<{
@@ -60,30 +72,58 @@
         openDarkroom: Photo;
         openAtelier: Photo;
         startExhibition: number;
+        openPalette: void;
     }>();
 
     let selectedCategory: string | null = null;
     let showPopover = false;
+    let exifFilter: ExifFilterCriteria = { ...defaultExifFilter };
 
     $: categoryNames = Array.from(
         new Set($photos.map((p) => getCuratedRecord(p.id)?.category || p.folderRel || 'Archive')),
     );
 
+    $: cameraFacets = extractCameraFacets(
+        $photos.map((p) => ({
+            id: p.id,
+            width: p.width ?? 1600,
+            height: p.height ?? 1200,
+            camera: getCuratedRecord(p.id)?.camera ?? undefined,
+        })),
+    );
+
     $: visiblePhotos = $filteredPhotos.filter((p) => {
+        const rec = getCuratedRecord(p.id);
         if (selectedCategory) {
-            const cat = getCuratedRecord(p.id)?.category || p.folderRel || 'Archive';
+            const cat = rec?.category || p.folderRel || 'Archive';
             if (cat !== selectedCategory) return false;
         }
         const rating = $photoRatings[p.id] ?? 0;
         const flag = $photoFlags[p.id] ?? 'none';
-        if ($cullFilter === 'picked') return flag === 'pick';
-        if ($cullFilter === 'rated') return rating >= 4;
-        if ($cullFilter === 'rejected') return flag === 'reject';
-        return true;
+        if ($cullFilter === 'picked' && flag !== 'pick') return false;
+        if ($cullFilter === 'rated' && rating < 4) return false;
+        if ($cullFilter === 'rejected' && flag !== 'reject') return false;
+
+        return matchesExifFilter(
+            {
+                id: p.id,
+                width: p.width ?? 1600,
+                height: p.height ?? 1200,
+                isFavorite: p.isFavorite,
+                camera: rec?.camera ?? undefined,
+                focalLength: rec?.focalLength ?? undefined,
+                hasEdits: Boolean($editedPreviewCache[p.id]),
+            },
+            exifFilter,
+        );
     });
 
     $: selectedCount = $selectedPhotoIds.size;
-    $: hasActiveFilter = selectedCategory !== null || $cullFilter !== 'all' || $searchQuery.trim().length > 0;
+    $: hasActiveFilter =
+        selectedCategory !== null ||
+        $cullFilter !== 'all' ||
+        $searchQuery.trim().length > 0 ||
+        isExifFilterActive(exifFilter);
 
     const VIEW_MODES: Array<{ id: GalleryViewMode; label: string; icon: typeof LayoutGrid }> = [
         { id: 'mosaic', label: 'Mosaic', icon: LayoutGrid },
@@ -97,6 +137,25 @@
         { id: 'picked', label: 'Picked' },
         { id: 'rated', label: '4★+' },
         { id: 'rejected', label: 'Rejected' },
+    ];
+
+    const FOCAL_FILTERS: Array<{ id: FocalBucket; label: string }> = [
+        { id: 'all', label: 'Any' },
+        { id: 'wide', label: 'Wide <35' },
+        { id: 'standard', label: 'Std 35–70' },
+        { id: 'telephoto', label: 'Tele >70' },
+    ];
+
+    const ORIENTATION_FILTERS: Array<{ id: OrientationFilter; label: string }> = [
+        { id: 'all', label: 'Any' },
+        { id: 'landscape', label: 'Landscape' },
+        { id: 'portrait', label: 'Portrait' },
+    ];
+
+    const STATUS_FILTERS: Array<{ id: StatusFilter; label: string }> = [
+        { id: 'all', label: 'All' },
+        { id: 'favorites', label: 'Favorites' },
+        { id: 'edited', label: 'Edited' },
     ];
 
     function getSrc(p: Photo): string {
@@ -132,11 +191,21 @@
             togglePhotoSelection(photo.id);
             return;
         }
+        const el = (e.currentTarget as HTMLElement)?.querySelector('img') as HTMLElement | null;
+        captureHeroOrigin(photo.id, el ?? (e.currentTarget as HTMLElement), 20);
         dispatch('openDetail', photo);
+    }
+
+    function openDarkroomWithHero(e: MouseEvent, photo: Photo) {
+        const card = (e.currentTarget as HTMLElement)?.closest('article');
+        const img = card?.querySelector('img') as HTMLElement | null;
+        captureHeroOrigin(photo.id, img, 20);
+        dispatch('openDarkroom', photo);
     }
 
     function clearAllFilters() {
         selectedCategory = null;
+        exifFilter = { ...defaultExifFilter };
         cullFilter.set('all');
         searchQuery.set('');
     }
@@ -205,6 +274,20 @@
                     {/if}
                 </div>
 
+                <!-- Spotlight Command Palette Trigger -->
+                <button
+                    type="button"
+                    data-open-palette
+                    aria-label="Open Command Palette"
+                    class="hidden h-10 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors md:flex"
+                    style="background: var(--bg-surface); color: var(--text-secondary);"
+                    title="Command Palette (Ctrl/Cmd + K)"
+                    on:click={() => dispatch('openPalette')}
+                >
+                    <Command size={13} />
+                    <span class="font-mono-tech text-[11px]">K</span>
+                </button>
+
                 <!-- View, Filter & Tools Popover Trigger -->
                 <button
                     type="button"
@@ -250,7 +333,7 @@
                 {#if showPopover}
                     <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-noninteractive-element-interactions -->
                     <div
-                        class="absolute right-0 top-12 z-[150] w-72 rounded-3xl border p-4 shadow-2xl backdrop-blur-2xl"
+                        class="absolute right-0 top-12 z-[150] max-h-[78vh] w-80 overflow-y-auto rounded-3xl border p-4 shadow-2xl backdrop-blur-2xl"
                         style="background: var(--bg-glass-strong); border-color: var(--border-subtle); box-shadow: var(--shadow-lg);"
                         on:click|stopPropagation
                         role="dialog"
@@ -326,6 +409,96 @@
                                         {cf.label}
                                     </button>
                                 {/each}
+                            </div>
+                        </div>
+
+                        <!-- EXIF Smart Filters (Camera, Focal Length, Orientation, Status) -->
+                        <div class="mb-4 space-y-3 border-t pt-3.5" style="border-color: var(--border-subtle);">
+                            <div class="flex items-center justify-between">
+                                <p class="text-[11px] font-semibold tracking-wide" style="color: var(--text-tertiary);">
+                                    EXIF Smart Filter
+                                </p>
+                                {#if isExifFilterActive(exifFilter)}
+                                    <button
+                                        type="button"
+                                        class="text-[11px] font-medium hover:underline"
+                                        style="color: var(--accent-text);"
+                                        on:click={() => (exifFilter = { ...defaultExifFilter })}
+                                    >
+                                        Clear
+                                    </button>
+                                {/if}
+                            </div>
+
+                            {#if cameraFacets.length > 0}
+                                <div>
+                                    <span class="mb-1.5 block text-[10px] font-medium" style="color: var(--text-tertiary);">Camera Body</span>
+                                    <div class="flex flex-wrap gap-1">
+                                        {#each cameraFacets as cam (cam)}
+                                            <button
+                                                type="button"
+                                                data-filter-camera={cam}
+                                                class="rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors"
+                                                style="background: {exifFilter.camera === cam ? 'var(--accent)' : 'var(--bg-surface)'}; color: {exifFilter.camera === cam ? 'var(--accent-on)' : 'var(--text-secondary)'};"
+                                                on:click={() => (exifFilter = { ...exifFilter, camera: exifFilter.camera === cam ? null : cam })}
+                                            >
+                                                {cam}
+                                            </button>
+                                        {/each}
+                                    </div>
+                                </div>
+                            {/if}
+
+                            <div>
+                                <span class="mb-1.5 block text-[10px] font-medium" style="color: var(--text-tertiary);">Focal Length</span>
+                                <div class="grid grid-cols-4 gap-1">
+                                    {#each FOCAL_FILTERS as ff (ff.id)}
+                                        <button
+                                            type="button"
+                                            data-filter-focal={ff.id}
+                                            class="rounded-xl py-1 text-[10.5px] font-medium transition-colors"
+                                            style="background: {exifFilter.focalBucket === ff.id ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; color: {exifFilter.focalBucket === ff.id ? 'var(--accent-text)' : 'var(--text-secondary)'};"
+                                            on:click={() => (exifFilter = { ...exifFilter, focalBucket: ff.id })}
+                                        >
+                                            {ff.label}
+                                        </button>
+                                    {/each}
+                                </div>
+                            </div>
+
+                            <div class="grid grid-cols-2 gap-2">
+                                <div>
+                                    <span class="mb-1.5 block text-[10px] font-medium" style="color: var(--text-tertiary);">Orientation</span>
+                                    <div class="grid grid-cols-3 gap-0.5">
+                                        {#each ORIENTATION_FILTERS as ofl (ofl.id)}
+                                            <button
+                                                type="button"
+                                                data-filter-orientation={ofl.id}
+                                                class="rounded-lg py-1 text-[10px] font-medium transition-colors"
+                                                style="background: {exifFilter.orientation === ofl.id ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; color: {exifFilter.orientation === ofl.id ? 'var(--accent-text)' : 'var(--text-secondary)'};"
+                                                on:click={() => (exifFilter = { ...exifFilter, orientation: ofl.id })}
+                                            >
+                                                {ofl.label === 'Landscape' ? 'Land' : ofl.label === 'Portrait' ? 'Port' : 'Any'}
+                                            </button>
+                                        {/each}
+                                    </div>
+                                </div>
+                                <div>
+                                    <span class="mb-1.5 block text-[10px] font-medium" style="color: var(--text-tertiary);">Status</span>
+                                    <div class="grid grid-cols-3 gap-0.5">
+                                        {#each STATUS_FILTERS as sf (sf.id)}
+                                            <button
+                                                type="button"
+                                                data-filter-status={sf.id}
+                                                class="rounded-lg py-1 text-[10px] font-medium transition-colors"
+                                                style="background: {exifFilter.status === sf.id ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; color: {exifFilter.status === sf.id ? 'var(--accent-text)' : 'var(--text-secondary)'};"
+                                                on:click={() => (exifFilter = { ...exifFilter, status: sf.id })}
+                                            >
+                                                {sf.label === 'Favorites' ? 'Fav' : sf.label}
+                                            </button>
+                                        {/each}
+                                    </div>
+                                </div>
                             </div>
                         </div>
 
@@ -432,7 +605,7 @@
                                 class="flex h-8 w-8 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-md transition-transform hover:scale-105 hover:bg-black/70"
                                 title="Edit in Darkroom"
                                 aria-label="Develop in Darkroom"
-                                on:click|stopPropagation={() => dispatch('openDarkroom', photo)}
+                                on:click|stopPropagation={(e) => openDarkroomWithHero(e, photo)}
                             >
                                 <Pencil size={13} />
                             </button>

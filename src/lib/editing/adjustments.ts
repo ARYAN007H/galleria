@@ -82,6 +82,8 @@ export interface MaskLayer {
     type: MaskType;
     active: boolean;
     inverted: boolean;
+    /** Sub-mask compositing operation against the active mask stack */
+    blendOp?: 'add' | 'subtract' | 'intersect';
 
     // Linear / Radial geometry [0..1]
     x1: number;

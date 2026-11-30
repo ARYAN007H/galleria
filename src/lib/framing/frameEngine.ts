@@ -58,6 +58,11 @@ export interface FrameRecipe {
     showExif: boolean;
     showLogoMark: boolean;
     showDate: boolean;
+    showCamera?: boolean;
+    showLens?: boolean;
+    showExposure?: boolean;
+    showFilmStock?: boolean;
+    showLocation?: boolean;
     customCaption: string;
     watermarks: WatermarkLayer[];
 }
@@ -171,6 +176,11 @@ export const defaultFrameRecipe: FrameRecipe = {
     showExif: true,
     showLogoMark: true,
     showDate: true,
+    showCamera: true,
+    showLens: true,
+    showExposure: true,
+    showFilmStock: true,
+    showLocation: true,
     customCaption: '',
     watermarks: [],
 };
@@ -450,31 +460,45 @@ export function renderFramedCanvas(
     if (recipe.template !== 'none' && box.chinHeight > 24 && (recipe.showExif || recipe.customCaption)) {
         const midY = box.chinTop + box.chinHeight * 0.52;
         const baseScale = (box.canvasW / 1200) * 1.18;
-        const telemetry = formatExifTelemetryLine(exif);
+        const showCam = recipe.showCamera !== false;
+        const showLens = recipe.showLens !== false;
+        const showExp = recipe.showExposure !== false;
+        const showStock = recipe.showFilmStock !== false;
+        const showLoc = recipe.showLocation !== false;
+        const telemetry = showExp ? formatExifTelemetryLine(exif) : '';
+        const locDate = [showLoc ? exif.location : '', recipe.showDate ? exif.dateTaken : '']
+            .filter(Boolean)
+            .join(' · ');
 
         ctx.save();
         ctx.fillStyle = recipe.inkColor;
         ctx.textBaseline = 'middle';
 
         if (recipe.template === 'leica-minimal') {
-            // Left: Camera & Lens; Right: Red dot + Telemetry
             const leftX = box.photoX;
             const rightX = box.photoX + box.photoW;
             ctx.textAlign = 'left';
-            ctx.font = `600 ${Math.round(21 * baseScale)}px "Plus Jakarta Sans", sans-serif`;
-            ctx.fillText(exif.camera || 'LEICA M11', leftX, midY - 11 * baseScale);
-            ctx.globalAlpha = 0.68;
-            ctx.font = `400 ${Math.round(13.5 * baseScale)}px "JetBrains Mono", monospace`;
-            ctx.fillText(recipe.customCaption || exif.lens || 'Summilux-M 35mm f/1.4 ASPH', leftX, midY + 13 * baseScale);
+            if (showCam) {
+                ctx.font = `600 ${Math.round(21 * baseScale)}px "Plus Jakarta Sans", sans-serif`;
+                ctx.fillText(exif.camera || 'LEICA M11', leftX, midY - 11 * baseScale);
+            }
+            const subLeft = recipe.customCaption || (showLens ? exif.lens : '') || (showStock ? exif.filmStock || '' : '');
+            if (subLeft) {
+                ctx.globalAlpha = 0.68;
+                ctx.font = `400 ${Math.round(13.5 * baseScale)}px "JetBrains Mono", monospace`;
+                ctx.fillText(subLeft, leftX, midY + 13 * baseScale);
+            }
 
             ctx.globalAlpha = 1;
             ctx.textAlign = 'right';
-            ctx.font = `500 ${Math.round(14.5 * baseScale)}px "JetBrains Mono", monospace`;
-            ctx.fillText(telemetry, rightX, midY - 9 * baseScale);
-            if (recipe.showDate && exif.dateTaken) {
+            if (telemetry) {
+                ctx.font = `500 ${Math.round(14.5 * baseScale)}px "JetBrains Mono", monospace`;
+                ctx.fillText(telemetry, rightX, midY - 9 * baseScale);
+            }
+            if (locDate) {
                 ctx.globalAlpha = 0.58;
                 ctx.font = `400 ${Math.round(12.5 * baseScale)}px "JetBrains Mono", monospace`;
-                ctx.fillText(`${exif.location ? exif.location + ' · ' : ''}${exif.dateTaken}`, rightX, midY + 13 * baseScale);
+                ctx.fillText(locDate, rightX, midY + 13 * baseScale);
             }
 
             if (recipe.showLogoMark) {
@@ -489,47 +513,67 @@ export function renderFramedCanvas(
             const leftX = box.photoX;
             const rightX = box.photoX + box.photoW;
             ctx.textAlign = 'left';
-            ctx.fillStyle = recipe.accentColor;
-            ctx.font = `600 ${Math.round(13 * baseScale)}px "JetBrains Mono", monospace`;
-            ctx.fillText((exif.filmStock || 'CLASSIC CHROME').toUpperCase(), leftX, midY - 13 * baseScale);
-            ctx.fillStyle = recipe.inkColor;
-            ctx.font = `600 ${Math.round(19 * baseScale)}px "Plus Jakarta Sans", sans-serif`;
-            ctx.fillText(exif.camera || 'FUJIFILM X-T5', leftX, midY + 11 * baseScale);
+            if (showStock) {
+                ctx.fillStyle = recipe.accentColor;
+                ctx.font = `600 ${Math.round(13 * baseScale)}px "JetBrains Mono", monospace`;
+                ctx.fillText((exif.filmStock || 'CLASSIC CHROME').toUpperCase(), leftX, midY - 13 * baseScale);
+            }
+            if (showCam) {
+                ctx.fillStyle = recipe.inkColor;
+                ctx.font = `600 ${Math.round(19 * baseScale)}px "Plus Jakarta Sans", sans-serif`;
+                ctx.fillText(exif.camera || 'FUJIFILM X-T5', leftX, midY + 11 * baseScale);
+            }
 
             ctx.textAlign = 'right';
-            ctx.font = `500 ${Math.round(14.5 * baseScale)}px "JetBrains Mono", monospace`;
-            ctx.fillText(telemetry, rightX, midY - 8 * baseScale);
-            ctx.globalAlpha = 0.68;
-            ctx.font = `400 ${Math.round(13 * baseScale)}px "Plus Jakarta Sans", sans-serif`;
-            ctx.fillText(recipe.customCaption || exif.lens, rightX, midY + 14 * baseScale);
+            ctx.fillStyle = recipe.inkColor;
+            if (telemetry) {
+                ctx.font = `500 ${Math.round(14.5 * baseScale)}px "JetBrains Mono", monospace`;
+                ctx.fillText(telemetry, rightX, midY - 8 * baseScale);
+            }
+            const rightSub = recipe.customCaption || (showLens ? exif.lens : '') || locDate;
+            if (rightSub) {
+                ctx.globalAlpha = 0.68;
+                ctx.font = `400 ${Math.round(13 * baseScale)}px "Plus Jakarta Sans", sans-serif`;
+                ctx.fillText(rightSub, rightX, midY + 14 * baseScale);
+            }
         } else if (recipe.template === 'polaroid-sx70') {
             ctx.textAlign = 'center';
             ctx.font = `italic 400 ${Math.round(30 * baseScale)}px "Fraunces", Georgia, serif`;
-            const caption = recipe.customCaption || exif.title || exif.location || 'Untitled Study';
+            const caption = recipe.customCaption || exif.title || (showLoc ? exif.location : '') || 'Untitled Study';
             ctx.fillText(caption, box.canvasW / 2, midY - 9 * baseScale);
             if (recipe.showExif) {
-                ctx.globalAlpha = 0.62;
-                ctx.font = `400 ${Math.round(13 * baseScale)}px "JetBrains Mono", monospace`;
-                ctx.fillText(`${exif.camera} · ${telemetry}`, box.canvasW / 2, midY + 23 * baseScale);
+                const subLine = [showCam ? exif.camera : '', telemetry, showStock ? exif.filmStock : '']
+                    .filter(Boolean)
+                    .join(' · ');
+                if (subLine) {
+                    ctx.globalAlpha = 0.62;
+                    ctx.font = `400 ${Math.round(13 * baseScale)}px "JetBrains Mono", monospace`;
+                    ctx.fillText(subLine, box.canvasW / 2, midY + 23 * baseScale);
+                }
             }
         } else if (recipe.template === 'hasselblad-pro' || recipe.template === 'museum-mat' || recipe.template === 'gallery-shadow') {
             ctx.textAlign = 'center';
             ctx.font = `500 ${Math.round(20 * baseScale)}px "Fraunces", Georgia, serif`;
-            const headline = recipe.customCaption || exif.title || exif.camera;
+            const headline = recipe.customCaption || exif.title || (showCam ? exif.camera : '');
             ctx.fillText(headline, box.canvasW / 2, midY - 11 * baseScale);
 
             if (recipe.showExif) {
                 ctx.globalAlpha = 0.56;
                 ctx.font = `400 ${Math.round(12 * baseScale)}px "JetBrains Mono", monospace`;
-                const sub = [exif.camera, telemetry, recipe.showDate ? exif.dateTaken : ''].filter(Boolean).join('  /  ');
-                ctx.fillText(sub, box.canvasW / 2, midY + 13 * baseScale);
+                const sub = [showCam ? exif.camera : '', showLens ? exif.lens : '', telemetry, locDate]
+                    .filter(Boolean)
+                    .join('  /  ');
+                if (sub) ctx.fillText(sub, box.canvasW / 2, midY + 13 * baseScale);
             }
         } else if (recipe.template === 'film-strip-35mm') {
             ctx.textAlign = 'left';
             ctx.fillStyle = recipe.inkColor;
             ctx.globalAlpha = 0.8;
             ctx.font = `500 ${Math.round(12 * baseScale)}px "JetBrains Mono", monospace`;
-            ctx.fillText(`${exif.camera} · ${telemetry}`, box.photoX, midY);
+            const stripLine = [showCam ? exif.camera : '', telemetry, showStock ? exif.filmStock : '']
+                .filter(Boolean)
+                .join(' · ');
+            if (stripLine) ctx.fillText(stripLine, box.photoX, midY);
         }
         ctx.restore();
     }

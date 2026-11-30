@@ -96,7 +96,7 @@ function hueDistanceDeg(a: number, b: number): number {
 
 const BAND_CENTERS = [0, 30, 60, 120, 180, 235, 280, 325];
 
-function evalMaskWeight(mask: MaskLayer, u: number, v: number, lum: number, hue: number): number {
+export function evalMaskWeight(mask: MaskLayer, u: number, v: number, lum: number, hue: number): number {
     let w = 0;
     switch (mask.type) {
         case 'linear_gradient': {
@@ -190,6 +190,7 @@ export function renderBrowserDevelop(
     source: HTMLImageElement | HTMLCanvasElement,
     settingsOrState: DevelopSettings | AdjustmentState,
     draft = false,
+    maxEdgeOverride?: number,
 ): RenderedFrame {
     const adj: AdjustmentState =
         'exposure' in settingsOrState && 'temperature' in settingsOrState
@@ -208,7 +209,7 @@ export function renderBrowserDevelop(
     const cropW = Math.max(0.05, Math.min(1 - cropX, adj.cropWidth ?? 1));
     const cropH = Math.max(0.05, Math.min(1 - cropY, adj.cropHeight ?? 1));
 
-    const maxEdge = draft ? 900 : 1600;
+    const maxEdge = maxEdgeOverride ?? (draft ? 900 : 1600);
     const rawOutW = Math.max(1, Math.round(srcW * cropW));
     const rawOutH = Math.max(1, Math.round(srcH * cropH));
     const scale = Math.min(1, maxEdge / Math.max(rawOutW, rawOutH));
@@ -443,11 +444,21 @@ export function renderBrowserDevelop(
             g = lutG[lutMaster[clampByte(g * 255)]] / 255;
             b = lutB[lutMaster[clampByte(b * 255)]] / 255;
 
-            // Active local masks
+            // Active local masks (supports Add / Subtract / Intersect sub-mask compositing)
             if (activeMasks.length > 0) {
                 const [mh, , ml] = rgbToHsl(r, g, b);
-                for (const m of activeMasks) {
-                    const w = evalMaskWeight(m, u, v, ml, mh);
+                let prevCoverage = 0;
+                for (let mi = 0; mi < activeMasks.length; mi++) {
+                    const m = activeMasks[mi];
+                    const rawW = evalMaskWeight(m, u, v, ml, mh);
+                    let w = rawW;
+                    if (mi > 0 && m.blendOp === 'subtract') {
+                        w = Math.max(0, prevCoverage - rawW);
+                    } else if (mi > 0 && m.blendOp === 'intersect') {
+                        w = prevCoverage * rawW;
+                    }
+                    prevCoverage = mi === 0 ? rawW : m.blendOp === 'subtract' ? Math.max(0, prevCoverage - rawW) : m.blendOp === 'intersect' ? prevCoverage * rawW : Math.min(1, Math.max(prevCoverage, rawW));
+
                     if (w > 0.004) {
                         const ma = m.adjustments;
                         if (typeof ma.exposure === 'number' && ma.exposure !== 0) {

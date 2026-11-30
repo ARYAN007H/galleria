@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { onMount, onDestroy } from 'svelte';
     import {
         photos,
         storyboardConfig,
@@ -11,15 +12,23 @@
         STORYBOARD_TEMPLATES,
         computeStoryboardSlots,
         renderStoryboardCanvas,
+        sliceCarouselSlides,
+        defaultSlotTransform,
+        type SlotTransform,
         type StoryboardConfig,
         type StoryboardTemplateId,
     } from '../lib/storyboards/storyboardLayout';
-    import { Download, Shuffle, Check } from 'lucide-svelte';
+    import { Download, Shuffle, Check, ArrowLeftRight, RotateCcw, Layers } from 'lucide-svelte';
 
     let canvasEl: HTMLCanvasElement;
     let selectedSlot = 0;
     let imageCache = new Map<string, HTMLImageElement>();
     let renderNonce = 0;
+
+    let slotTransforms: Record<number, SlotTransform> = {};
+    let draggedPhotoId: number | null = null;
+    let panningSlot: number | null = null;
+    let panStart = { x: 0, y: 0, panX: 0, panY: 0 };
 
     const PAPER_THEMES = [
         { name: 'Archival Cream', paper: '#F5F1E9', ink: '#18181B' },
@@ -32,8 +41,9 @@
     $: slotIds = $storyboardSlotIds;
     $: layoutMeta = computeStoryboardSlots(cfg, 1600);
     $: activeTemplate = STORYBOARD_TEMPLATES.find((t) => t.id === cfg.template) ?? STORYBOARD_TEMPLATES[0];
+    $: activeSlotTransform = slotTransforms[selectedSlot] ?? defaultSlotTransform;
 
-    $: if (canvasEl && cfg && slotIds && $photos.length > 0 && $editedPreviewCache) {
+    $: if (canvasEl && cfg && slotIds && $photos.length > 0 && $editedPreviewCache && slotTransforms) {
         triggerRender();
     }
 
@@ -55,26 +65,63 @@
 
     function selectTemplate(id: StoryboardTemplateId) {
         selectedSlot = 0;
+        slotTransforms = {};
         updateConfig({ template: id });
     }
 
-    function assignPhotoToSlot(photoId: number) {
+    function updateSlotTransform(slotIdx: number, patch: Partial<SlotTransform>) {
+        const cur = slotTransforms[slotIdx] ?? { ...defaultSlotTransform };
+        slotTransforms = {
+            ...slotTransforms,
+            [slotIdx]: {
+                panX: Math.max(-1, Math.min(1, patch.panX ?? cur.panX)),
+                panY: Math.max(-1, Math.min(1, patch.panY ?? cur.panY)),
+                zoom: Math.max(1, Math.min(2.5, patch.zoom ?? cur.zoom)),
+            },
+        };
+    }
+
+    function resetSlotTransform(slotIdx: number) {
+        slotTransforms = { ...slotTransforms, [slotIdx]: { ...defaultSlotTransform } };
+    }
+
+    function assignPhotoToSlot(photoId: number, targetSlot = selectedSlot, autoAdvance = true) {
         storyboardSlotIds.update((arr) => {
             const copy = [...arr];
-            while (copy.length <= selectedSlot) copy.push(null);
-            copy[selectedSlot] = photoId;
+            while (copy.length <= targetSlot) copy.push(null);
+            copy[targetSlot] = photoId;
             return copy;
         });
-        // Advance to next slot smoothly for rapid storyboarding
-        if (selectedSlot < activeTemplate.slotCount - 1) {
+        resetSlotTransform(targetSlot);
+        if (autoAdvance && selectedSlot < activeTemplate.slotCount - 1) {
             selectedSlot += 1;
         }
+    }
+
+    function swapSlots(a: number, b: number) {
+        if (a === b || a < 0 || b < 0 || a >= activeTemplate.slotCount || b >= activeTemplate.slotCount) return;
+        storyboardSlotIds.update((arr) => {
+            const copy = [...arr];
+            while (copy.length < activeTemplate.slotCount) {
+                copy.push($photos[copy.length % Math.max(1, $photos.length)]?.id ?? null);
+            }
+            const tmp = copy[a];
+            copy[a] = copy[b];
+            copy[b] = tmp;
+            return copy;
+        });
+        const ta = slotTransforms[a] ?? { ...defaultSlotTransform };
+        const tb = slotTransforms[b] ?? { ...defaultSlotTransform };
+        slotTransforms = { ...slotTransforms, [a]: tb, [b]: ta };
+        selectedSlot = b;
+        pushToast(`Swapped Slot ${a + 1} ↔ Slot ${b + 1}`, 'info');
     }
 
     function autoFillSeries() {
         const ids = $photos.map((p) => p.id);
         const shuffled = [...ids].sort(() => Math.random() - 0.5);
         storyboardSlotIds.set(shuffled);
+        slotTransforms = {};
         pushToast('Arranged fresh editorial sequence', 'info');
     }
 
@@ -93,10 +140,9 @@
         });
     }
 
-    async function triggerRender() {
-        const token = ++renderNonce;
+    async function collectSlotImages() {
         const needed = activeTemplate.slotCount;
-        const imgs = await Promise.all(
+        return Promise.all(
             Array.from({ length: needed }, (_, idx) => {
                 const pid = slotIds[idx];
                 const p = $photos.find((x) => x.id === pid) ?? $photos[idx % Math.max(1, $photos.length)];
@@ -105,33 +151,68 @@
                 return loadImg(src);
             }),
         );
-        if (token !== renderNonce || !canvasEl) return;
-        renderStoryboardCanvas(canvasEl, cfg, imgs, 1600);
     }
 
-    function handleCanvasClick(e: MouseEvent) {
-        if (!canvasEl) return;
+    async function triggerRender() {
+        const token = ++renderNonce;
+        const imgs = await collectSlotImages();
+        if (token !== renderNonce || !canvasEl) return;
+        renderStoryboardCanvas(canvasEl, cfg, imgs, 1600, slotTransforms, true);
+    }
+
+    function hitTestSlot(clientX: number, clientY: number): number | null {
+        if (!canvasEl) return null;
         const rect = canvasEl.getBoundingClientRect();
-        const cx = ((e.clientX - rect.left) / rect.width) * layoutMeta.canvasW;
-        const cy = ((e.clientY - rect.top) / rect.height) * layoutMeta.canvasH;
+        if (rect.width === 0 || rect.height === 0) return null;
+        const cx = ((clientX - rect.left) / rect.width) * layoutMeta.canvasW;
+        const cy = ((clientY - rect.top) / rect.height) * layoutMeta.canvasH;
         const hit = layoutMeta.slots.find(
             (s) => cx >= s.x && cx <= s.x + s.width && cy >= s.y && cy <= s.y + s.height,
         );
-        if (hit) selectedSlot = hit.index;
+        return hit ? hit.index : null;
+    }
+
+    function handleCanvasPointerDown(e: PointerEvent) {
+        const idx = hitTestSlot(e.clientX, e.clientY);
+        if (idx === null) return;
+        selectedSlot = idx;
+        panningSlot = idx;
+        const cur = slotTransforms[idx] ?? defaultSlotTransform;
+        panStart = { x: e.clientX, y: e.clientY, panX: cur.panX, panY: cur.panY };
+    }
+
+    function handleWindowPointerMove(e: PointerEvent) {
+        if (panningSlot === null || !canvasEl) return;
+        const rect = canvasEl.getBoundingClientRect();
+        const dx = (e.clientX - panStart.x) / Math.max(120, rect.width * 0.28);
+        const dy = (e.clientY - panStart.y) / Math.max(120, rect.height * 0.28);
+        updateSlotTransform(panningSlot, {
+            panX: panStart.panX + dx,
+            panY: panStart.panY + dy,
+        });
+    }
+
+    function handleWindowPointerUp() {
+        panningSlot = null;
+    }
+
+    function handleCanvasDrop(e: DragEvent) {
+        e.preventDefault();
+        const raw = e.dataTransfer?.getData('text/plain');
+        const pid = draggedPhotoId ?? (raw ? Number(raw) : null);
+        draggedPhotoId = null;
+        if (!pid) return;
+        const hitIdx = hitTestSlot(e.clientX, e.clientY);
+        const target = hitIdx ?? selectedSlot;
+        selectedSlot = target;
+        assignPhotoToSlot(pid, target, false);
+        pushToast(`Placed photograph in Slot ${target + 1}`, 'info');
     }
 
     async function exportStoryboard(format: 'png' | 'jpeg') {
-        const needed = activeTemplate.slotCount;
-        const imgs = await Promise.all(
-            Array.from({ length: needed }, (_, idx) => {
-                const pid = slotIds[idx];
-                const p = $photos.find((x) => x.id === pid) ?? $photos[idx % Math.max(1, $photos.length)];
-                if (!p) return Promise.resolve(null);
-                return loadImg($editedPreviewCache[p.id] || convertFileSource(p.path));
-            }),
-        );
+        const imgs = await collectSlotImages();
         const outCanvas = document.createElement('canvas');
-        renderStoryboardCanvas(outCanvas, cfg, imgs, 2800);
+        renderStoryboardCanvas(outCanvas, cfg, imgs, 2800, slotTransforms, false);
         const mime = format === 'png' ? 'image/png' : 'image/jpeg';
         const url = outCanvas.toDataURL(mime, 0.95);
         const a = document.createElement('a');
@@ -142,10 +223,38 @@
         a.remove();
         pushToast(`Exported HiDPI ${activeTemplate.name}`, 'success');
     }
+
+    async function exportCarouselSlides() {
+        const imgs = await collectSlotImages();
+        const master = document.createElement('canvas');
+        // Exact 3 × 1080×1350 (4:5 Instagram Carousel resolution)
+        renderStoryboardCanvas(master, cfg, imgs, 3240, slotTransforms, false);
+        const slides = sliceCarouselSlides(master, 3);
+        for (let i = 0; i < slides.length; i++) {
+            const a = document.createElement('a');
+            a.href = slides[i].toDataURL('image/png');
+            a.download = `galleria_carousel_4x5_slide_0${i + 1}.png`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            await new Promise((r) => setTimeout(r, 180));
+        }
+        pushToast('Exported 3 seamless 4:5 Carousel slides (1080×1350)', 'success');
+    }
+
+    onMount(() => {
+        window.addEventListener('pointermove', handleWindowPointerMove);
+        window.addEventListener('pointerup', handleWindowPointerUp);
+    });
+
+    onDestroy(() => {
+        window.removeEventListener('pointermove', handleWindowPointerMove);
+        window.removeEventListener('pointerup', handleWindowPointerUp);
+    });
 </script>
 
 <div class="flex h-full overflow-hidden" style="background: var(--bg-base);">
-    <!-- Left Vertical Photo Tray (Keeps bottom completely clear for floating Bottom Pill) -->
+    <!-- Left Vertical Photo Tray (Click or Drag directly onto any slot) -->
     <nav
         class="flex h-full w-[92px] shrink-0 flex-col items-center gap-2 overflow-y-auto px-3 py-4"
         style="background: var(--bg-base);"
@@ -161,15 +270,21 @@
             {@const isPlaced = slotIds.slice(0, activeTemplate.slotCount).includes(item.id)}
             <button
                 type="button"
-                class="relative h-14 w-14 shrink-0 overflow-hidden rounded-2xl border-2 transition-all hover:scale-[1.04]"
+                draggable="true"
+                class="relative h-14 w-14 shrink-0 cursor-grab overflow-hidden rounded-2xl border-2 transition-all hover:scale-[1.04] active:cursor-grabbing"
                 style="border-color: {isPlaced ? 'var(--accent)' : 'transparent'};"
-                title="Click to place in Slot {selectedSlot + 1}"
+                title="Click or drag onto any slot"
+                on:dragstart={(e) => {
+                    draggedPhotoId = item.id;
+                    e.dataTransfer?.setData('text/plain', String(item.id));
+                }}
+                on:dragend={() => (draggedPhotoId = null)}
                 on:click={() => assignPhotoToSlot(item.id)}
             >
                 <img
                     src={$editedPreviewCache[item.id] || convertFileSource(item.path)}
                     alt={item.filename}
-                    class="h-full w-full object-cover"
+                    class="h-full w-full object-cover pointer-events-none"
                 />
                 {#if isPlaced}
                     <span
@@ -205,6 +320,18 @@
                     <Shuffle size={13} />
                     Shuffle
                 </button>
+                {#if cfg.template === 'carousel-4x5'}
+                    <button
+                        type="button"
+                        data-export-carousel-slides
+                        class="flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-semibold whitespace-nowrap transition-opacity hover:opacity-90"
+                        style="background: var(--accent-subtle); color: var(--accent-text);"
+                        on:click={exportCarouselSlides}
+                    >
+                        <Layers size={13} />
+                        Export 3 Slides (4:5)
+                    </button>
+                {/if}
                 <button
                     type="button"
                     class="flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold whitespace-nowrap transition-opacity hover:opacity-90"
@@ -217,17 +344,27 @@
             </div>
         </div>
 
-        <div class="flex min-h-0 flex-1 items-center justify-center overflow-hidden px-8 pb-24 pt-2">
-            <button
-                type="button"
-                class="relative inline-flex max-h-full max-w-full cursor-pointer items-center justify-center border-0 bg-transparent p-0"
-                on:click={handleCanvasClick}
+        <div class="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden px-8 pb-24 pt-2">
+            <!-- svelte-ignore a11y-no-static-element-interactions -->
+            <div
+                class="relative inline-flex max-h-full max-w-full items-center justify-center"
+                on:dragover|preventDefault
+                on:drop={handleCanvasDrop}
             >
                 <canvas
                     bind:this={canvasEl}
+                    on:pointerdown={handleCanvasPointerDown}
                     class="block max-h-[calc(100vh-190px)] max-w-full rounded-md shadow-[0_24px_64px_rgba(15,23,42,0.22)]"
+                    style="cursor: {panningSlot !== null ? 'grabbing' : 'grab'};"
                 />
-            </button>
+            </div>
+
+            <span
+                class="pointer-events-none absolute bottom-[88px] left-1/2 -translate-x-1/2 rounded-full px-3 py-1 text-[11px] font-medium"
+                style="background: var(--bg-surface); color: var(--text-secondary);"
+            >
+                Drag inside any slot to reframe · Drag photos from tray to drop
+            </span>
         </div>
     </div>
 
@@ -260,6 +397,55 @@
                         </span>
                     </button>
                 {/each}
+            </div>
+        </div>
+
+        <!-- Direct Manipulation Controls for Selected Slot -->
+        <div class="space-y-3 rounded-2xl p-3.5" style="background: var(--bg-surface);">
+            <div class="flex items-center justify-between">
+                <span class="text-xs font-semibold" style="color: var(--text-primary);">
+                    Slot {selectedSlot + 1} Framing
+                </span>
+                <div class="flex items-center gap-1">
+                    <button
+                        type="button"
+                        data-slot-swap
+                        class="flex items-center gap-1 rounded-full px-2 py-1 text-[10.5px] font-medium"
+                        style="background: var(--bg-elevated); color: var(--text-secondary);"
+                        title="Swap with next slot"
+                        on:click={() => swapSlots(selectedSlot, (selectedSlot + 1) % activeTemplate.slotCount)}
+                    >
+                        <ArrowLeftRight size={11} />
+                        Swap
+                    </button>
+                    <button
+                        type="button"
+                        class="flex items-center justify-center rounded-full p-1"
+                        style="background: var(--bg-elevated); color: var(--text-tertiary);"
+                        title="Reset slot crop & zoom"
+                        aria-label="Reset slot framing"
+                        on:click={() => resetSlotTransform(selectedSlot)}
+                    >
+                        <RotateCcw size={11} />
+                    </button>
+                </div>
+            </div>
+
+            <div>
+                <div class="mb-1 flex justify-between text-[11px]">
+                    <span style="color: var(--text-secondary);">Crop Zoom</span>
+                    <span class="font-mono-tech" style="color: var(--text-primary);">{activeSlotTransform.zoom.toFixed(2)}×</span>
+                </div>
+                <input
+                    type="range"
+                    data-slot-zoom
+                    min="1"
+                    max="2.5"
+                    step="0.05"
+                    value={activeSlotTransform.zoom}
+                    class="studio-range"
+                    on:input={(e) => updateSlotTransform(selectedSlot, { zoom: inputNum(e) })}
+                />
             </div>
         </div>
 
@@ -359,3 +545,4 @@
         </div>
     </aside>
 </div>
+

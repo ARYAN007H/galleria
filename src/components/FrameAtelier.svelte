@@ -5,12 +5,14 @@
         activeFrameRecipe,
         savedFramePresets,
         editedPreviewCache,
+        selectedPhotoIds,
         convertFileSource,
         openPromptDialog,
         pushToast,
         type Photo,
     } from '../lib/store';
     import { getCuratedRecord } from '../lib/tauriMock';
+    import SignaturePadModal from './SignaturePadModal.svelte';
     import {
         FRAME_TEMPLATES,
         renderFramedCanvas,
@@ -32,6 +34,8 @@
         Eye,
         EyeOff,
         SlidersHorizontal,
+        Layers,
+        Feather,
     } from 'lucide-svelte';
 
     export let photo: Photo;
@@ -66,6 +70,9 @@
     let snapGuideX = false;
     let snapGuideY = false;
     let logoInput: HTMLInputElement;
+    let showSignaturePad = false;
+    let batchFraming = false;
+    let batchStatus = '';
 
     const ATELIER_TABS: Array<{ id: AtelierTabId; label: string }> = [
         { id: 'frame', label: 'Frames' },
@@ -203,6 +210,37 @@
         reader.readAsDataURL(file);
     }
 
+    function handleSignatureCommit(e: CustomEvent<{ dataUrl: string; inkColor: string }>) {
+        const { dataUrl, inkColor } = e.detail;
+        const id = `wm-sig-${Date.now()}`;
+        const img = new Image();
+        img.onload = () => {
+            loadedLogos = { ...loadedLogos, [id]: img };
+            const isLightInk = inkColor.toLowerCase() === '#fbf9f5';
+            const hasChin = recipe.bottomChinExtra >= 0.04;
+            const wm: WatermarkLayer = {
+                id,
+                kind: 'logo',
+                text: 'Handwritten Signature',
+                logoDataUrl: dataUrl,
+                x: !isLightInk && hasChin ? 0.5 : 0.82,
+                y: !isLightInk && hasChin ? 0.915 : 0.85,
+                scale: !isLightInk && hasChin ? 0.95 : 0.88,
+                opacity: 0.92,
+                rotation: -2,
+                color: inkColor,
+                fontFamily: 'script',
+                blendMode: 'source-over',
+                visible: true,
+            };
+            updateRecipe({ watermarks: [...recipe.watermarks, wm] });
+            selectedWatermarkId = id;
+            activePanel = 'watermark';
+            pushToast('Added handwritten signature to print', 'success');
+        };
+        img.src = dataUrl;
+    }
+
     function updateWatermark(id: string, patch: Partial<WatermarkLayer>) {
         updateRecipe({
             watermarks: recipe.watermarks.map((w) => (w.id === id ? { ...w, ...patch } : w)),
@@ -286,6 +324,66 @@
         pushToast(`Exported HiDPI framed ${format.toUpperCase()} print`, 'success');
     }
 
+    function loadImgAsync(src: string): Promise<HTMLImageElement | null> {
+        return new Promise((resolve) => {
+            const img = new Image();
+            img.crossOrigin = 'anonymous';
+            img.onload = () => resolve(img);
+            img.onerror = () => resolve(null);
+            img.src = src;
+        });
+    }
+
+    async function handleBatchFrame() {
+        if (batchFraming) return;
+        const selectedIds = Array.from($selectedPhotoIds);
+        const targets =
+            selectedIds.length > 0
+                ? $photos.filter((p) => selectedIds.includes(p.id))
+                : $photos.slice(0, Math.min(3, $photos.length));
+        if (targets.length === 0) return;
+
+        batchFraming = true;
+        let done = 0;
+        try {
+            const outCanvas = document.createElement('canvas');
+            for (const item of targets) {
+                batchStatus = `Framing ${done + 1}/${targets.length}…`;
+                const src = $editedPreviewCache[item.id] || convertFileSource(item.path);
+                const img = await loadImgAsync(src);
+                if (!img) continue;
+                const rec = getCuratedRecord(item.id);
+                const itemExif: FrameExifMeta = {
+                    camera: rec?.camera || 'Digital Camera',
+                    lens: rec?.lens || 'Prime Lens',
+                    focalLength: rec?.focalLength || '35mm',
+                    aperture: rec?.aperture || 'f/2.0',
+                    shutter: rec?.shutterSpeed || '1/250s',
+                    iso: String(rec?.iso ?? 400),
+                    dateTaken: (item.takenAt || '').slice(0, 10) || '2025',
+                    location: rec?.location || '',
+                    title: rec?.title || item.filename,
+                    filmStock: rec?.filmStock || 'Archival Raw',
+                };
+                renderFramedCanvas(outCanvas, img, recipe, itemExif, 2200, loadedLogos);
+                const url = outCanvas.toDataURL('image/jpeg', 0.94);
+                const a = document.createElement('a');
+                a.href = url;
+                const stem = (itemExif.title || item.filename).toLowerCase().replace(/[^a-z0-9]+/g, '_');
+                a.download = `${stem}_${recipe.template}.jpg`;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                done++;
+                await new Promise((r) => setTimeout(r, 180));
+            }
+            pushToast(`Batch framed ${done} photograph${done === 1 ? '' : 's'}`, 'success');
+        } finally {
+            batchFraming = false;
+            batchStatus = '';
+        }
+    }
+
     onMount(() => {
         window.addEventListener('pointermove', handleWindowPointerMove);
         window.addEventListener('pointerup', handleWindowPointerUp);
@@ -343,6 +441,18 @@
                 >
                     <SlidersHorizontal size={13} />
                     Darkroom
+                </button>
+                <button
+                    type="button"
+                    data-batch-frame
+                    disabled={batchFraming}
+                    class="hidden items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium whitespace-nowrap transition-opacity hover:opacity-85 disabled:opacity-50 md:flex"
+                    style="background: var(--bg-surface); color: var(--text-primary);"
+                    title="Apply this frame recipe to selected photos (or first 3 photos)"
+                    on:click={handleBatchFrame}
+                >
+                    <Layers size={13} />
+                    {batchFraming ? batchStatus || 'Batching…' : `Batch Frame${$selectedPhotoIds.size > 0 ? ` (${$selectedPhotoIds.size})` : ''}`}
                 </button>
                 <button
                     type="button"
@@ -569,6 +679,35 @@
                         />
                     </div>
 
+                    <!-- Granular EXIF Field Toggles -->
+                    {#if recipe.showExif}
+                        <div class="rounded-2xl p-3 space-y-2" style="background: var(--bg-surface);">
+                            <span class="font-mono-tech block text-[10px] uppercase tracking-[0.12em]" style="color: var(--text-tertiary);">
+                                Printed Fields
+                            </span>
+                            <div class="flex flex-wrap gap-1.5">
+                                {#each [
+                                    { key: 'showCamera', label: 'Camera', active: recipe.showCamera !== false },
+                                    { key: 'showLens', label: 'Lens', active: recipe.showLens !== false },
+                                    { key: 'showExposure', label: 'Exposure', active: recipe.showExposure !== false },
+                                    { key: 'showFilmStock', label: 'Film Stock', active: recipe.showFilmStock !== false },
+                                    { key: 'showLocation', label: 'Location', active: recipe.showLocation !== false },
+                                    { key: 'showDate', label: 'Date', active: recipe.showDate !== false },
+                                ] as field (field.key)}
+                                    <button
+                                        type="button"
+                                        data-exif-toggle={field.key}
+                                        class="rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors"
+                                        style="background: {field.active ? 'var(--accent-subtle)' : 'var(--bg-elevated)'}; color: {field.active ? 'var(--accent-text)' : 'var(--text-tertiary)'};"
+                                        on:click={() => updateRecipe({ [field.key]: !field.active })}
+                                    >
+                                        {field.label}
+                                    </button>
+                                {/each}
+                            </div>
+                        </div>
+                    {/if}
+
                     <div class="space-y-2.5 border-t pt-3" style="border-color: var(--border-subtle);">
                         <label class="block text-[11px]" style="color: var(--text-tertiary);">
                             Custom Caption / Edition Note
@@ -631,10 +770,29 @@
 
             {:else if activePanel === 'watermark'}
                 <div class="space-y-4">
-                    <div class="grid grid-cols-3 gap-1.5">
+                    <div class="grid grid-cols-2 gap-1.5">
                         <button
                             type="button"
-                            class="flex flex-col items-center gap-1 rounded-lg border py-2 text-[10.5px] font-medium"
+                            data-open-signature-pad
+                            class="flex items-center justify-center gap-1.5 rounded-xl border py-2.5 text-[11px] font-semibold transition-colors hover:opacity-90"
+                            style="background: var(--accent-subtle); border-color: var(--accent); color: var(--accent-text);"
+                            on:click={() => (showSignaturePad = true)}
+                        >
+                            <Feather size={13} />
+                            Draw Signature
+                        </button>
+                        <button
+                            type="button"
+                            class="flex items-center justify-center gap-1.5 rounded-xl border py-2.5 text-[11px] font-medium"
+                            style="background: var(--bg-base); border-color: var(--border-subtle); color: var(--text-primary);"
+                            on:click={() => addWatermark('signature')}
+                        >
+                            <PenTool size={13} style="color: var(--accent);" />
+                            Script Type
+                        </button>
+                        <button
+                            type="button"
+                            class="flex items-center justify-center gap-1.5 rounded-xl border py-2 text-[11px] font-medium"
                             style="background: var(--bg-base); border-color: var(--border-subtle); color: var(--text-primary);"
                             on:click={() => addWatermark('text')}
                         >
@@ -643,16 +801,7 @@
                         </button>
                         <button
                             type="button"
-                            class="flex flex-col items-center gap-1 rounded-lg border py-2 text-[10.5px] font-medium"
-                            style="background: var(--bg-base); border-color: var(--border-subtle); color: var(--text-primary);"
-                            on:click={() => addWatermark('signature')}
-                        >
-                            <PenTool size={13} style="color: var(--accent);" />
-                            Signature
-                        </button>
-                        <button
-                            type="button"
-                            class="flex flex-col items-center gap-1 rounded-lg border py-2 text-[10.5px] font-medium"
+                            class="flex items-center justify-center gap-1.5 rounded-xl border py-2 text-[11px] font-medium"
                             style="background: var(--bg-base); border-color: var(--border-subtle); color: var(--text-primary);"
                             on:click={() => logoInput?.click()}
                         >
@@ -839,4 +988,11 @@
             {/if}
         </div>
     </aside>
+
+    <SignaturePadModal
+        bind:open={showSignaturePad}
+        defaultInk={recipe.inkColor}
+        on:close={() => (showSignaturePad = false)}
+        on:commit={handleSignatureCommit}
+    />
 </div>

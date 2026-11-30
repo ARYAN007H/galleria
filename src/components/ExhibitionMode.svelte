@@ -6,9 +6,12 @@
         exhibitionMood,
         editedPreviewCache,
         convertFileSource,
+        appSettings,
+        applyDynamicAccentOverride,
         type Photo,
         type ExhibitionMood,
     } from '../lib/store';
+    import { applyPhotoDynamicTint } from '../lib/ambientColor';
     import { getCuratedRecord } from '../lib/tauriMock';
     import {
         ChevronLeft,
@@ -37,6 +40,15 @@
 
     $: if (imgSrc) {
         sampleAmbientColor(imgSrc);
+        if ($appSettings.dynamicPhotoTint) {
+            applyPhotoDynamicTint(imgSrc, $exhibitionMood === 'daylight' ? 'light' : 'dark').then((tokens) => {
+                if (tokens && $appSettings.dynamicPhotoTint) {
+                    applyDynamicAccentOverride(tokens);
+                }
+            });
+        } else {
+            applyDynamicAccentOverride(null);
+        }
     }
 
     function sampleAmbientColor(src: string) {
@@ -100,6 +112,7 @@
     onDestroy(() => {
         window.removeEventListener('keydown', handleKeydown);
         if (timer) clearInterval(timer);
+        applyDynamicAccentOverride(null);
     });
 
     $: roomStyle =

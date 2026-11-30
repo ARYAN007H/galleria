@@ -3,7 +3,6 @@
     import type { AdjustmentState, MaskLayer, MaskType } from '../adjustments';
     import SliderRow from '../SliderRow.svelte';
     import {
-        Plus,
         Eye,
         EyeOff,
         Trash2,
@@ -14,18 +13,24 @@
         Minus,
         SunMedium,
         Palette,
+        Layers,
     } from 'lucide-svelte';
 
     export let adjustments: AdjustmentState;
     export let selectedMaskId: string | null = null;
+    export let showMaskOverlay = false;
+    export let brushSize = 7.5; // percentage of image width (1..25)
+    export let brushFeather = 50;
 
     const dispatch = createEventDispatcher<{
         change: { key: keyof AdjustmentState; value: unknown };
         scrub: { key: keyof AdjustmentState; value: unknown };
         selectMask: string | null;
+        toggleMaskOverlay: void;
     }>();
 
     $: activeMask = adjustments.masks.find((m) => m.id === selectedMaskId) ?? null;
+    $: activeMaskIndex = adjustments.masks.findIndex((m) => m.id === selectedMaskId);
 
     const MASK_CREATORS: Array<{ type: MaskType; label: string; icon: typeof Sparkles }> = [
         { type: 'ai_subject', label: 'AI Subject', icon: Sparkles },
@@ -38,6 +43,12 @@
         { type: 'color_range', label: 'Color Range', icon: Palette },
     ];
 
+    const BLEND_OPS: Array<{ id: NonNullable<MaskLayer['blendOp']>; label: string }> = [
+        { id: 'add', label: 'Add' },
+        { id: 'subtract', label: 'Subtract' },
+        { id: 'intersect', label: 'Intersect' },
+    ];
+
     function addMask(type: MaskType) {
         const meta = MASK_CREATORS.find((m) => m.type === type);
         const mask: MaskLayer = {
@@ -46,7 +57,8 @@
             type,
             active: true,
             inverted: false,
-            x1: type === 'linear_gradient' ? 0.5 : 0.5,
+            blendOp: 'add',
+            x1: 0.5,
             y1: type === 'linear_gradient' ? 0.15 : 0.45,
             x2: 0.5,
             y2: 0.65,
@@ -89,11 +101,25 @@
 </script>
 
 <div class="space-y-4">
-    <!-- Add Mask Grid -->
+    <!-- Add Mask Grid + Rubylith Overlay Toggle (O) -->
     <div>
-        <span class="mb-2 block text-[11px] font-semibold uppercase tracking-wider" style="color: var(--text-tertiary);">
-            Add Mask
-        </span>
+        <div class="mb-2 flex items-center justify-between">
+            <span class="text-[11px] font-semibold uppercase tracking-wider" style="color: var(--text-tertiary);">
+                Add Mask
+            </span>
+            <button
+                type="button"
+                data-rubylith-toggle
+                aria-pressed={showMaskOverlay}
+                title="Show Rubylith Mask Overlay (O)"
+                class="flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold transition-colors"
+                style="background: {showMaskOverlay ? 'rgba(239, 68, 68, 0.2)' : 'var(--bg-surface)'}; color: {showMaskOverlay ? '#EF4444' : 'var(--text-secondary)'};"
+                on:click={() => dispatch('toggleMaskOverlay')}
+            >
+                <Layers size={11} />
+                Overlay (O)
+            </button>
+        </div>
         <div class="grid grid-cols-2 gap-1.5">
             {#each MASK_CREATORS as mc (mc.type)}
                 <button
@@ -117,7 +143,7 @@
                 Layers ({adjustments.masks.length})
             </span>
 
-            {#each adjustments.masks as mask (mask.id)}
+            {#each adjustments.masks as mask, idx (mask.id)}
                 {@const isSel = mask.id === selectedMaskId}
                 <div
                     class="flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs transition-colors"
@@ -125,11 +151,19 @@
                 >
                     <button
                         type="button"
-                        class="min-w-0 flex-1 truncate text-left font-medium"
+                        class="flex min-w-0 flex-1 items-center gap-1.5 text-left font-medium"
                         style="color: var(--text-primary);"
                         on:click={() => dispatch('selectMask', mask.id)}
                     >
-                        {mask.name}
+                        {#if idx > 0 && mask.blendOp && mask.blendOp !== 'add'}
+                            <span
+                                class="rounded px-1 py-0.5 font-mono-tech text-[9px] uppercase"
+                                style="background: var(--bg-base); color: var(--accent-text);"
+                            >
+                                {mask.blendOp === 'subtract' ? '−' : '∩'}
+                            </span>
+                        {/if}
+                        <span class="truncate">{mask.name}</span>
                     </button>
                     <div class="flex shrink-0 items-center gap-1">
                         <button
@@ -165,15 +199,15 @@
         </div>
     {/if}
 
-    <!-- Selected Mask Local Adjustments -->
+    <!-- Selected Mask Local Adjustments & Compositing -->
     {#if activeMask}
-        <div class="space-y-1 border-t pt-3" style="border-color: var(--border-subtle);">
-            <div class="mb-1 flex items-center justify-between gap-2">
+        <div class="space-y-2 border-t pt-3" style="border-color: var(--border-subtle);">
+            <div class="flex items-center justify-between gap-2">
                 <span class="text-[11px] font-semibold uppercase tracking-wider" style="color: var(--accent-text);">
                     {activeMask.name}
                 </span>
                 {#if activeMask.type === 'brush'}
-                    <span class="text-[10px]" style="color: var(--text-tertiary);">Paint on photo</span>
+                    <span class="text-[10px]" style="color: var(--text-tertiary);">Scroll wheel resizes</span>
                 {:else if activeMask.type === 'radial_gradient'}
                     <span class="text-[10px]" style="color: var(--text-tertiary);">Drag dots to resize</span>
                 {:else if activeMask.type === 'linear_gradient'}
@@ -181,7 +215,67 @@
                 {/if}
             </div>
 
-            {#if activeMask.type === 'luminance_range'}
+            <!-- Sub-Mask Compositing (Add / Subtract / Intersect) + Invert -->
+            <div class="flex items-center gap-1">
+                {#if activeMaskIndex > 0}
+                    {#each BLEND_OPS as op (op.id)}
+                        {@const curOp = activeMask.blendOp ?? 'add'}
+                        <button
+                            type="button"
+                            data-mask-op={op.id}
+                            aria-pressed={curOp === op.id}
+                            class="flex-1 rounded-lg py-1 text-[10.5px] font-medium transition-colors"
+                            style="background: {curOp === op.id ? 'var(--accent)' : 'var(--bg-surface)'}; color: {curOp === op.id ? 'var(--accent-on)' : 'var(--text-secondary)'};"
+                            on:click={() => updateMask(activeMask.id, { blendOp: op.id })}
+                        >
+                            {op.label}
+                        </button>
+                    {/each}
+                {:else}
+                    <span class="flex-1 text-[10px]" style="color: var(--text-tertiary);">
+                        Add a 2nd mask to Subtract or Intersect
+                    </span>
+                {/if}
+                <button
+                    type="button"
+                    aria-pressed={activeMask.inverted}
+                    class="rounded-lg px-2.5 py-1 text-[10.5px] font-medium transition-colors"
+                    style="background: {activeMask.inverted ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; color: {activeMask.inverted ? 'var(--accent-text)' : 'var(--text-secondary)'};"
+                    on:click={() => updateMask(activeMask.id, { inverted: !activeMask.inverted })}
+                >
+                    {activeMask.inverted ? 'Inverted' : 'Invert'}
+                </button>
+            </div>
+
+            {#if activeMask.type === 'brush'}
+                <div class="rounded-xl p-2.5 space-y-1" style="background: var(--bg-surface);">
+                    <SliderRow
+                        label="Brush Size"
+                        value={brushSize}
+                        min={1.5}
+                        max={22}
+                        step={0.5}
+                        defaultValue={7.5}
+                        unit="%"
+                        on:scrub={(e) => (brushSize = e.detail)}
+                        on:change={(e) => (brushSize = e.detail)}
+                    />
+                    <SliderRow
+                        label="Feather"
+                        value={brushFeather}
+                        min={0}
+                        max={100}
+                        step={1}
+                        defaultValue={50}
+                        unit="%"
+                        on:scrub={(e) => (brushFeather = e.detail)}
+                        on:change={(e) => (brushFeather = e.detail)}
+                    />
+                    <p class="text-[10px]" style="color: var(--text-tertiary);">
+                        Hold Alt while painting to erase · Use mouse wheel or [ / ] to resize
+                    </p>
+                </div>
+            {:else if activeMask.type === 'luminance_range'}
                 <SliderRow label="Lum Min" value={activeMask.rangeMin ?? 25} min={0} max={100} step={1} defaultValue={25} on:scrub={(e) => updateMask(activeMask.id, { rangeMin: e.detail }, true)} on:change={(e) => updateMask(activeMask.id, { rangeMin: e.detail })} />
                 <SliderRow label="Lum Max" value={activeMask.rangeMax ?? 85} min={0} max={100} step={1} defaultValue={85} on:scrub={(e) => updateMask(activeMask.id, { rangeMax: e.detail }, true)} on:change={(e) => updateMask(activeMask.id, { rangeMax: e.detail })} />
             {:else if activeMask.type === 'color_range'}
