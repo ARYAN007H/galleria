@@ -6,16 +6,16 @@
 //! unit-testable without a Tauri WebView.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::Arc;
 
 use galleria_core::develop::{DevelopSession, ExportFormatOptions, PreviewResult};
 use serde::{Deserialize, Serialize};
 use tauri::{ipc::Response, State};
 
-/// Managed Tauri state wrapping the headless develop session.
+/// Managed Tauri state wrapping the headless develop session (`DevelopSession` is internally synchronized).
 #[derive(Default)]
 pub struct EditorState {
-    session: Mutex<DevelopSession>,
+    session: Arc<DevelopSession>,
 }
 
 #[derive(Serialize)]
@@ -88,11 +88,10 @@ pub async fn load_editor_source(
     let path_buf = PathBuf::from(&path);
     ensure_path_in_library(&app_state, &path_buf)?;
 
-    let session = &state.session;
-    let guard = session
-        .lock()
-        .map_err(|_| "Editor session lock poisoned".to_string())?;
-    let meta = guard.load_source(&path)?;
+    let session = Arc::clone(&state.session);
+    let meta = tauri::async_runtime::spawn_blocking(move || session.load_source(&path))
+        .await
+        .map_err(|e| format!("Failed to join load_editor_source task: {e}"))??;
 
     Ok(SourceMeta {
         width: meta.width as u32,
@@ -110,9 +109,7 @@ pub async fn load_editor_source(
 
 #[tauri::command]
 pub fn unload_editor_source(state: State<'_, EditorState>) -> Result<(), String> {
-    if let Ok(guard) = state.session.lock() {
-        guard.unload_source()?;
-    }
+    state.session.unload_source()?;
     Ok(())
 }
 
@@ -126,19 +123,16 @@ pub async fn process_image(
     apply_crop: Option<bool>,
     state: State<'_, EditorState>,
 ) -> Result<PreviewResult, String> {
-    let guard = state
-        .session
-        .lock()
-        .map_err(|_| "Editor session lock poisoned".to_string())?;
-    let ticket = guard.next_ticket();
-    guard.render_preview(
-        ticket,
-        &image_path,
-        &settings,
-        draft,
-        max_preview_edge.unwrap_or(1600),
-        apply_crop.unwrap_or(true),
-    )
+    let session = Arc::clone(&state.session);
+    let ticket = session.next_ticket();
+    let max_edge = max_preview_edge.unwrap_or(1600);
+    let crop = apply_crop.unwrap_or(true);
+
+    tauri::async_runtime::spawn_blocking(move || {
+        session.render_preview(ticket, &image_path, &settings, draft, max_edge, crop)
+    })
+    .await
+    .map_err(|e| format!("Failed to join process_image task: {e}"))?
 }
 
 /// Zero-Base64 binary preview IPC (`GLRF` 16-byte header + raw RGBA8 pixels).
@@ -152,19 +146,16 @@ pub async fn process_image_binary(
     apply_crop: Option<bool>,
     state: State<'_, EditorState>,
 ) -> Result<Response, String> {
-    let guard = state
-        .session
-        .lock()
-        .map_err(|_| "Editor session lock poisoned".to_string())?;
-    let ticket = guard.next_ticket();
-    let frame = guard.render_preview_binary(
-        ticket,
-        &image_path,
-        &settings,
-        draft,
-        max_preview_edge.unwrap_or(1600),
-        apply_crop.unwrap_or(true),
-    )?;
+    let session = Arc::clone(&state.session);
+    let ticket = session.next_ticket();
+    let max_edge = max_preview_edge.unwrap_or(1600);
+    let crop = apply_crop.unwrap_or(true);
+
+    let frame = tauri::async_runtime::spawn_blocking(move || {
+        session.render_preview_binary(ticket, &image_path, &settings, draft, max_edge, crop)
+    })
+    .await
+    .map_err(|e| format!("Failed to join process_image_binary task: {e}"))??;
     Ok(Response::new(frame.bytes))
 }
 
@@ -174,12 +165,13 @@ pub async fn compute_histogram(
     settings: serde_json::Value,
     state: State<'_, EditorState>,
 ) -> Result<HistogramData, String> {
-    let guard = state
-        .session
-        .lock()
-        .map_err(|_| "Editor session lock poisoned".to_string())?;
-    let ticket = guard.next_ticket();
-    let preview = guard.render_preview(ticket, &image_path, &settings, true, 1600, true)?;
+    let session = Arc::clone(&state.session);
+    let ticket = session.next_ticket();
+    let preview = tauri::async_runtime::spawn_blocking(move || {
+        session.render_preview(ticket, &image_path, &settings, true, 1600, true)
+    })
+    .await
+    .map_err(|e| format!("Failed to join compute_histogram task: {e}"))??;
     let hist = preview
         .histogram
         .ok_or_else(|| "Histogram unavailable".to_string())?;
@@ -198,11 +190,10 @@ pub async fn auto_enhance(
     settings: serde_json::Value,
     state: State<'_, EditorState>,
 ) -> Result<serde_json::Value, String> {
-    let guard = state
-        .session
-        .lock()
-        .map_err(|_| "Editor session lock poisoned".to_string())?;
-    guard.auto_enhance(&image_path, &settings)
+    let session = Arc::clone(&state.session);
+    tauri::async_runtime::spawn_blocking(move || session.auto_enhance(&image_path, &settings))
+        .await
+        .map_err(|e| format!("Failed to join auto_enhance task: {e}"))?
 }
 
 #[tauri::command]
@@ -249,16 +240,16 @@ pub async fn export_image(
         hdr_output: req.hdr,
     };
 
-    let guard = state
-        .session
-        .lock()
-        .map_err(|_| "Editor session lock poisoned".to_string())?;
-    guard.export_full(
-        &req.source_path,
-        &req.settings,
-        &options,
-        &req.dest_path,
-    )?;
+    let session = Arc::clone(&state.session);
+    let source_path = req.source_path;
+    let dest_path = req.dest_path.clone();
+    let settings = req.settings;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        session.export_full(&source_path, &settings, &options, &dest_path)
+    })
+    .await
+    .map_err(|e| format!("Failed to join export_image task: {e}"))??;
     Ok(req.dest_path)
 }
 
@@ -274,11 +265,7 @@ pub fn write_xmp_sidecar(
     }
     let path_buf = PathBuf::from(&photo_path);
     ensure_path_in_library(&app_state, &path_buf)?;
-    let guard = state
-        .session
-        .lock()
-        .map_err(|_| "Editor session lock poisoned".to_string())?;
-    guard.write_xmp_sidecar(&photo_path, &settings)?;
+    state.session.write_xmp_sidecar(&photo_path, &settings)?;
     let sidecar = Path::new(&photo_path).with_extension("xmp");
     Ok(sidecar.to_string_lossy().to_string())
 }
@@ -294,11 +281,7 @@ pub fn read_xmp_sidecar(
     }
     let path_buf = PathBuf::from(&photo_path);
     ensure_path_in_library(&app_state, &path_buf)?;
-    let guard = state
-        .session
-        .lock()
-        .map_err(|_| "Editor session lock poisoned".to_string())?;
-    guard.read_xmp_sidecar(&photo_path)
+    state.session.read_xmp_sidecar(&photo_path)
 }
 
 fn is_valid_xmp_develop_sidecar(contents: &str) -> bool {

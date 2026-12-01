@@ -117,7 +117,9 @@ export function sampleDominantRgb(url: string): Promise<AmbientColorState | null
     if (typeof document === 'undefined' || !url) return Promise.resolve(null);
     return new Promise((resolve) => {
         const img = new Image();
-        img.crossOrigin = 'anonymous';
+        if (!url.startsWith('blob:') && !url.startsWith('data:')) {
+            img.crossOrigin = 'anonymous';
+        }
         img.onload = () => {
             try {
                 const canvas = document.createElement('canvas');

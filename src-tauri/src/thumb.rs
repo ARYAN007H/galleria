@@ -5,9 +5,9 @@ use std::sync::OnceLock;
 use sha2::{Sha256, Digest};
 use tokio::sync::Semaphore;
 
-/// Thumbnail spec: max 240×240px, JPEG quality 75, aspect ratio preserved
-const THUMB_SIZE: u32 = 240;
-const THUMB_QUALITY: u8 = 75;
+/// Thumbnail spec: max 480×480px, JPEG quality 80, aspect ratio preserved
+const THUMB_SIZE: u32 = 480;
+const THUMB_QUALITY: u8 = 80;
 
 /// Max concurrent thumbnail generations — capped based on CPU count at init
 const MAX_CONCURRENT_THUMBS_LOW: usize = 2; // ≤4 logical CPUs
@@ -98,7 +98,7 @@ pub fn file_mtime(path: &Path) -> u64 {
 pub fn thumbnail_path_for(source_path: &str) -> Result<PathBuf, String> {
     let cache_dir = thumbnail_cache_dir().map_err(|e| e.to_string())?;
     let key = hash_path(source_path);
-    Ok(cache_dir.join(format!("{}_240.jpg", key)))
+    Ok(cache_dir.join(format!("{}_480.jpg", key)))
 }
 
 /// Check if a cached thumbnail is still valid (source not newer than thumb file)

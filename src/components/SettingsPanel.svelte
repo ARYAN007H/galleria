@@ -116,7 +116,7 @@
 {#if $showSettings}
     <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-noninteractive-element-interactions -->
     <div
-        class="fixed inset-0 z-[980] flex items-center justify-center bg-black/45 p-3 backdrop-blur-md sm:p-4"
+        class="fixed inset-0 z-[980] flex items-center justify-center bg-black/55 p-3 sm:p-4"
         role="dialog"
         aria-modal="true"
         aria-label="Settings"

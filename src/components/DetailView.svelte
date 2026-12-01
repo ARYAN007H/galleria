@@ -30,6 +30,7 @@
     import { getCuratedRecord } from '../lib/tauriMock';
     import { applyPhotoDynamicTint, type PhotoM3Tokens } from '../lib/ambientColor';
     import { computeLoupeZoom, clampLoupePan, type LoupeState } from '../lib/editing/darkroomTools';
+    import { formatPhotoExif } from '../lib/virtualGrid';
     import {
         X,
         ChevronLeft,
@@ -46,6 +47,7 @@
         Plus,
         ZoomIn,
         ZoomOut,
+        ImageOff,
     } from 'lucide-svelte';
 
     const dispatch = createEventDispatcher<{
@@ -62,6 +64,7 @@
     let lastHeroId = -1;
     let dynamicTokens: PhotoM3Tokens | null = null;
     let lastTintKey = '';
+    let imgFailed = false;
 
     // 100%/200% Loupe Zoom & Pan
     let loupe: LoupeState = { zoom: 1, panX: 0, panY: 0 };
@@ -72,6 +75,7 @@
     $: isVideo = currentPhoto?.mediaType === 'video';
     $: currentIdx = currentPhoto ? $filteredPhotos.findIndex((p) => p.id === currentPhoto.id) : -1;
     $: rec = currentPhoto ? getCuratedRecord(currentPhoto.id) : undefined;
+    $: exif = currentPhoto ? formatPhotoExif(currentPhoto, rec) : null;
     $: rating = currentPhoto ? ($photoRatings[currentPhoto.id] ?? 0) : 0;
     $: flag = currentPhoto ? ($photoFlags[currentPhoto.id] ?? 'none') : 'none';
     $: imgSrc = currentPhoto ? ($editedPreviewCache[currentPhoto.id] || convertFileSource(currentPhoto.path)) : '';
@@ -80,6 +84,7 @@
         loadTagsFor(currentPhoto.id);
         if (currentPhoto.id !== lastHeroId) {
             lastHeroId = currentPhoto.id;
+            imgFailed = false;
             loupe = { zoom: 1, panX: 0, panY: 0 };
             runHeroFlip(currentPhoto.id);
         }
@@ -400,8 +405,8 @@
                 {#if currentIdx > 0}
                     <button
                         type="button"
-                        class="absolute left-2 z-10 flex h-9 w-9 items-center justify-center rounded-full border backdrop-blur-md transition-opacity hover:opacity-100 sm:left-4 sm:h-10 sm:w-10"
-                        style="background: var(--bg-glass); border-color: var(--border-default); color: var(--text-primary);"
+                        class="absolute left-2 z-10 flex h-9 w-9 items-center justify-center rounded-full border transition-opacity hover:opacity-100 sm:left-4 sm:h-10 sm:w-10"
+                        style="background: var(--bg-glass-strong); border-color: var(--border-default); color: var(--text-primary);"
                         aria-label="Previous photograph"
                         on:click={prev}
                     >
@@ -422,6 +427,17 @@
                             playsinline
                             class="max-h-[calc(100vh-110px)] max-w-full rounded-xl bg-black shadow-2xl"
                         />
+                    {:else if imgFailed}
+                        <div
+                            class="flex h-72 w-96 max-w-[80vw] flex-col items-center justify-center gap-2 rounded-2xl border p-6 text-center"
+                            style="background: var(--bg-surface); border-color: var(--border-subtle); color: var(--text-tertiary);"
+                        >
+                            <ImageOff size={28} strokeWidth={1.6} />
+                            <p class="max-w-full truncate text-sm font-medium" style="color: var(--text-primary);">
+                                {currentPhoto.filename}
+                            </p>
+                            <p class="text-xs">Image file could not be loaded.</p>
+                        </div>
                     {:else}
                         <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
                         <img
@@ -429,6 +445,9 @@
                             src={imgSrc}
                             alt={rec?.title || currentPhoto.filename}
                             draggable="false"
+                            decoding="async"
+                            on:error={() => (imgFailed = true)}
+                            on:load={() => (imgFailed = false)}
                             on:dblclick={handleStageDblClick}
                             on:pointerdown={handleStagePointerDown}
                             class="max-h-[calc(100vh-110px)] max-w-full select-none rounded-xl object-contain shadow-2xl transition-transform duration-150 ease-out"
@@ -440,8 +459,8 @@
                 {#if currentIdx >= 0 && currentIdx < $filteredPhotos.length - 1}
                     <button
                         type="button"
-                        class="absolute right-2 z-10 flex h-9 w-9 items-center justify-center rounded-full border backdrop-blur-md transition-opacity hover:opacity-100 sm:right-4 sm:h-10 sm:w-10"
-                        style="background: var(--bg-glass); border-color: var(--border-default); color: var(--text-primary);"
+                        class="absolute right-2 z-10 flex h-9 w-9 items-center justify-center rounded-full border transition-opacity hover:opacity-100 sm:right-4 sm:h-10 sm:w-10"
+                        style="background: var(--bg-glass-strong); border-color: var(--border-default); color: var(--text-primary);"
                         aria-label="Next photograph"
                         on:click={next}
                     >
@@ -511,22 +530,22 @@
                         </p>
                         <dl class="mt-2.5 grid grid-cols-2 gap-y-2 text-xs">
                             <dt style="color: var(--text-tertiary);">Camera</dt>
-                            <dd class="text-right font-medium" style="color: var(--text-primary);">{rec?.camera || '—'}</dd>
+                            <dd class="truncate text-right font-medium" style="color: var(--text-primary);">{exif?.camera || '—'}</dd>
                             <dt style="color: var(--text-tertiary);">Lens</dt>
-                            <dd class="truncate text-right" style="color: var(--text-secondary);">{rec?.lens || '—'}</dd>
+                            <dd class="truncate text-right" style="color: var(--text-secondary);">{exif?.lens || '—'}</dd>
                             <dt style="color: var(--text-tertiary);">Exposure</dt>
                             <dd class="font-mono-tech text-right" style="color: var(--text-primary);">
-                                {rec ? `${rec.focalLength} · ${rec.aperture} · ${rec.shutterSpeed}` : '—'}
+                                {exif?.exposure || '—'}
                             </dd>
                             <dt style="color: var(--text-tertiary);">ISO / Stock</dt>
                             <dd class="font-mono-tech text-right" style="color: var(--text-secondary);">
-                                {rec ? `ISO ${rec.iso} · ${rec.filmStock}` : '—'}
+                                {exif?.isoText || '—'}
                             </dd>
-                            <dt style="color: var(--text-tertiary);">Location</dt>
-                            <dd class="text-right" style="color: var(--text-secondary);">{rec?.location || '—'}</dd>
+                            <dt style="color: var(--text-tertiary);">Source</dt>
+                            <dd class="truncate text-right" style="color: var(--text-secondary);">{rec?.location || currentPhoto.source || currentPhoto.folderRel || '—'}</dd>
                             <dt style="color: var(--text-tertiary);">Dimensions</dt>
                             <dd class="font-mono-tech text-right" style="color: var(--text-secondary);">
-                                {currentPhoto.width} × {currentPhoto.height}
+                                {exif?.dimensions || '—'}
                             </dd>
                         </dl>
                     </div>

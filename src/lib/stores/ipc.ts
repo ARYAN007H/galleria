@@ -4,6 +4,7 @@
 // goes through `invoke`.
 
 import { isTauri, mockInvoke, mockConvertFileSrc, mockOpen, mockMessage } from '../tauriMock'
+import { safeConvertFileSource } from '../thumbLoader'
 import type { Photo } from './library'
 
 let invoke: <T>(cmd: string, args?: any) => Promise<T>
@@ -31,14 +32,14 @@ export async function invokeCommand<T>(cmd: string, args?: any): Promise<T> {
     return invoke<T>(cmd, args)
 }
 
-/** Asset-protocol URL for a file path. */
+/** Asset-protocol URL for a file path (leaves blob:, data:, http(s):, asset:, tauri: intact). */
 export function convertFileSource(path: string): string {
-    return convertFileSrc(path)
+    return safeConvertFileSource(path, convertFileSrc)
 }
 
 /** Instant photo source — the asset protocol serves the original file directly. */
 export function getPhotoSrc(photo: Photo): string {
-    return convertFileSrc(photo.path)
+    return convertFileSource(photo.path)
 }
 
 /** Cached thumbnail path for a source photo. */

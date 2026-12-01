@@ -12,6 +12,8 @@
         type Photo,
     } from '../lib/store';
     import { getCuratedRecord } from '../lib/tauriMock';
+    import { getCenteredWindow } from '../lib/virtualGrid';
+    import GridImage from './GridImage.svelte';
     import SignaturePadModal from './SignaturePadModal.svelte';
     import {
         FRAME_TEMPLATES,
@@ -115,28 +117,59 @@
         renderFramedCanvas(canvasEl, sourceImg, recipe, exif, 1400, loadedLogos);
     }
 
-    function loadPhotoForAtelier(p: Photo, src: string) {
+    $: activePhotoIdx = Math.max(0, $photos.findIndex((p) => p.id === photo.id));
+    $: railWindow = getCenteredWindow($photos.length, activePhotoIdx, 60);
+    $: railPhotos = $photos.slice(railWindow.start, railWindow.end);
+
+    function buildExifMeta(p: Photo): FrameExifMeta {
         const rec = getCuratedRecord(p.id);
-        exif = {
-            camera: rec?.camera || 'Digital Camera',
-            lens: rec?.lens || 'Prime Lens',
-            focalLength: rec?.focalLength || '35mm',
-            aperture: rec?.aperture || 'f/2.0',
-            shutter: rec?.shutterSpeed || '1/250s',
-            iso: String(rec?.iso ?? 400),
+        const desktopCamera = [p.cameraMake, p.cameraModel].filter(Boolean).join(' ').trim();
+        return {
+            camera: desktopCamera || rec?.camera || 'Digital Camera',
+            lens: p.lens || rec?.lens || 'Prime Lens',
+            focalLength: p.focalLength || rec?.focalLength || '35mm',
+            aperture: p.aperture || rec?.aperture || 'f/2.0',
+            shutter: p.shutterSpeed || rec?.shutterSpeed || '1/250s',
+            iso: String(p.iso ?? rec?.iso ?? 400),
             dateTaken: (p.takenAt || '').slice(0, 10) || '2025',
-            location: rec?.location || '',
+            location: rec?.location || p.source || p.folderRel || '',
             title: rec?.title || p.filename,
             filmStock: rec?.filmStock || 'Archival Raw',
         };
+    }
 
-        const img = new Image();
-        img.crossOrigin = 'anonymous';
-        img.onload = () => {
-            sourceImg = img;
-            if (canvasEl) renderFramedCanvas(canvasEl, img, $activeFrameRecipe, exif, 1400, loadedLogos);
-        };
-        img.src = src;
+    function loadImgAsync(src: string): Promise<HTMLImageElement | null> {
+        return new Promise((resolve) => {
+            if (!src) {
+                resolve(null);
+                return;
+            }
+            const needsCors = !src.startsWith('blob:') && !src.startsWith('data:');
+            const img = new Image();
+            if (needsCors) img.crossOrigin = 'anonymous';
+            img.onload = () => resolve(img);
+            img.onerror = () => {
+                if (needsCors) {
+                    const retry = new Image();
+                    retry.onload = () => resolve(retry);
+                    retry.onerror = () => resolve(null);
+                    retry.src = src;
+                } else {
+                    resolve(null);
+                }
+            };
+            img.src = src;
+        });
+    }
+
+    async function loadPhotoForAtelier(p: Photo, src: string) {
+        const nextExif = buildExifMeta(p);
+        exif = nextExif;
+        const targetKey = `${p.id}:${src}`;
+        const img = await loadImgAsync(src);
+        if (!img || loadedPhotoKey !== targetKey) return;
+        sourceImg = img;
+        if (canvasEl) renderFramedCanvas(canvasEl, img, $activeFrameRecipe, nextExif, 1400, loadedLogos);
     }
 
     function updateRecipe(patch: Partial<FrameRecipe>) {
@@ -324,16 +357,6 @@
         pushToast(`Exported HiDPI framed ${format.toUpperCase()} print`, 'success');
     }
 
-    function loadImgAsync(src: string): Promise<HTMLImageElement | null> {
-        return new Promise((resolve) => {
-            const img = new Image();
-            img.crossOrigin = 'anonymous';
-            img.onload = () => resolve(img);
-            img.onerror = () => resolve(null);
-            img.src = src;
-        });
-    }
-
     async function handleBatchFrame() {
         if (batchFraming) return;
         const selectedIds = Array.from($selectedPhotoIds);
@@ -352,19 +375,7 @@
                 const src = $editedPreviewCache[item.id] || convertFileSource(item.path);
                 const img = await loadImgAsync(src);
                 if (!img) continue;
-                const rec = getCuratedRecord(item.id);
-                const itemExif: FrameExifMeta = {
-                    camera: rec?.camera || 'Digital Camera',
-                    lens: rec?.lens || 'Prime Lens',
-                    focalLength: rec?.focalLength || '35mm',
-                    aperture: rec?.aperture || 'f/2.0',
-                    shutter: rec?.shutterSpeed || '1/250s',
-                    iso: String(rec?.iso ?? 400),
-                    dateTaken: (item.takenAt || '').slice(0, 10) || '2025',
-                    location: rec?.location || '',
-                    title: rec?.title || item.filename,
-                    filmStock: rec?.filmStock || 'Archival Raw',
-                };
+                const itemExif = buildExifMeta(item);
                 renderFramedCanvas(outCanvas, img, recipe, itemExif, 2200, loadedLogos);
                 const url = outCanvas.toDataURL('image/jpeg', 0.94);
                 const a = document.createElement('a');
@@ -402,18 +413,19 @@
         style="background: var(--bg-base);"
         aria-label="Choose photo to frame"
     >
-        {#each $photos as item (item.id)}
+        {#each railPhotos as item (item.id)}
             {@const active = item.id === photo.id}
             <button
                 type="button"
-                class="relative h-11 w-11 shrink-0 overflow-hidden rounded-xl transition-all duration-200 lg:h-14 lg:w-14 lg:rounded-2xl {active ? 'ring-2 ring-offset-2 scale-[1.03]' : 'opacity-65 hover:opacity-100'}"
+                class="relative h-11 w-11 shrink-0 overflow-hidden rounded-xl transition-transform duration-150 lg:h-14 lg:w-14 lg:rounded-2xl {active ? 'ring-2 ring-offset-2 scale-[1.03]' : 'opacity-70 hover:opacity-100'}"
                 style="--tw-ring-color: var(--accent); --tw-ring-offset-color: var(--bg-base);"
                 on:click={() => dispatch('selectPhoto', item)}
             >
-                <img
-                    src={$editedPreviewCache[item.id] || convertFileSource(item.path)}
+                <GridImage
+                    path={item.path}
+                    overrideSrc={$editedPreviewCache[item.id] || null}
                     alt={item.filename}
-                    class="h-full w-full object-cover"
+                    imgClass="block h-full w-full object-cover"
                 />
             </button>
         {/each}

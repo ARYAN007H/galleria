@@ -4,7 +4,9 @@
 
 import { invokeCommand, convertFileSource } from '../store';
 import { isTauriEnvironment } from '../tauriMock';
+import { isDirectBrowserUrl } from '../thumbLoader';
 import { toDevelopSettings, autoPatchToState, type DevelopSettings } from './developSettings';
+import { renderBrowserDevelop } from './browserEngine';
 import type { AdjustmentState } from './adjustments';
 
 interface ProcessResult {
@@ -58,12 +60,105 @@ let pendingRequest: {
 
 let requestVersion = 0;
 
+// Cached decoded HTMLImageElement for instant JS fallback rendering (blob:, data:, or Tauri fallback)
+const fallbackImageCache = new Map<string, HTMLImageElement>();
+const FALLBACK_CACHE_MAX = 12;
+
+function loadHtmlImageForFallback(rawPath: string): Promise<HTMLImageElement | null> {
+    if (typeof document === 'undefined' || !rawPath) return Promise.resolve(null);
+    const url = convertFileSource(rawPath);
+    const cached = fallbackImageCache.get(url);
+    if (cached && cached.complete && cached.naturalWidth > 0) {
+        return Promise.resolve(cached);
+    }
+
+    const attempt = (useCors: boolean) =>
+        new Promise<HTMLImageElement | null>((resolve) => {
+            const img = new Image();
+            if (useCors) img.crossOrigin = 'anonymous';
+            img.onload = () => {
+                if (img.naturalWidth > 0) {
+                    if (fallbackImageCache.size >= FALLBACK_CACHE_MAX) {
+                        const firstKey = fallbackImageCache.keys().next().value;
+                        if (firstKey) fallbackImageCache.delete(firstKey);
+                    }
+                    fallbackImageCache.set(url, img);
+                    resolve(img);
+                } else {
+                    resolve(null);
+                }
+            };
+            img.onerror = () => resolve(null);
+            img.src = url;
+        });
+
+    const isBlobOrData = url.startsWith('blob:') || url.startsWith('data:');
+    return attempt(!isBlobOrData).then((img) => (img ? img : !isBlobOrData ? attempt(false) : null));
+}
+
+async function renderFallbackBrowserPipeline(
+    rawPath: string,
+    settings: DevelopSettings,
+    maxEdge: number | undefined,
+    opts: ProcessOptions,
+): Promise<{ imageData: ImageData | null; histogram: HistogramData | null }> {
+    const img = await loadHtmlImageForFallback(rawPath);
+    if (!img) return { imageData: null, histogram: null };
+
+    try {
+        const effectiveSettings: DevelopSettings =
+            opts.applyCrop === false
+                ? {
+                      ...settings,
+                      crop: {
+                          geometry: { rect: { x0: 0, y0: 0, x1: 1, y1: 1 }, angle: 0 },
+                          flip_h: false,
+                          flip_v: false,
+                      },
+                  }
+                : settings;
+
+        const rendered = renderBrowserDevelop(
+            img,
+            effectiveSettings,
+            opts.draft === true,
+            maxEdge ?? (opts.draft ? 900 : 1600),
+        );
+        const imageData = new ImageData(new Uint8ClampedArray(rendered.rgba), rendered.width, rendered.height);
+        return { imageData, histogram: computeHistogram(imageData) };
+    } catch (err) {
+        console.error('Fallback browser develop failed:', err);
+        return { imageData: null, histogram: null };
+    }
+}
+
 export async function loadEditorSource(imagePath: string): Promise<LoadSourceResult | null> {
+    if (isDirectBrowserUrl(imagePath)) {
+        const img = await loadHtmlImageForFallback(imagePath);
+        if (!img) return null;
+        return {
+            width: img.naturalWidth,
+            height: img.naturalHeight,
+            nativeWidth: img.naturalWidth,
+            nativeHeight: img.naturalHeight,
+            raw: false,
+            engineVersion: 'lightcraft-web-0.21',
+        };
+    }
     try {
         return await invokeCommand<LoadSourceResult>('load_editor_source', { imagePath, path: imagePath });
     } catch (err) {
-        console.error('Failed to load editor source:', err);
-        return null;
+        console.warn('Rust load_editor_source unavailable, using browser fallback:', err);
+        const img = await loadHtmlImageForFallback(imagePath);
+        if (!img) return null;
+        return {
+            width: img.naturalWidth,
+            height: img.naturalHeight,
+            nativeWidth: img.naturalWidth,
+            nativeHeight: img.naturalHeight,
+            raw: false,
+            engineVersion: 'lightcraft-web-0.21',
+        };
     }
 }
 
@@ -154,11 +249,16 @@ function decodeGlrfBinaryFrame(buffer: ArrayBuffer): ImageData | null {
     return new ImageData(new Uint8ClampedArray(rgba), width, height);
 }
 
-async function base64ToImageData(b64: string, width: number, height: number): Promise<ImageData | null> {
+/** Pure JS base64 decoding (never relies on `fetch('data:...')`, immune to strict CSP). */
+function base64ToImageData(b64: string, width: number, height: number): ImageData | null {
     try {
-        const resp = await fetch(`data:application/octet-stream;base64,${b64}`);
-        const buf = new Uint8ClampedArray(await resp.arrayBuffer());
-        if (buf.length !== width * height * 4) return null;
+        const binary = atob(b64);
+        const expected = width * height * 4;
+        if (binary.length !== expected) return null;
+        const buf = new Uint8ClampedArray(expected);
+        for (let i = 0; i < expected; i++) {
+            buf[i] = binary.charCodeAt(i);
+        }
         return new ImageData(buf, width, height);
     } catch (err) {
         console.error('Failed to decode base64 pixels:', err);
@@ -169,17 +269,23 @@ async function base64ToImageData(b64: string, width: number, height: number): Pr
 async function loadPreviewFile(previewPath: string): Promise<ImageData | null> {
     return new Promise((resolve) => {
         const img = new Image();
+        img.crossOrigin = 'anonymous';
         img.onload = () => {
-            const canvas = document.createElement('canvas');
-            canvas.width = img.naturalWidth;
-            canvas.height = img.naturalHeight;
-            const ctx = canvas.getContext('2d')!;
-            ctx.drawImage(img, 0, 0);
-            resolve(ctx.getImageData(0, 0, canvas.width, canvas.height));
+            try {
+                const canvas = document.createElement('canvas');
+                canvas.width = img.naturalWidth;
+                canvas.height = img.naturalHeight;
+                const ctx = canvas.getContext('2d');
+                if (!ctx) return resolve(null);
+                ctx.drawImage(img, 0, 0);
+                resolve(ctx.getImageData(0, 0, canvas.width, canvas.height));
+            } catch {
+                resolve(null);
+            }
         };
         img.onerror = () => resolve(null);
         const mapped = convertFileSource(previewPath);
-        img.src = mapped.startsWith('data:') ? mapped : mapped + '?t=' + Date.now();
+        img.src = mapped.startsWith('data:') || mapped.startsWith('blob:') ? mapped : mapped + '?t=' + Date.now();
     });
 }
 
@@ -189,6 +295,11 @@ async function executeProcess(
     maxEdge: number | undefined,
     opts: ProcessOptions,
 ): Promise<{ imageData: ImageData | null; histogram: HistogramData | null }> {
+    // Imported browser/blob/data URLs cannot be read from disk by Rust — render directly in JS engine!
+    if (isDirectBrowserUrl(path)) {
+        return renderFallbackBrowserPipeline(path, settings, maxEdge, opts);
+    }
+
     try {
         // On Tauri desktop, attempt zero-base64 binary GLRF preview IPC first
         if (isTauriEnvironment() && opts.applyCrop !== false) {
@@ -198,7 +309,7 @@ async function executeProcess(
                     settings,
                     draft: opts.draft === true,
                     maxPreviewEdge: maxEdge ?? null,
-                    applyCrop: opts.applyCrop !== false,
+                    applyCrop: true,
                 });
                 if (raw instanceof ArrayBuffer) {
                     const imgData = decodeGlrfBinaryFrame(raw);
@@ -219,26 +330,32 @@ async function executeProcess(
             applyCrop: opts.applyCrop !== false,
         });
 
-        if (!result || result.width === 0) return { imageData: null, histogram: null };
+        if (result && result.width > 0 && result.height > 0) {
+            if (result.rgba && result.rgba.length === result.width * result.height * 4) {
+                const imageData = new ImageData(new Uint8ClampedArray(result.rgba), result.width, result.height);
+                return { imageData, histogram: result.histogram ?? computeHistogram(imageData) };
+            }
 
-        if (result.rgba && result.rgba.length === result.width * result.height * 4) {
-            const imageData = new ImageData(new Uint8ClampedArray(result.rgba), result.width, result.height);
-            return { imageData, histogram: result.histogram ?? computeHistogram(imageData) };
-        }
+            if (result.pixelsB64 && result.pixelsB64.length > 0) {
+                const imageData = base64ToImageData(result.pixelsB64, result.width, result.height);
+                if (imageData) {
+                    return { imageData, histogram: result.histogram ?? computeHistogram(imageData) };
+                }
+            }
 
-        if (result.pixelsB64 && result.pixelsB64.length > 0) {
-            const imageData = await base64ToImageData(result.pixelsB64, result.width, result.height);
-            return { imageData, histogram: result.histogram ?? (imageData ? computeHistogram(imageData) : null) };
-        }
-
-        if (result.previewPath) {
-            const imageData = await loadPreviewFile(result.previewPath);
-            return { imageData, histogram: result.histogram ?? (imageData ? computeHistogram(imageData) : null) };
+            if (result.previewPath) {
+                const imageData = await loadPreviewFile(result.previewPath);
+                if (imageData) {
+                    return { imageData, histogram: result.histogram ?? computeHistogram(imageData) };
+                }
+            }
         }
     } catch (err) {
-        console.error('Image processing failed:', err);
+        console.warn('Native Darkroom process failed, falling back to browser develop engine:', err);
     }
-    return { imageData: null, histogram: null };
+
+    // Guaranteed fallback so Darkroom never shows a blank canvas
+    return renderFallbackBrowserPipeline(path, settings, maxEdge, opts);
 }
 
 export function processImage(

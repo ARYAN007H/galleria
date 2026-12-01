@@ -142,40 +142,59 @@
     function generateRecipeThumbnails(src: string, presets: FilterPreset[]) {
         if (typeof document === 'undefined' || !src) return;
         const nonce = ++thumbGenNonce;
-        const img = new Image();
-        img.crossOrigin = 'anonymous';
-        img.onload = async () => {
-            if (nonce !== thumbGenNonce) return;
-            // Downscale source once to 160px max edge for ultra-fast batch recipe rendering
-            const scale = Math.min(1, 160 / Math.max(1, img.naturalWidth, img.naturalHeight));
-            const baseW = Math.max(1, Math.round(img.naturalWidth * scale));
-            const baseH = Math.max(1, Math.round(img.naturalHeight * scale));
-            const baseCanvas = document.createElement('canvas');
-            baseCanvas.width = baseW;
-            baseCanvas.height = baseH;
-            const bCtx = baseCanvas.getContext('2d');
-            if (!bCtx) return;
-            bCtx.drawImage(img, 0, 0, baseW, baseH);
+        const isBlobOrData = src.startsWith('blob:') || src.startsWith('data:');
 
-            const outCanvas = document.createElement('canvas');
-            const nextMap: Record<string, string> = {};
-            for (const preset of presets) {
-                if (nonce !== thumbGenNonce) return;
-                const state = applyPresetCleanly(defaultAdjustments, preset.id, preset.adjustments, 100);
-                const rendered = renderBrowserDevelop(baseCanvas, state, true, 160);
-                outCanvas.width = rendered.width;
-                outCanvas.height = rendered.height;
-                const oCtx = outCanvas.getContext('2d');
-                if (oCtx) {
-                    oCtx.putImageData(new ImageData(new Uint8ClampedArray(rendered.rgba), rendered.width, rendered.height), 0, 0);
-                    nextMap[preset.id] = outCanvas.toDataURL('image/jpeg', 0.82);
-                    recipeThumbMap = { ...nextMap };
+        const renderFromImg = async (img: HTMLImageElement) => {
+            if (nonce !== thumbGenNonce || img.naturalWidth === 0) return;
+            try {
+                const scale = Math.min(1, 160 / Math.max(1, img.naturalWidth, img.naturalHeight));
+                const baseW = Math.max(1, Math.round(img.naturalWidth * scale));
+                const baseH = Math.max(1, Math.round(img.naturalHeight * scale));
+                const baseCanvas = document.createElement('canvas');
+                baseCanvas.width = baseW;
+                baseCanvas.height = baseH;
+                const bCtx = baseCanvas.getContext('2d');
+                if (!bCtx) return;
+                bCtx.drawImage(img, 0, 0, baseW, baseH);
+
+                const outCanvas = document.createElement('canvas');
+                const nextMap: Record<string, string> = {};
+                for (const preset of presets) {
+                    if (nonce !== thumbGenNonce) return;
+                    const state = applyPresetCleanly(defaultAdjustments, preset.id, preset.adjustments, 100);
+                    const rendered = renderBrowserDevelop(baseCanvas, state, true, 160);
+                    outCanvas.width = rendered.width;
+                    outCanvas.height = rendered.height;
+                    const oCtx = outCanvas.getContext('2d');
+                    if (oCtx) {
+                        oCtx.putImageData(
+                            new ImageData(new Uint8ClampedArray(rendered.rgba), rendered.width, rendered.height),
+                            0,
+                            0,
+                        );
+                        nextMap[preset.id] = outCanvas.toDataURL('image/jpeg', 0.82);
+                        recipeThumbMap = { ...nextMap };
+                    }
+                    await new Promise((r) => setTimeout(r, 0));
                 }
-                // Yield between thumbnails so UI stays silky responsive
-                await new Promise((r) => setTimeout(r, 0));
+            } catch (err) {
+                console.warn('Recipe thumbnail generation skipped:', err);
             }
         };
-        img.src = src;
+
+        const loadAttempt = (useCors: boolean) => {
+            const img = new Image();
+            if (useCors) img.crossOrigin = 'anonymous';
+            img.onload = () => renderFromImg(img);
+            img.onerror = () => {
+                if (useCors && nonce === thumbGenNonce) {
+                    loadAttempt(false);
+                }
+            };
+            img.src = src;
+        };
+
+        loadAttempt(!isBlobOrData);
     }
 
     function toggleSection(id: string) {

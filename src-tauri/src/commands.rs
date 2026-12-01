@@ -597,16 +597,27 @@ pub async fn add_library_path(app: AppHandle, path: String) -> Result<serde_json
 
 #[tauri::command]
 pub async fn remove_library_path(state: State<'_, AppState>, path: String) -> Result<(), String> {
-    let db_guard = state.db.lock().unwrap();
-    let db = db_guard.as_ref().ok_or("No library loaded")?;
-    
-    // Find library by path
-    let libraries = db.get_all_libraries().map_err(|e| e.to_string())?;
-    // Simple string match for now, could be more robust with canonicalization
-    if let Some(lib) = libraries.iter().find(|l| l.root_path == path) {
-        db.remove_library(lib.id).map_err(|e| e.to_string())?;
-    }
-    
+    let removed_id = {
+        let db_guard = state.db.lock().unwrap();
+        let db = db_guard.as_ref().ok_or("No library loaded")?;
+
+        let libraries = db.get_all_libraries().map_err(|e| e.to_string())?;
+        if let Some(lib) = libraries.iter().find(|l| l.root_path == path) {
+            db.remove_library(lib.id).map_err(|e| e.to_string())?;
+            Some(lib.id)
+        } else {
+            None
+        }
+    };
+
+    // Synchronize in-memory roots so queries and path guards reflect the removal immediately
+    let mut roots = state.library_roots.lock().unwrap();
+    roots.retain(|(id, p)| Some(*id) != removed_id && p != &path);
+    let next_primary = roots.first().map(|(_, p)| p.clone());
+    drop(roots);
+
+    *state.library_root.lock().unwrap() = next_primary;
+
     Ok(())
 }
 

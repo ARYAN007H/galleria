@@ -184,10 +184,12 @@ function dpJustifiedLayout<T extends PhotoLike>(
 
     const minH = targetH * 0.5;
     const maxH = targetH * 2.5;
+    const MAX_PHOTOS_PER_ROW = 16;
 
     for (let j = 1; j <= n; j++) {
-        // Try all possible row starts i for row ending at j
-        for (let i = j - 1; i >= 0; i--) {
+        // Try possible row starts i for row ending at j (bounded for O(N) performance on 10k+ libraries)
+        const minI = Math.max(0, j - MAX_PHOTOS_PER_ROW);
+        for (let i = j - 1; i >= minI; i--) {
             const photosInRow = j - i;
             const sumAR = prefixAR[j] - prefixAR[i];
             const rowH = (containerWidth - (photosInRow - 1) * gap) / sumAR;
