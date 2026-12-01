@@ -62,6 +62,7 @@ import com.galleria.android.ui.theme.LocalGalleriaTokens
 import com.galleria.android.viewmodel.GalleriaViewModel
 import com.galleria.android.viewmodel.TopTab
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val viewModel: GalleriaViewModel by viewModels()
@@ -429,22 +430,60 @@ private fun GalleriaRoot(
     }
 
     if (showSettingsSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showSettingsSheet = false },
-            containerColor = tokens.bgElevated,
-            contentColor = tokens.textPrimary,
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(20.dp),
-            ) {
-                Text("Appearance & Settings", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(8.dp))
-                Text("Full theme, palette & XMP sync controls coming in Phase 5.", style = MaterialTheme.typography.bodySmall, color = tokens.textSecondary)
-                Spacer(Modifier.height(16.dp))
+        val customPresets by viewModel.customPresets.collectAsStateWithLifecycle()
+        val coroutineScope = androidx.compose.runtime.rememberCoroutineScope()
+
+        val importRecipeLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.OpenDocument(),
+        ) { uri ->
+            if (uri != null) {
+                coroutineScope.launch {
+                    val raw = com.galleria.android.data.sync.RecipeSyncManager.readBoundedTextFromUri(context, uri)
+                    val imported = if (raw != null) {
+                        com.galleria.android.data.sync.RecipeSyncManager.parseImportedPayload(raw, "Desktop Recipe")
+                    } else {
+                        emptyList()
+                    }
+                    if (imported.isEmpty()) {
+                        viewModel.showBanner("Could not parse recipe file")
+                    } else {
+                        imported.forEach { item -> viewModel.saveCustomPreset(item.name, item.settings) }
+                        viewModel.showBanner("Imported ${imported.size} recipe(s)")
+                    }
+                }
             }
         }
+
+        val exportRecipesLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.CreateDocument("application/json"),
+        ) { uri ->
+            if (uri != null) {
+                coroutineScope.launch {
+                    val items = customPresets.mapNotNull { entity ->
+                        com.galleria.android.data.model.DevelopSettings.fromJson(entity.settingsJson)?.let { s ->
+                            com.galleria.android.data.sync.RecipeBundleItem(entity.name, s)
+                        }
+                    }
+                    val ok = com.galleria.android.data.sync.RecipeSyncManager.writeBundleToUri(context, uri, items)
+                    viewModel.showBanner(if (ok) "Exported ${items.size} recipe(s)" else "Export failed")
+                }
+            }
+        }
+
+        com.galleria.android.ui.settings.SettingsSheet(
+            appearance = appearance,
+            customRecipesCount = customPresets.size,
+            onThemeModeChange = viewModel::setThemeMode,
+            onPaletteChange = viewModel::setPalette,
+            onDynamicMonetChange = viewModel::setDynamicMonet,
+            onShowHistogramChange = viewModel::setShowHistogram,
+            onImportRecipeFile = {
+                importRecipeLauncher.launch(arrayOf("application/json", "application/rdf+xml", "text/xml", "application/octet-stream", "*/*"))
+            },
+            onExportRecipesBundle = {
+                exportRecipesLauncher.launch("galleria_recipes.json")
+            },
+            onDismiss = { showSettingsSheet = false },
+        )
     }
 }
