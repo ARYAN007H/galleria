@@ -291,6 +291,26 @@ private fun GalleriaRoot(
             )
         }
 
+        // Thumb-First Mobile LightCraft v0.21 Darkroom overlay
+        if (darkroomUri != null) {
+            val activePhoto = allPhotos.firstOrNull { it.uriString == darkroomUri }
+            val customPresets by viewModel.customPresets.collectAsStateWithLifecycle()
+            com.galleria.android.ui.darkroom.DarkroomScreen(
+                photoUri = darkroomUri!!,
+                photoDisplayName = activePhoto?.displayName ?: "photograph.jpg",
+                initialSettings = viewModel.getDevelopSettingsFor(darkroomUri!!),
+                showHistogramDefault = appearance.showHistogramInDarkroom,
+                customPresets = customPresets,
+                mediaRepo = viewModel.mediaRepo,
+                onSettingsSaved = { updated -> viewModel.saveDevelopSettings(darkroomUri!!, updated) },
+                onCopyRecipe = viewModel::copySettings,
+                onSaveCustomRecipe = viewModel::saveCustomPreset,
+                onExportedMessage = viewModel::showBanner,
+                onShareIntent = { chooser -> context.startActivity(chooser) },
+                onClose = viewModel::closeDarkroom,
+            )
+        }
+
         // Floating minimal status toast
         AnimatedVisibility(
             visible = statusBanner != null,
