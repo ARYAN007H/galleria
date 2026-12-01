@@ -305,7 +305,7 @@ class GalleriaViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun createAlbum(name: String, initialUris: Set<String> = emptySet()) {
-        val trimmed = name.trim().take(60)
+        val trimmed = com.galleria.android.security.SecuritySanitizer.sanitizeDisplayLabel(name, 60, "")
         if (trimmed.isEmpty()) return
         viewModelScope.launch(Dispatchers.IO) {
             val albumId = db.albumDao().insertAlbum(
@@ -341,7 +341,7 @@ class GalleriaViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun saveCustomPreset(name: String, settings: DevelopSettings) {
-        val trimmed = name.trim().take(48)
+        val trimmed = com.galleria.android.security.SecuritySanitizer.sanitizeDisplayLabel(name, 48, "")
         if (trimmed.isEmpty()) return
         viewModelScope.launch(Dispatchers.IO) {
             db.customPresetDao().upsert(
@@ -369,9 +369,12 @@ class GalleriaViewModel(application: Application) : AndroidViewModel(application
     fun setShowHistogram(show: Boolean) = viewModelScope.launch { prefs.setShowHistogram(show) }
 
     fun sharePhotoUri(uriString: String, onIntentReady: (Intent) -> Unit) {
+        val uri = runCatching { android.net.Uri.parse(uriString) }.getOrNull()
+        if (!com.galleria.android.security.SecuritySanitizer.isAllowedMediaUri(uri)) return
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "image/*"
-            putExtra(Intent.EXTRA_STREAM, android.net.Uri.parse(uriString))
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = android.content.ClipData.newRawUri("photograph", uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         onIntentReady(Intent.createChooser(intent, "Share photograph"))

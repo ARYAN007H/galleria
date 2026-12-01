@@ -110,9 +110,11 @@ class MainActivity : ComponentActivity() {
             }
             else -> null
         }
-        if (SecuritySanitizer.isAllowedMediaUri(incomingUri)) {
-            val mime = contentResolver.getType(incomingUri!!) ?: intent.type
-            if (SecuritySanitizer.isAllowedImageMime(mime)) {
+        val ownAuthority = "${packageName}.fileprovider"
+        if (SecuritySanitizer.isAllowedMediaUri(incomingUri, blockedAuthority = ownAuthority)) {
+            val resolvedMime = contentResolver.getType(incomingUri!!)
+            val effectiveMime = resolvedMime ?: intent.type
+            if (SecuritySanitizer.isAllowedImageMime(effectiveMime)) {
                 if (intent.action == Intent.ACTION_EDIT) {
                     viewModel.openDarkroom(incomingUri.toString())
                 } else {
@@ -178,6 +180,18 @@ private fun GalleriaRoot(
     var showAlbumsSheet by remember { mutableStateOf(false) }
     var showAddToAlbumSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var exhibitionChromeVisible by remember { mutableStateOf(true) }
+
+    androidx.activity.compose.BackHandler(
+        enabled = darkroomUri != null || detailUri != null || selectedUris.isNotEmpty() || activeTab != TopTab.PHOTOS,
+    ) {
+        when {
+            darkroomUri != null -> viewModel.closeDarkroom()
+            detailUri != null -> viewModel.closeDetail()
+            selectedUris.isNotEmpty() -> viewModel.clearSelection()
+            activeTab != TopTab.PHOTOS -> viewModel.selectTab(TopTab.PHOTOS)
+        }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -253,12 +267,16 @@ private fun GalleriaRoot(
                     mediaRepo = viewModel.mediaRepo,
                     autoWalkSeconds = appearance.exhibitionAutoWalkSec,
                     onRequestExif = viewModel::loadExifIfNeeded,
+                    onChromeVisibilityChange = { exhibitionChromeVisible = it },
                 )
             }
         }
 
-        // Floating Material 3 Expressive bottom pill (hidden in Detail / Darkroom / Multi-select)
-        val showBottomPill = detailUri == null && darkroomUri == null && selectedUris.isEmpty()
+        // Floating Material 3 Expressive bottom pill (hidden in Detail / Darkroom / Multi-select / Exhibition fullscreen)
+        val showBottomPill = detailUri == null &&
+            darkroomUri == null &&
+            selectedUris.isEmpty() &&
+            (activeTab != TopTab.EXHIBIT || exhibitionChromeVisible)
         AnimatedVisibility(
             visible = showBottomPill,
             enter = fadeIn(),

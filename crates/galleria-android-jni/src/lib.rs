@@ -21,6 +21,7 @@ use jni::JNIEnv;
 
 const MAX_SETTINGS_JSON_BYTES: usize = 1024 * 1024;
 const MAX_SOURCE_KEY_BYTES: usize = 2048;
+const MAX_MOBILE_INPUT_BYTES: usize = 100 * 1024 * 1024;
 
 static SESSION: OnceLock<DevelopSession> = OnceLock::new();
 
@@ -29,6 +30,9 @@ fn session() -> &'static DevelopSession {
 }
 
 fn throw_runtime(env: &mut JNIEnv, msg: &str) {
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
     let _ = env.throw_new("java/lang/RuntimeException", msg);
 }
 
@@ -111,10 +115,10 @@ pub extern "system" fn Java_com_galleria_android_engine_NativeLightCraftBridge_n
 ) -> jstring {
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<String, String> {
         let key = read_jstring_bounded(&mut env, &source_key, MAX_SOURCE_KEY_BYTES, "sourceKey")?;
-        let bytes =
-            read_byte_array_bounded(&env, &image_bytes, MAX_INPUT_IMAGE_BYTES, "imageBytes")?;
+        let cap = MAX_INPUT_IMAGE_BYTES.min(MAX_MOBILE_INPUT_BYTES);
+        let bytes = read_byte_array_bounded(&env, &image_bytes, cap, "imageBytes")?;
         let edge = if max_edge > 0 {
-            (max_edge as usize).clamp(256, 4096)
+            (max_edge as usize).clamp(256, 2560)
         } else {
             MOBILE_PROXY_EDGE
         };
@@ -271,8 +275,8 @@ pub extern "system" fn Java_com_galleria_android_engine_NativeLightCraftBridge_n
     options_json: JString<'local>,
 ) -> jbyteArray {
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<Vec<u8>, String> {
-        let bytes =
-            read_byte_array_bounded(&env, &source_bytes, MAX_INPUT_IMAGE_BYTES, "sourceBytes")?;
+        let cap = MAX_INPUT_IMAGE_BYTES.min(MAX_MOBILE_INPUT_BYTES);
+        let bytes = read_byte_array_bounded(&env, &source_bytes, cap, "sourceBytes")?;
         let raw_settings = read_jstring_bounded(
             &mut env,
             &settings_json,

@@ -97,11 +97,16 @@ fun ExhibitionScreen(
     mediaRepo: MediaStoreRepository,
     autoWalkSeconds: Int,
     onRequestExif: (String) -> Unit,
+    onChromeVisibilityChange: (Boolean) -> Unit = {},
 ) {
     var mood by remember { mutableStateOf(ExhibitionMood.WARM_SPOT) }
     var chromeVisible by remember { mutableStateOf(true) }
     var autoWalk by remember { mutableStateOf(false) }
     var ambientTint by remember { mutableStateOf(Color.Transparent) }
+
+    LaunchedEffect(chromeVisible) {
+        onChromeVisibilityChange(chromeVisible)
+    }
 
     if (photos.isEmpty()) {
         Box(

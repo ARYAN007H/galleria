@@ -5,18 +5,23 @@ import java.io.File
 
 /**
  * Security utilities enforcing Scoped Storage boundaries, filename confinement,
- * and untrusted payload limits across external intents, exports, and XMP/JSON imports.
+ * display-string sanitization, and untrusted payload limits across external intents,
+ * exports, and XMP/JSON imports.
  */
 object SecuritySanitizer {
-    const val MAX_IMAGE_IMPORT_BYTES: Long = 150L * 1024L * 1024L
+    const val MAX_IMAGE_IMPORT_BYTES: Long = 100L * 1024L * 1024L
     const val MAX_RECIPE_IMPORT_BYTES: Int = 512 * 1024
     private const val MAX_FILENAME_LENGTH = 96
 
     /** Allowlist strictly permitting Android Scoped Storage `content://` URIs. */
-    fun isAllowedMediaUri(uri: Uri?): Boolean {
+    fun isAllowedMediaUri(uri: Uri?, blockedAuthority: String? = null): Boolean {
         if (uri == null) return false
         val scheme = uri.scheme?.lowercase() ?: return false
-        return scheme == "content"
+        if (scheme != "content") return false
+        if (!blockedAuthority.isNullOrBlank() && uri.authority.equals(blockedAuthority, ignoreCase = true)) {
+            return false
+        }
+        return true
     }
 
     fun isAllowedImageMime(mimeType: String?): Boolean {
@@ -41,6 +46,19 @@ object SecuritySanitizer {
         return base.ifBlank { fallback }
     }
 
+    /** Strips control characters and Unicode bidi-override characters from untrusted labels. */
+    fun sanitizeDisplayLabel(raw: String, maxLength: Int = 48, fallback: String = "Untitled"): String {
+        val cleaned = raw
+            .filter { ch ->
+                !ch.isISOControl() &&
+                    ch.code !in 0x202A..0x202E &&
+                    ch.code !in 0x2066..0x2069
+            }
+            .trim()
+            .take(maxLength)
+        return cleaned.ifBlank { fallback }
+    }
+
     /**
      * Resolves a target file strictly inside `baseDir` using canonical path verification
      * with a trailing separator boundary check.
@@ -63,7 +81,13 @@ object SecuritySanitizer {
             return false
         }
         val upper = content.uppercase()
-        if (upper.contains("<!DOCTYPE") || upper.contains("<!ENTITY") || upper.contains("SYSTEM ")) {
+        if (
+            upper.contains("<!DOCTYPE") ||
+            upper.contains("<!ENTITY") ||
+            upper.contains("<!ELEMENT") ||
+            upper.contains("SYSTEM ") ||
+            upper.contains("PUBLIC ")
+        ) {
             return false
         }
         return true

@@ -62,6 +62,8 @@ object RecipeSyncManager {
         }
         val trimmed = raw.trim()
 
+        val safeFallback = SecuritySanitizer.sanitizeDisplayLabel(fallbackName, 48, "Imported Recipe")
+
         // 1. Galleria JSON Recipe Bundle or raw LightCraft DevelopSettings JSON
         if (trimmed.startsWith("{")) {
             runCatching {
@@ -69,14 +71,14 @@ object RecipeSyncManager {
                 if (bundle.recipes.isNotEmpty()) {
                     return bundle.recipes.take(64).map {
                         RecipeBundleItem(
-                            name = SecuritySanitizer.sanitizeFileName(it.name, fallbackName).take(48),
+                            name = SecuritySanitizer.sanitizeDisplayLabel(it.name, 48, safeFallback),
                             settings = it.settings.sanitized(),
                         )
                     }
                 }
             }
             DevelopSettings.fromJson(trimmed)?.let { single ->
-                return listOf(RecipeBundleItem(name = fallbackName.take(48), settings = single))
+                return listOf(RecipeBundleItem(name = safeFallback, settings = single))
             }
             return emptyList()
         }
@@ -90,7 +92,7 @@ object RecipeSyncManager {
                 DevelopSettings.fromJson(json)
             }.getOrNull()
             if (parsedNative != null) {
-                return listOf(RecipeBundleItem(name = fallbackName.take(48), settings = parsedNative))
+                return listOf(RecipeBundleItem(name = safeFallback, settings = parsedNative))
             }
         }
 
@@ -100,7 +102,7 @@ object RecipeSyncManager {
         if (start >= 0 && end > start) {
             val inner = unescapeXml(trimmed.substring(start + LC_TAG_OPEN.length, end))
             DevelopSettings.fromJson(inner)?.let { parsed ->
-                return listOf(RecipeBundleItem(name = fallbackName.take(48), settings = parsed))
+                return listOf(RecipeBundleItem(name = safeFallback, settings = parsed))
             }
         }
         return emptyList()

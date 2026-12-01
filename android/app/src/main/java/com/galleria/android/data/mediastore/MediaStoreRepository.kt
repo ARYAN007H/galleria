@@ -263,7 +263,7 @@ class MediaStoreRepository(private val context: Context) {
         }
     }
 
-    /** Writes to confined `cache/exports/` directory and launches Android Share Sheet via FileProvider. */
+    /** Writes to confined `cache/exports/` directory, prunes stale temp shares, and returns a scoped Share Intent. */
     suspend fun shareImageBytes(
         bytes: ByteArray,
         fileName: String,
@@ -271,6 +271,16 @@ class MediaStoreRepository(private val context: Context) {
     ): Intent? = withContext(Dispatchers.IO) {
         runCatching {
             val exportDir = File(context.cacheDir, "exports")
+            if (exportDir.exists()) {
+                val cutoff = System.currentTimeMillis() - 30 * 60 * 1000L
+                exportDir.listFiles()
+                    ?.sortedByDescending { it.lastModified() }
+                    ?.forEachIndexed { idx, file ->
+                        if (idx >= 3 || file.lastModified() < cutoff) {
+                            runCatching { file.delete() }
+                        }
+                    }
+            }
             val outFile = SecuritySanitizer.confineToDirectory(exportDir, fileName)
             outFile.writeBytes(bytes)
             val contentUri = FileProvider.getUriForFile(
@@ -281,6 +291,7 @@ class MediaStoreRepository(private val context: Context) {
             Intent(Intent.ACTION_SEND).apply {
                 type = mimeType
                 putExtra(Intent.EXTRA_STREAM, contentUri)
+                clipData = android.content.ClipData.newRawUri("photograph", contentUri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
         }.getOrNull()

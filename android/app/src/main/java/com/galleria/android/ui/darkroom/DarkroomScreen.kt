@@ -369,8 +369,12 @@ fun DarkroomScreen(
                                 }
                             },
                             onPress = {
-                                showOriginal = true
+                                val holdJob = scope.launch {
+                                    delay(160)
+                                    showOriginal = true
+                                }
                                 tryAwaitRelease()
+                                holdJob.cancel()
                                 showOriginal = false
                             },
                         )
@@ -550,14 +554,22 @@ fun DarkroomScreen(
                     }
 
                     DarkroomCategory.COLOR -> {
-                        val params = listOf("Temp", "Tint", "Vibrance", "Saturation", if (settings.treatment == "bw") "B&W On" else "B&W")
+                        val isBw = settings.treatment == "bw"
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            SubParamChipRow(params, colorParam) { idx ->
-                                if (idx == 4) {
-                                    val nextTreatment = if (settings.treatment == "bw") "color" else "bw"
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 20.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                listOf("Temp", "Tint", "Vibrance", "Saturation").forEachIndexed { idx, label ->
+                                    SmallToggleChip(label, colorParam == idx) { colorParam = idx }
+                                }
+                                SmallToggleChip(if (isBw) "B&W On" else "B&W", isBw) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val nextTreatment = if (isBw) "color" else "bw"
                                     updateSettings(settings.copy(treatment = nextTreatment), commitToUndo = true)
-                                } else {
-                                    colorParam = idx
                                 }
                             }
                             when (colorParam) {

@@ -56,4 +56,11 @@ class SecuritySanitizerTest {
         assertEquals(0.65f, parsed.first().settings.light.exposure, 0.001f)
         assertEquals(22f, parsed.first().settings.light.contrast, 0.01f)
     }
+
+    @Test
+    fun displayLabelSanitizationStripsBidiAndControlChars() {
+        val evil = "Portra\u202E400\n\u0000"
+        val clean = SecuritySanitizer.sanitizeDisplayLabel(evil)
+        assertEquals("Portra400", clean)
+    }
 }

@@ -18,15 +18,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -148,14 +152,19 @@ fun PhotosScreen(
                 onClearSearch = { onSearchQueryChange("") },
             )
         } else {
-            // Pinch-to-zoom grid density (2 <-> 3 <-> 4 <-> 5 columns) without blocking vertical scroll
+            val topInset = androidx.compose.foundation.layout.WindowInsets.statusBars
+                .asPaddingValues()
+                .calculateTopPadding()
+            val bottomInset = androidx.compose.foundation.layout.WindowInsets.navigationBars
+                .asPaddingValues()
+                .calculateBottomPadding()
             var accumulatedZoom by remember { mutableFloatStateOf(1f) }
             LazyVerticalGrid(
                 columns = GridCells.Fixed(gridColumns.coerceIn(2, 5)),
                 state = gridState,
                 contentPadding = PaddingValues(
-                    top = 104.dp,
-                    bottom = 112.dp,
+                    top = topInset + 68.dp,
+                    bottom = bottomInset + 92.dp,
                     start = 2.dp,
                     end = 2.dp,
                 ),
