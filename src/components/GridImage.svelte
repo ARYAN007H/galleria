@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { onDestroy } from 'svelte';
+    import { onDestroy, tick } from 'svelte';
     import { convertFileSource } from '../lib/stores/ipc';
     import { isDirectBrowserUrl, requestThumbnail, type ThumbHandle } from '../lib/thumbLoader';
     import { getCachedThumb } from '../lib/thumbnailCache';
@@ -11,6 +11,7 @@
     export let imgClass = 'block h-full w-full object-cover';
     export let fallbackLabel = '';
 
+    let imgEl: HTMLImageElement | null = null;
     let resolvedSrc = '';
     let loaded = false;
     let failed = false;
@@ -25,6 +26,18 @@
         }
     }
 
+    function checkAlreadyComplete() {
+        if (imgEl && resolvedSrc && imgEl.complete && imgEl.naturalWidth > 0) {
+            loaded = true;
+            failed = false;
+        }
+    }
+
+    function setResolvedSrc(nextSrc: string) {
+        resolvedSrc = nextSrc;
+        tick().then(checkAlreadyComplete);
+    }
+
     function syncSource(srcPath: string, override: string | null) {
         const key = `${override || ''}::${srcPath || ''}`;
         if (key === lastKey) return;
@@ -35,8 +48,8 @@
         triedOriginal = false;
 
         if (override) {
-            resolvedSrc = override;
             loaded = true;
+            setResolvedSrc(override);
             return;
         }
 
@@ -48,15 +61,15 @@
         }
 
         if (isDirectBrowserUrl(srcPath)) {
-            resolvedSrc = srcPath;
             loaded = false;
+            setResolvedSrc(srcPath);
             return;
         }
 
         const cached = getCachedThumb(srcPath);
         if (cached) {
-            resolvedSrc = cached;
             loaded = false;
+            setResolvedSrc(cached);
             return;
         }
 
@@ -69,15 +82,19 @@
             if (activeHandle !== handle) return;
             activeHandle = null;
             if (url) {
-                resolvedSrc = url;
+                setResolvedSrc(url);
             } else {
                 triedOriginal = true;
-                resolvedSrc = convertFileSource(srcPath);
+                setResolvedSrc(convertFileSource(srcPath));
             }
         });
     }
 
     $: syncSource(path, overrideSrc);
+    $: if (imgEl && resolvedSrc && imgEl.complete && imgEl.naturalWidth > 0) {
+        loaded = true;
+        failed = false;
+    }
 
     function handleLoad() {
         loaded = true;
@@ -89,7 +106,7 @@
             triedOriginal = true;
             const orig = convertFileSource(path);
             if (orig && orig !== resolvedSrc) {
-                resolvedSrc = orig;
+                setResolvedSrc(orig);
                 return;
             }
         }
@@ -115,9 +132,10 @@
         </div>
     {:else if resolvedSrc}
         <img
+            bind:this={imgEl}
             src={resolvedSrc}
             {alt}
-            loading="lazy"
+            loading="eager"
             decoding="async"
             draggable="false"
             on:load={handleLoad}

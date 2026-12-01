@@ -36,11 +36,36 @@ test('computeMasonryLayout lays out 3000 photos rapidly and getVisibleMasonryTil
     assert.ok(elapsedMs < 150, `Expected masonry layout < 150ms, got ${elapsedMs}ms`);
     assert.ok(layout.tiles.every((t) => t.height >= 96 && t.width >= 120));
 
-    const visibleAtTop = getVisibleMasonryTiles(layout.tiles, 0, 900, 500);
+    const visibleAtTop = getVisibleMasonryTiles(layout, 0, 900, 500);
     assert.ok(visibleAtTop.length > 0 && visibleAtTop.length < 80, `Expected bounded tiles, got ${visibleAtTop.length}`);
 
-    const visibleMid = getVisibleMasonryTiles(layout.tiles, 25000, 900, 500);
+    const visibleMid = getVisibleMasonryTiles(layout, 25000, 900, 500);
     assert.ok(visibleMid.length > 0 && visibleMid.length < 80);
+
+    // Verify Y-bucketed lookup returns exact same unique tiles as linear scan
+    const linearMid = getVisibleMasonryTiles(layout.tiles, 25000, 900, 500);
+    const bucketIds = visibleMid.map((t) => t.photo.id).sort((a, b) => a - b);
+    const linearIds = linearMid.map((t) => t.photo.id).sort((a, b) => a - b);
+    assert.deepEqual(bucketIds, linearIds, 'Y-bucketed query must match linear scan exactly with zero duplicates');
+});
+
+test('Y-bucketed getVisibleMasonryTiles stays sub-millisecond on 15,000 photos with zero duplicates', () => {
+    const photos = Array.from({ length: 15000 }, (_, i) => ({
+        id: i + 1,
+        width: i % 2 === 0 ? 1200 : 1800,
+        height: i % 2 === 0 ? 1800 : 1200,
+    }));
+    const layout = computeMasonryLayout(photos, 1440, 14);
+    assert.ok(layout.buckets.length > 100);
+
+    const t0 = performance.now();
+    const visible = getVisibleMasonryTiles(layout, 180000, 900, 750);
+    const queryMs = performance.now() - t0;
+
+    const uniqueIds = new Set(visible.map((t) => t.photo.id));
+    assert.equal(uniqueIds.size, visible.length, 'Bucket lookup must never return duplicate tiles');
+    assert.ok(visible.length > 0 && visible.length < 90);
+    assert.ok(queryMs < 10, `Expected O(visible) query < 10ms, got ${queryMs}ms`);
 });
 
 test('getVisibleMosaicItems binary-searches Expressive rows accurately', () => {

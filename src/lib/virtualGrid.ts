@@ -17,10 +17,14 @@ export interface MasonryTile<T extends PhotoLike = PhotoLike> {
     column: number;
 }
 
+export const MASONRY_BUCKET_SIZE = 600;
+
 export interface MasonryLayoutResult<T extends PhotoLike = PhotoLike> {
     tiles: MasonryTile<T>[];
     totalHeight: number;
     columns: number;
+    bucketSize: number;
+    buckets: MasonryTile<T>[][];
 }
 
 export interface GridRange {
@@ -103,13 +107,15 @@ export function computeMasonryLayout<T extends PhotoLike>(
     gap = 14,
 ): MasonryLayoutResult<T> {
     if (photos.length === 0 || containerWidth <= 0) {
-        return { tiles: [], totalHeight: 0, columns: 1 };
+        return { tiles: [], totalHeight: 0, columns: 1, bucketSize: MASONRY_BUCKET_SIZE, buckets: [] };
     }
 
     const columns = getMasonryColumnCount(containerWidth);
     const colWidth = Math.max(120, (containerWidth - gap * (columns - 1)) / columns);
     const colHeights = new Float64Array(columns);
     const tiles: MasonryTile<T>[] = new Array(photos.length);
+    const bucketSize = MASONRY_BUCKET_SIZE;
+    const buckets: MasonryTile<T>[][] = [];
 
     for (let i = 0; i < photos.length; i++) {
         // Pick shortest column
@@ -128,7 +134,7 @@ export function computeMasonryLayout<T extends PhotoLike>(
         const x = Math.round(bestCol * (colWidth + gap));
         const y = Math.round(colHeights[bestCol]);
 
-        tiles[i] = {
+        const tile: MasonryTile<T> = {
             photo,
             x,
             y,
@@ -136,6 +142,19 @@ export function computeMasonryLayout<T extends PhotoLike>(
             height,
             column: bestCol,
         };
+        tiles[i] = tile;
+
+        // Index tile into every Y-bucket it spans for O(visible) scroll queries
+        const bStart = Math.floor(y / bucketSize);
+        const bEnd = Math.floor((y + height) / bucketSize);
+        for (let b = bStart; b <= bEnd; b++) {
+            let bucket = buckets[b];
+            if (!bucket) {
+                bucket = [];
+                buckets[b] = bucket;
+            }
+            bucket.push(tile);
+        }
 
         colHeights[bestCol] = y + height + gap;
     }
@@ -149,22 +168,51 @@ export function computeMasonryLayout<T extends PhotoLike>(
         tiles,
         totalHeight: Math.max(0, totalHeight - gap),
         columns,
+        bucketSize,
+        buckets,
     };
 }
 
-/** Return only masonry tiles intersecting [scrollTop - overscan, scrollTop + viewport + overscan]. */
+/**
+ * Return only masonry tiles intersecting [scrollTop - overscan, scrollTop + viewport + overscan].
+ * Uses O(visible) Y-bucket lookup when passed a `MasonryLayoutResult` (scales cleanly to 15,000+ photos),
+ * with backward-compatible fallback for raw `MasonryTile[]` arrays.
+ */
 export function getVisibleMasonryTiles<T extends PhotoLike>(
-    tiles: MasonryTile<T>[],
+    layoutOrTiles: MasonryLayoutResult<T> | MasonryTile<T>[],
     scrollTop: number,
     viewportHeight: number,
     overscanPx = 700,
 ): MasonryTile<T>[] {
-    if (tiles.length === 0) return [];
     const minY = Math.max(0, scrollTop - overscanPx);
     const maxY = scrollTop + Math.max(viewportHeight, 400) + overscanPx;
+
+    if (!Array.isArray(layoutOrTiles)) {
+        const { buckets, bucketSize } = layoutOrTiles;
+        if (buckets.length === 0) return [];
+        const startBucket = Math.max(0, Math.floor(minY / bucketSize));
+        const endBucket = Math.min(buckets.length - 1, Math.floor(maxY / bucketSize));
+        const out: MasonryTile<T>[] = [];
+        for (let b = startBucket; b <= endBucket; b++) {
+            const bucket = buckets[b];
+            if (!bucket) continue;
+            for (let i = 0; i < bucket.length; i++) {
+                const t = bucket[i];
+                // Emit multi-bucket tiles exactly once (on their first intersecting bucket)
+                const tileStartBucket = Math.floor(t.y / bucketSize);
+                if (b !== startBucket && tileStartBucket !== b) continue;
+                if (t.y + t.height >= minY && t.y <= maxY) {
+                    out.push(t);
+                }
+            }
+        }
+        return out;
+    }
+
+    if (layoutOrTiles.length === 0) return [];
     const out: MasonryTile<T>[] = [];
-    for (let i = 0; i < tiles.length; i++) {
-        const t = tiles[i];
+    for (let i = 0; i < layoutOrTiles.length; i++) {
+        const t = layoutOrTiles[i];
         if (t.y + t.height >= minY && t.y <= maxY) {
             out.push(t);
         }

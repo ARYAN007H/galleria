@@ -86,7 +86,10 @@ export function createThumbQueue(opts: ThumbQueueOptions) {
             inFlightByPath.set(job.photoPath, runPromise);
             runPromise.then((url) => {
                 for (const w of job.waiters) {
-                    if (!w.cancelled) w.resolve(url);
+                    if (!w.cancelled) {
+                        w.cancelled = true;
+                        w.resolve(url);
+                    }
                 }
             });
         }
@@ -109,12 +112,24 @@ export function createThumbQueue(opts: ThumbQueueOptions) {
 
         const inFlight = inFlightByPath.get(photoPath);
         if (inFlight) {
-            let cancelled = false;
-            const promise = inFlight.then((url) => (cancelled ? '' : url));
+            let settled = false;
+            let resolveWaiter!: (url: string) => void;
+            const promise = new Promise<string>((resolve) => {
+                resolveWaiter = resolve;
+            });
+            inFlight.then((url) => {
+                if (!settled) {
+                    settled = true;
+                    resolveWaiter(url);
+                }
+            });
             return {
                 promise,
                 cancel: () => {
-                    cancelled = true;
+                    if (!settled) {
+                        settled = true;
+                        resolveWaiter('');
+                    }
                 },
             };
         }
@@ -124,26 +139,39 @@ export function createThumbQueue(opts: ThumbQueueOptions) {
             waiter = { resolve, cancelled: false };
         });
 
-        const existing = queuedByPath.get(photoPath);
-        if (existing) {
-            existing.waiters.push(waiter);
+        let job = queuedByPath.get(photoPath);
+        if (job) {
+            job.waiters.push(waiter);
             // Bump priority to top of stack
-            const idx = stack.indexOf(existing);
+            const idx = stack.indexOf(job);
             if (idx >= 0 && idx !== stack.length - 1) {
                 stack.splice(idx, 1);
-                stack.push(existing);
+                stack.push(job);
             }
         } else {
-            const job: PendingJob = { photoPath, waiters: [waiter] };
+            job = { photoPath, waiters: [waiter] };
             queuedByPath.set(photoPath, job);
             stack.push(job);
             pump();
         }
 
+        const trackedJob = job;
         return {
             promise,
             cancel: () => {
+                if (waiter.cancelled) return;
                 waiter.cancelled = true;
+                waiter.resolve('');
+
+                // Immediately prune dead entries from the LIFO stack if all waiters cancelled
+                if (
+                    queuedByPath.get(photoPath) === trackedJob &&
+                    trackedJob.waiters.every((w) => w.cancelled)
+                ) {
+                    queuedByPath.delete(photoPath);
+                    const idx = stack.indexOf(trackedJob);
+                    if (idx >= 0) stack.splice(idx, 1);
+                }
             },
         };
     }
@@ -159,8 +187,10 @@ let defaultQueue: ReturnType<typeof createThumbQueue> | null = null;
 /**
  * Request a cached, concurrency-bounded thumbnail URL for any photo path.
  * In browser mode or for blob/data URLs, returns the direct URL immediately.
- * In Tauri mode, calls `get_thumbnail_path` and converts to an asset URL, falling
- * back cleanly to the original converted file URL if thumbnail generation fails.
+ * In Tauri mode, calls `get_thumbnail_path` and converts to an asset URL.
+ * On transient thumbnail generation failures, returns `''` so the LRU cache is
+ * never permanently polluted with a 12-50MB full-resolution original; callers
+ * (such as `GridImage.svelte`) handle per-mount fallback to the original.
  */
 export function requestThumbnail(photoPath: string): ThumbHandle {
     if (!photoPath) return { promise: Promise.resolve(''), cancel: () => {} };
@@ -185,8 +215,8 @@ export function requestThumbnail(photoPath: string): ThumbHandle {
                 if (thumbDiskPath) {
                     return convertFileSource(thumbDiskPath);
                 }
-                // Fallback to original file if thumbnail generation failed
-                return convertFileSource(sourcePath);
+                // Return empty string so thumbnailLRU does not pin a full-res original permanently
+                return '';
             },
         });
     }

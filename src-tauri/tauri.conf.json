@@ -26,20 +26,8 @@
                 "scope": [
                     "$APP_CACHE_DIR/**",
                     "$APP_DATA_DIR/**",
-                    "$CACHE/**",
-                    "$TEMP/**",
-                    "$HOME/**",
-                    "$LOCALAPPDATA/galleria-expressive/**",
-                    "$PICTURE/**",
-                    "$DOWNLOAD/**",
-                    "$DOCUMENT/**",
-                    "$DESKTOP/**",
-                    "/home/**",
-                    "/tmp/**",
-                    "/media/**",
-                    "/run/media/**",
-                    "/mnt/**",
-                    "/Volumes/**"
+                    "$CACHE/galleria-expressive/**",
+                    "$LOCALAPPDATA/galleria-expressive/**"
                 ]
             },
             "capabilities": [

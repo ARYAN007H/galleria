@@ -242,10 +242,10 @@
     $: masonryLayout =
         $galleryViewMode === 'mosaic' && visiblePhotos.length > 0
             ? computeMasonryLayout(visiblePhotos, Math.max(280, containerWidth), containerWidth < 520 ? 10 : 14)
-            : { tiles: [], totalHeight: 0, columns: 1 };
+            : { tiles: [], totalHeight: 0, columns: 1, bucketSize: 600, buckets: [] };
     $: visibleMasonryTiles =
         $galleryViewMode === 'mosaic'
-            ? getVisibleMasonryTiles(masonryLayout.tiles, Math.max(0, scrollTop - 80), viewportHeight, 750)
+            ? getVisibleMasonryTiles(masonryLayout, Math.max(0, scrollTop - 80), viewportHeight, 750)
             : [];
 
     // ── VIEW 2: Virtualized Museum Wall ──

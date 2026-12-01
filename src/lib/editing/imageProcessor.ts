@@ -267,26 +267,34 @@ function base64ToImageData(b64: string, width: number, height: number): ImageDat
 }
 
 async function loadPreviewFile(previewPath: string): Promise<ImageData | null> {
-    return new Promise((resolve) => {
-        const img = new Image();
-        img.crossOrigin = 'anonymous';
-        img.onload = () => {
-            try {
-                const canvas = document.createElement('canvas');
-                canvas.width = img.naturalWidth;
-                canvas.height = img.naturalHeight;
-                const ctx = canvas.getContext('2d');
-                if (!ctx) return resolve(null);
-                ctx.drawImage(img, 0, 0);
-                resolve(ctx.getImageData(0, 0, canvas.width, canvas.height));
-            } catch {
-                resolve(null);
-            }
-        };
-        img.onerror = () => resolve(null);
-        const mapped = convertFileSource(previewPath);
-        img.src = mapped.startsWith('data:') || mapped.startsWith('blob:') ? mapped : mapped + '?t=' + Date.now();
-    });
+    const mapped = convertFileSource(previewPath);
+    if (!mapped) return null;
+    const isBlobOrData = mapped.startsWith('blob:') || mapped.startsWith('data:');
+    const srcUrl = isBlobOrData ? mapped : mapped + '?t=' + Date.now();
+
+    const attempt = (withCors: boolean): Promise<ImageData | null> =>
+        new Promise((resolve) => {
+            const img = new Image();
+            if (withCors) img.crossOrigin = 'anonymous';
+            img.onload = () => {
+                try {
+                    const canvas = document.createElement('canvas');
+                    canvas.width = img.naturalWidth;
+                    canvas.height = img.naturalHeight;
+                    const ctx = canvas.getContext('2d');
+                    if (!ctx) return resolve(null);
+                    ctx.drawImage(img, 0, 0);
+                    resolve(ctx.getImageData(0, 0, canvas.width, canvas.height));
+                } catch {
+                    resolve(null);
+                }
+            };
+            img.onerror = () => resolve(null);
+            img.src = srcUrl;
+        });
+
+    const first = await attempt(!isBlobOrData);
+    return first ?? (!isBlobOrData ? attempt(false) : null);
 }
 
 async function executeProcess(

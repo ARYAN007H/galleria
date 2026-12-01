@@ -57,6 +57,19 @@ fn db_path(app: &AppHandle) -> std::path::PathBuf {
         .join("photo_sorter.db")
 }
 
+/// Dynamically grant WebView asset-protocol read access strictly to a user-registered
+/// library directory (or Galleria's own thumbnail cache directory), avoiding over-broad
+/// static scopes like `/home/**` or `$HOME/**`.
+fn allow_asset_directory(app: &AppHandle, path: &std::path::Path) {
+    let scope = app.asset_protocol_scope();
+    let _ = scope.allow_directory(path, true);
+    if let Ok(canonical) = std::fs::canonicalize(path) {
+        if canonical != path {
+            let _ = scope.allow_directory(&canonical, true);
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn select_and_index(app: AppHandle, path: String) -> Result<serde_json::Value, String> {
     let path = std::path::PathBuf::from(&path);
@@ -131,16 +144,17 @@ pub async fn select_and_index(app: AppHandle, path: String) -> Result<serde_json
     .ok();
 
     if let Some(state) = app.try_state::<AppState>() {
-        *state.db.lock().unwrap() = Some(db);
-        *state.library_root.lock().unwrap() = Some(root_str.clone());
+        *state.db.lock().map_err(|_| "Application state lock poisoned".to_string())? = Some(db);
+        *state.library_root.lock().map_err(|_| "Application state lock poisoned".to_string())? = Some(root_str.clone());
         // Add to library_roots if not already present
-        let mut roots = state.library_roots.lock().unwrap();
+        let mut roots = state.library_roots.lock().map_err(|_| "Application state lock poisoned".to_string())?;
         if !roots.iter().any(|(id, _)| *id == library_id) {
             roots.push((library_id, root_str.clone()));
         }
         eprintln!("✓ App state set: library_root = {}, library_id = {}, total photos = {}", root_str, library_id, total);
     }
 
+    allow_asset_directory(&app, &path);
     WATCHER_PAUSED.store(false, Ordering::SeqCst);
     let _ = ensure_library_watcher(&app);
 
@@ -258,7 +272,7 @@ pub async fn get_index_progress() -> Result<Option<IndexProgress>, String> {
 
 #[tauri::command]
 pub async fn get_current_library_path(state: State<'_, AppState>) -> Result<Option<String>, String> {
-    let root = state.library_root.lock().unwrap();
+    let root = state.library_root.lock().map_err(|_| "Application state lock poisoned".to_string())?;
     Ok(root.clone())
 }
 
@@ -268,6 +282,9 @@ pub fn setup_state(app: &tauri::AppHandle) {
         library_root: Mutex::new(None),
         library_roots: Mutex::new(Vec::new()),
     });
+    if let Ok(thumb_dir) = thumb::thumbnail_cache_dir() {
+        allow_asset_directory(app, &thumb_dir);
+    }
 }
 
 /// Restore session from persisted DB — no filesystem scanning, instant startup
@@ -288,13 +305,18 @@ pub async fn restore_session(
         return Ok(Vec::new());
     }
 
+    // Grant asset-protocol access only to persisted user library directories
+    for lib in &libraries {
+        allow_asset_directory(&app, std::path::Path::new(&lib.root_path));
+    }
+
     // Populate library_roots from DB
     let roots: Vec<(i64, String)> = libraries.iter().map(|l| (l.id, l.root_path.clone())).collect();
     if let Some(first) = roots.first() {
-        *state.library_root.lock().unwrap() = Some(first.1.clone());
+        *state.library_root.lock().map_err(|_| "Application state lock poisoned".to_string())? = Some(first.1.clone());
     }
-    *state.library_roots.lock().unwrap() = roots;
-    *state.db.lock().unwrap() = Some(db);
+    *state.library_roots.lock().map_err(|_| "Application state lock poisoned".to_string())? = roots;
+    *state.db.lock().map_err(|_| "Application state lock poisoned".to_string())? = Some(db);
 
     let _ = ensure_library_watcher(&app);
 
@@ -535,12 +557,17 @@ pub async fn scan_default_directories(
         total: Some(0),
     }).ok();
 
+    // Grant runtime asset-protocol access to scanned default directories
+    for (_, ref dir_path) in &all_library_roots {
+        allow_asset_directory(&app, std::path::Path::new(dir_path));
+    }
+
     // Store in state
-    *state.db.lock().unwrap() = Some(db);
-    *state.library_roots.lock().unwrap() = all_library_roots.clone();
+    *state.db.lock().map_err(|_| "Application state lock poisoned".to_string())? = Some(db);
+    *state.library_roots.lock().map_err(|_| "Application state lock poisoned".to_string())? = all_library_roots.clone();
     // Also set first library as primary for backward compatibility
     if let Some((_, ref path)) = all_library_roots.first() {
-        *state.library_root.lock().unwrap() = Some(path.clone());
+        *state.library_root.lock().map_err(|_| "Application state lock poisoned".to_string())? = Some(path.clone());
     }
 
     Ok(serde_json::json!({ "sources": results }))
@@ -598,7 +625,10 @@ pub async fn add_library_path(app: AppHandle, path: String) -> Result<serde_json
 #[tauri::command]
 pub async fn remove_library_path(state: State<'_, AppState>, path: String) -> Result<(), String> {
     let removed_id = {
-        let db_guard = state.db.lock().unwrap();
+        let db_guard = state
+            .db
+            .lock()
+            .map_err(|_| "Application state lock poisoned".to_string())?;
         let db = db_guard.as_ref().ok_or("No library loaded")?;
 
         let libraries = db.get_all_libraries().map_err(|e| e.to_string())?;
@@ -611,12 +641,18 @@ pub async fn remove_library_path(state: State<'_, AppState>, path: String) -> Re
     };
 
     // Synchronize in-memory roots so queries and path guards reflect the removal immediately
-    let mut roots = state.library_roots.lock().unwrap();
+    let mut roots = state
+        .library_roots
+        .lock()
+        .map_err(|_| "Application state lock poisoned".to_string())?;
     roots.retain(|(id, p)| Some(*id) != removed_id && p != &path);
     let next_primary = roots.first().map(|(_, p)| p.clone());
     drop(roots);
 
-    *state.library_root.lock().unwrap() = next_primary;
+    *state
+        .library_root
+        .lock()
+        .map_err(|_| "Application state lock poisoned".to_string())? = next_primary;
 
     Ok(())
 }
@@ -986,6 +1022,7 @@ pub async fn scan_directory(
     if !path.exists() || !path.is_dir() {
         return Err("Invalid or missing directory".to_string());
     }
+    allow_asset_directory(&app, &path);
     let dir_str = path.to_string_lossy().to_string();
 
     // Ensure DB is open
