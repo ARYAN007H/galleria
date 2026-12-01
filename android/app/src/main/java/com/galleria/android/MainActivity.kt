@@ -1,28 +1,413 @@
 package com.galleria.android
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.galleria.android.data.model.PhotoItem
+import com.galleria.android.security.SecuritySanitizer
+import com.galleria.android.ui.components.FloatingBottomPill
+import com.galleria.android.ui.detail.DetailScreen
+import com.galleria.android.ui.gallery.AlbumsSheet
+import com.galleria.android.ui.gallery.PhotosScreen
+import com.galleria.android.ui.theme.GalleriaTheme
+import com.galleria.android.ui.theme.LocalGalleriaTokens
+import com.galleria.android.viewmodel.GalleriaViewModel
+import com.galleria.android.viewmodel.TopTab
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
+    private val viewModel: GalleriaViewModel by viewModels()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        handleIncomingIntent(intent)
+
         setContent {
-            MaterialTheme {
+            val appearance by viewModel.appearance.collectAsStateWithLifecycle()
+
+            GalleriaTheme(
+                themeMode = appearance.themeMode,
+                palette = appearance.palette,
+                useDynamicMonet = appearance.useDynamicMonet,
+            ) {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                        Text("Galleria")
+                    GalleriaRoot(
+                        viewModel = viewModel,
+                        onCheckPermission = { hasMediaPermission() },
+                        requiredPermissions = requiredMediaPermissions(),
+                    )
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        val incomingUri: Uri? = when (intent.action) {
+            Intent.ACTION_VIEW, Intent.ACTION_EDIT -> intent.data
+            Intent.ACTION_SEND -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+            }
+            else -> null
+        }
+        if (SecuritySanitizer.isAllowedMediaUri(incomingUri)) {
+            val mime = contentResolver.getType(incomingUri!!) ?: intent.type
+            if (SecuritySanitizer.isAllowedImageMime(mime)) {
+                if (intent.action == Intent.ACTION_EDIT) {
+                    viewModel.openDarkroom(incomingUri.toString())
+                } else {
+                    viewModel.openDetail(incomingUri.toString())
+                }
+            }
+        }
+    }
+
+    private fun requiredMediaPermissions(): Array<String> = when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
+            Manifest.permission.READ_MEDIA_IMAGES,
+            Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+        )
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(
+            Manifest.permission.READ_MEDIA_IMAGES,
+        )
+        else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+
+    private fun hasMediaPermission(): Boolean {
+        val fullGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_IMAGES) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE) ==
+                PackageManager.PERMISSION_GRANTED
+        }
+        val partialGranted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) ==
+            PackageManager.PERMISSION_GRANTED
+        return fullGranted || partialGranted
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun GalleriaRoot(
+    viewModel: GalleriaViewModel,
+    onCheckPermission: () -> Boolean,
+    requiredPermissions: Array<String>,
+) {
+    val context = LocalContext.current
+    val tokens = LocalGalleriaTokens.current
+    val hasPermission by viewModel.hasPermission.collectAsStateWithLifecycle()
+    val activeTab by viewModel.activeTab.collectAsStateWithLifecycle()
+    val appearance by viewModel.appearance.collectAsStateWithLifecycle()
+    val allPhotos by viewModel.allPhotos.collectAsStateWithLifecycle()
+    val filteredPhotos by viewModel.filteredPhotos.collectAsStateWithLifecycle()
+    val metaMap by viewModel.photoMetaMap.collectAsStateWithLifecycle()
+    val activeFilter by viewModel.filter.collectAsStateWithLifecycle()
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val selectedUris by viewModel.selectedUris.collectAsStateWithLifecycle()
+    val copiedSettings by viewModel.copiedSettings.collectAsStateWithLifecycle()
+    val detailUri by viewModel.detailPhotoUri.collectAsStateWithLifecycle()
+    val darkroomUri by viewModel.darkroomPhotoUri.collectAsStateWithLifecycle()
+    val deviceBuckets by viewModel.deviceBuckets.collectAsStateWithLifecycle()
+    val albums by viewModel.albums.collectAsStateWithLifecycle()
+    val albumLinks by viewModel.albumLinks.collectAsStateWithLifecycle()
+    val exifCache by viewModel.exifCache.collectAsStateWithLifecycle()
+    val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
+
+    var showAlbumsSheet by remember { mutableStateOf(false) }
+    var showAddToAlbumSheet by remember { mutableStateOf(false) }
+    var showSettingsSheet by remember { mutableStateOf(false) }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        viewModel.setPermissionGranted(onCheckPermission())
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.setPermissionGranted(onCheckPermission())
+    }
+
+    LaunchedEffect(statusBanner) {
+        if (statusBanner != null) {
+            delay(2_400)
+            viewModel.clearBanner()
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize().background(tokens.bgBase)) {
+        when (activeTab) {
+            TopTab.PHOTOS -> {
+                PhotosScreen(
+                    hasPermission = hasPermission,
+                    photos = filteredPhotos,
+                    metaMap = metaMap,
+                    activeFilter = activeFilter,
+                    searchQuery = searchQuery,
+                    gridColumns = appearance.gridColumns,
+                    selectedUris = selectedUris,
+                    hasCopiedRecipe = copiedSettings != null,
+                    onRequestPermission = { permissionLauncher.launch(requiredPermissions) },
+                    onSearchQueryChange = viewModel::setSearchQuery,
+                    onGridColumnsChange = viewModel::setGridColumns,
+                    onOpenAlbumsSheet = { showAlbumsSheet = true },
+                    onOpenSettings = { showSettingsSheet = true },
+                    onOpenPhoto = { photo -> viewModel.openDetail(photo.uriString) },
+                    onToggleSelect = viewModel::toggleSelectPhoto,
+                    onClearSelection = viewModel::clearSelection,
+                    onFavoriteSelection = {
+                        viewModel.setFavoriteBatch(selectedUris, true)
+                        viewModel.clearSelection()
+                    },
+                    onPasteRecipeToSelection = {
+                        viewModel.pasteSettingsToSelection()
+                        viewModel.clearSelection()
+                    },
+                    onAddSelectionToAlbum = { showAddToAlbumSheet = true },
+                )
+            }
+            TopTab.FRAME, TopTab.BOARDS, TopTab.EXHIBIT -> {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "${activeTab.label} Studio",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = tokens.textSecondary,
+                    )
+                }
+            }
+        }
+
+        // Floating Material 3 Expressive bottom pill (hidden in Detail / Darkroom / Multi-select)
+        val showBottomPill = detailUri == null && darkroomUri == null && selectedUris.isEmpty()
+        AnimatedVisibility(
+            visible = showBottomPill,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+            FloatingBottomPill(
+                activeTab = activeTab,
+                onSelect = viewModel::selectTab,
+            )
+        }
+
+        // Fullscreen Gesture Detail Viewer overlay
+        if (detailUri != null && darkroomUri == null) {
+            val detailList = remember(filteredPhotos, detailUri) {
+                if (filteredPhotos.any { it.uriString == detailUri }) filteredPhotos
+                else listOf(
+                    PhotoItem(
+                        id = detailUri.hashCode().toLong(),
+                        uriString = detailUri!!,
+                        displayName = "Photograph",
+                        bucketName = "External",
+                        dateTakenMillis = System.currentTimeMillis(),
+                        width = 0,
+                        height = 0,
+                        sizeBytes = 0L,
+                        mimeType = "image/*",
+                    ),
+                )
+            }
+            DetailScreen(
+                photos = detailList,
+                initialUri = detailUri!!,
+                metaMap = metaMap,
+                exifCache = exifCache,
+                onActivePhotoChanged = viewModel::loadExifIfNeeded,
+                onClose = viewModel::closeDetail,
+                onEdit = { photo -> viewModel.openDarkroom(photo.uriString) },
+                onFrame = { photo -> viewModel.openInFrameAtelier(photo.uriString) },
+                onShare = { photo ->
+                    viewModel.sharePhotoUri(photo.uriString) { chooser ->
+                        context.startActivity(chooser)
+                    }
+                },
+                onToggleFavorite = viewModel::toggleFavorite,
+                onSetRating = viewModel::setRating,
+            )
+        }
+
+        // Floating minimal status toast
+        AnimatedVisibility(
+            visible = statusBanner != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 62.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(tokens.bgGlassStrong)
+                    .border(1.dp, tokens.borderDefault, RoundedCornerShape(20.dp))
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = statusBanner.orEmpty(),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = tokens.textPrimary,
+                )
+            }
+        }
+    }
+
+    if (showAlbumsSheet) {
+        AlbumsSheet(
+            activeFilter = activeFilter,
+            totalPhotos = allPhotos.size,
+            favoritesCount = metaMap.values.count { it.isFavorite },
+            editedCount = metaMap.values.count { it.hasEdits },
+            deviceBuckets = deviceBuckets,
+            albums = albums,
+            albumCounts = albumLinks.mapValues { it.value.size },
+            onSelectFilter = viewModel::setFilter,
+            onCreateAlbum = { name -> viewModel.createAlbum(name) },
+            onDeleteAlbum = viewModel::deleteAlbum,
+            onDismiss = { showAlbumsSheet = false },
+        )
+    }
+
+    if (showAddToAlbumSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showAddToAlbumSheet = false },
+            containerColor = tokens.bgElevated,
+            contentColor = tokens.textPrimary,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+            ) {
+                Text("Add ${selectedUris.size} photo(s) to Album", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(12.dp))
+                if (albums.isEmpty()) {
+                    Text(
+                        "Create your first curated album to organize selections.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.textSecondary,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    TextButton(onClick = {
+                        viewModel.createAlbum("Favorites Selection", selectedUris)
+                        viewModel.clearSelection()
+                        showAddToAlbumSheet = false
+                    }) {
+                        Text("Create \"Favorites Selection\"")
+                    }
+                } else {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(albums, key = { it.id }) { album ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(tokens.bgSurface)
+                                    .clickable {
+                                        viewModel.addPhotosToAlbum(album.id, selectedUris)
+                                        viewModel.clearSelection()
+                                        showAddToAlbumSheet = false
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(album.name, style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "${albumLinks[album.id]?.size ?: 0}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = tokens.textSecondary,
+                                )
+                            }
+                        }
                     }
                 }
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
+    if (showSettingsSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showSettingsSheet = false },
+            containerColor = tokens.bgElevated,
+            contentColor = tokens.textPrimary,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(20.dp),
+            ) {
+                Text("Appearance & Settings", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(8.dp))
+                Text("Full theme, palette & XMP sync controls coming in Phase 5.", style = MaterialTheme.typography.bodySmall, color = tokens.textSecondary)
+                Spacer(Modifier.height(16.dp))
             }
         }
     }
