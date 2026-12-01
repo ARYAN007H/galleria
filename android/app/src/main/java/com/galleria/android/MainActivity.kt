@@ -226,17 +226,33 @@ private fun GalleriaRoot(
                     onAddSelectionToAlbum = { showAddToAlbumSheet = true },
                 )
             }
-            TopTab.FRAME, TopTab.BOARDS, TopTab.EXHIBIT -> {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "${activeTab.label} Studio",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = tokens.textSecondary,
-                    )
-                }
+            TopTab.FRAME -> {
+                val atelierUri by viewModel.atelierPhotoUri.collectAsStateWithLifecycle()
+                com.galleria.android.ui.atelier.FrameAtelierScreen(
+                    photos = filteredPhotos,
+                    initialPhotoUri = atelierUri,
+                    exifCache = exifCache,
+                    mediaRepo = viewModel.mediaRepo,
+                    onRequestExif = viewModel::loadExifIfNeeded,
+                    onStatusMessage = viewModel::showBanner,
+                    onShareIntent = { chooser -> context.startActivity(chooser) },
+                )
+            }
+            TopTab.BOARDS -> {
+                com.galleria.android.ui.storyboards.StoryboardsScreen(
+                    photos = filteredPhotos,
+                    mediaRepo = viewModel.mediaRepo,
+                    onStatusMessage = viewModel::showBanner,
+                )
+            }
+            TopTab.EXHIBIT -> {
+                com.galleria.android.ui.exhibition.ExhibitionScreen(
+                    photos = filteredPhotos,
+                    exifCache = exifCache,
+                    mediaRepo = viewModel.mediaRepo,
+                    autoWalkSeconds = appearance.exhibitionAutoWalkSec,
+                    onRequestExif = viewModel::loadExifIfNeeded,
+                )
             }
         }
 
