@@ -20,7 +20,7 @@
             }
         ],
         "security": {
-            "csp": "default-src 'self'; img-src 'self' asset: https://asset.localhost tauri: data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self'",
+            "csp": "default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; img-src 'self' asset: https://asset.localhost tauri: blob: data: https://*.googleusercontent.com https://lh3.googleusercontent.com https://drive.google.com; media-src 'self' asset: https://asset.localhost blob: data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; script-src 'self' https://apis.google.com https://www.gstatic.com; connect-src 'self' https://www.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.googleapis.com; frame-src https://accounts.google.com https://docs.google.com https://*.firebaseapp.com",
             "assetProtocol": {
                 "enable": true,
                 "scope": [

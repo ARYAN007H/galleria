@@ -5,12 +5,10 @@
 //! `crates/galleria-core` so the core engine stays framework-independent and
 //! unit-testable without a Tauri WebView.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use galleria_core::develop::{
-    compute_histogram_rgb, DevelopSession, ExportFormat, ExportOptions,
-};
+use galleria_core::develop::{DevelopSession, ExportFormatOptions, PreviewResult};
 use serde::{Deserialize, Serialize};
 use tauri::{ipc::Response, State};
 
@@ -21,32 +19,27 @@ pub struct EditorState {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SourceMeta {
     pub width: u32,
     pub height: u32,
-    pub preview_width: u32,
-    pub preview_height: u32,
-    pub is_raw: bool,
-    pub backend: String,
+    pub native_width: u32,
+    pub native_height: u32,
+    pub raw: bool,
     pub engine_version: String,
+    pub backend: String,
     pub has_lens_profile: bool,
     pub supports_ai_masks: bool,
     pub supports_ai_denoise: bool,
 }
 
 #[derive(Serialize)]
-pub struct ProcessedResult {
-    pub data_b64: String,
-    pub width: u32,
-    pub height: u32,
-}
-
-#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HistogramData {
     pub r: Vec<u32>,
     pub g: Vec<u32>,
     pub b: Vec<u32>,
-    pub lum: Vec<u32>,
+    pub l: Vec<u32>,
     pub hdr_headroom_pct: f32,
 }
 
@@ -69,24 +62,47 @@ pub struct CatalogImportSummary {
     pub warnings: Vec<String>,
 }
 
+fn ensure_path_in_library(
+    app_state: &State<'_, crate::commands::AppState>,
+    path: &std::path::Path,
+) -> Result<(), String> {
+    let roots = app_state.library_root_paths();
+    if roots.is_empty() {
+        return Err("No library loaded".to_string());
+    }
+    if !crate::commands::is_path_within_roots(path, &roots) {
+        return Err("Blocked access to file outside registered library roots".to_string());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn load_editor_source(
     path: String,
     state: State<'_, EditorState>,
+    app_state: State<'_, crate::commands::AppState>,
 ) -> Result<SourceMeta, String> {
+    if path.contains("..") || path.contains('\0') {
+        return Err("Invalid source path".to_string());
+    }
+    let path_buf = PathBuf::from(&path);
+    ensure_path_in_library(&app_state, &path_buf)?;
+
     let session = &state.session;
-    let mut guard = session.lock().map_err(|_| "Editor session lock poisoned".to_string())?;
-    let meta = guard.load_source(&PathBuf::from(path))?;
+    let guard = session
+        .lock()
+        .map_err(|_| "Editor session lock poisoned".to_string())?;
+    let meta = guard.load_source(&path)?;
 
     Ok(SourceMeta {
-        width: meta.full_width,
-        height: meta.full_height,
-        preview_width: meta.preview_width,
-        preview_height: meta.preview_height,
-        is_raw: meta.is_raw,
-        backend: meta.backend,
-        engine_version: "lightcraft-0.21".to_string(),
-        has_lens_profile: meta.has_lens_profile,
+        width: meta.width as u32,
+        height: meta.height as u32,
+        native_width: meta.native_width as u32,
+        native_height: meta.native_height as u32,
+        raw: meta.raw,
+        engine_version: meta.engine_version.to_string(),
+        backend: "lightcraft-gpu".to_string(),
+        has_lens_profile: false,
         supports_ai_masks: cfg!(feature = "ai-masks"),
         supports_ai_denoise: cfg!(feature = "denoise"),
     })
@@ -94,106 +110,155 @@ pub async fn load_editor_source(
 
 #[tauri::command]
 pub fn unload_editor_source(state: State<'_, EditorState>) -> Result<(), String> {
-    if let Ok(mut guard) = state.session.lock() {
-        guard.unload();
+    if let Ok(guard) = state.session.lock() {
+        guard.unload_source()?;
     }
     Ok(())
 }
 
-/// Legacy Base64 preview command (retained for backwards compatibility).
+/// Legacy preview command (retained for backwards compatibility).
 #[tauri::command]
 pub async fn process_image(
+    image_path: String,
     settings: serde_json::Value,
     draft: bool,
+    max_preview_edge: Option<usize>,
+    apply_crop: Option<bool>,
     state: State<'_, EditorState>,
-) -> Result<ProcessedResult, String> {
-    let mut guard = state
-        .session
-        .lock()
-        .map_err(|_| "Editor session lock poisoned".to_string())?;
-    let frame = guard.render_preview_binary(&settings, draft)?;
-    use base64::Engine;
-    let data_b64 = base64::engine::general_purpose::STANDARD.encode(&frame.rgba);
-    Ok(ProcessedResult {
-        data_b64,
-        width: frame.width,
-        height: frame.height,
-    })
-}
-
-/// Zero-Base64 binary preview IPC (`GLRF` 12-byte header + raw RGBA8 pixels).
-/// Eliminates the ~33% Base64 overhead and main-thread `atob()` stall during slider drags.
-#[tauri::command]
-pub async fn process_image_binary(
-    settings: serde_json::Value,
-    draft: bool,
-    state: State<'_, EditorState>,
-) -> Result<Response, String> {
-    let mut guard = state
-        .session
-        .lock()
-        .map_err(|_| "Editor session lock poisoned".to_string())?;
-    let frame = guard.render_preview_binary(&settings, draft)?;
-    Ok(Response::new(frame.into_wire_bytes()))
-}
-
-#[tauri::command]
-pub async fn compute_histogram(
-    settings: serde_json::Value,
-    state: State<'_, EditorState>,
-) -> Result<HistogramData, String> {
-    let mut guard = state
-        .session
-        .lock()
-        .map_err(|_| "Editor session lock poisoned".to_string())?;
-    let frame = guard.render_preview_binary(&settings, true)?;
-    let (r, g, b, lum, hdr_headroom_pct) = compute_histogram_rgb(&frame.rgba);
-    Ok(HistogramData {
-        r: r.to_vec(),
-        g: g.to_vec(),
-        b: b.to_vec(),
-        lum: lum.to_vec(),
-        hdr_headroom_pct,
-    })
-}
-
-#[tauri::command]
-pub async fn auto_enhance(state: State<'_, EditorState>) -> Result<serde_json::Value, String> {
+) -> Result<PreviewResult, String> {
     let guard = state
         .session
         .lock()
         .map_err(|_| "Editor session lock poisoned".to_string())?;
-    guard.auto_enhance()
+    let ticket = guard.next_ticket();
+    guard.render_preview(
+        ticket,
+        &image_path,
+        &settings,
+        draft,
+        max_preview_edge.unwrap_or(1600),
+        apply_crop.unwrap_or(true),
+    )
+}
+
+/// Zero-Base64 binary preview IPC (`GLRF` 16-byte header + raw RGBA8 pixels).
+/// Eliminates the ~33% Base64 overhead and main-thread `atob()` stall during slider drags.
+#[tauri::command]
+pub async fn process_image_binary(
+    image_path: String,
+    settings: serde_json::Value,
+    draft: bool,
+    max_preview_edge: Option<usize>,
+    apply_crop: Option<bool>,
+    state: State<'_, EditorState>,
+) -> Result<Response, String> {
+    let guard = state
+        .session
+        .lock()
+        .map_err(|_| "Editor session lock poisoned".to_string())?;
+    let ticket = guard.next_ticket();
+    let frame = guard.render_preview_binary(
+        ticket,
+        &image_path,
+        &settings,
+        draft,
+        max_preview_edge.unwrap_or(1600),
+        apply_crop.unwrap_or(true),
+    )?;
+    Ok(Response::new(frame.bytes))
+}
+
+#[tauri::command]
+pub async fn compute_histogram(
+    image_path: String,
+    settings: serde_json::Value,
+    state: State<'_, EditorState>,
+) -> Result<HistogramData, String> {
+    let guard = state
+        .session
+        .lock()
+        .map_err(|_| "Editor session lock poisoned".to_string())?;
+    let ticket = guard.next_ticket();
+    let preview = guard.render_preview(ticket, &image_path, &settings, true, 1600, true)?;
+    let hist = preview
+        .histogram
+        .ok_or_else(|| "Histogram unavailable".to_string())?;
+    Ok(HistogramData {
+        r: hist.r,
+        g: hist.g,
+        b: hist.b,
+        l: hist.l,
+        hdr_headroom_pct: hist.hdr_clipped_pct,
+    })
+}
+
+#[tauri::command]
+pub async fn auto_enhance(
+    image_path: String,
+    settings: serde_json::Value,
+    state: State<'_, EditorState>,
+) -> Result<serde_json::Value, String> {
+    let guard = state
+        .session
+        .lock()
+        .map_err(|_| "Editor session lock poisoned".to_string())?;
+    guard.auto_enhance(&image_path, &settings)
 }
 
 #[tauri::command]
 pub async fn export_image(
     req: ExportRequest,
     state: State<'_, EditorState>,
+    app_state: State<'_, crate::commands::AppState>,
 ) -> Result<String, String> {
-    let format = match req.format.to_lowercase().as_str() {
-        "png" => ExportFormat::Png,
-        "webp" => ExportFormat::Webp,
-        "tiff" | "tif" => ExportFormat::Tiff,
-        "avif" => ExportFormat::Avif,
-        _ => ExportFormat::Jpeg,
-    };
+    if req.source_path.contains("..")
+        || req.dest_path.contains("..")
+        || req.dest_path.contains('\0')
+    {
+        return Err("Invalid export path".to_string());
+    }
+    let src_buf = PathBuf::from(&req.source_path);
+    let dest_buf = PathBuf::from(&req.dest_path);
+    ensure_path_in_library(&app_state, &src_buf)?;
+    if !crate::commands::has_allowed_extension(
+        &dest_buf,
+        &["jpg", "jpeg", "png", "webp", "avif", "tif", "tiff"],
+    ) {
+        return Err("Invalid export extension".to_string());
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(&dest_buf) {
+        if meta.file_type().is_symlink() {
+            return Err("Refusing to overwrite symlink on export".to_string());
+        }
+    }
 
-    let options = ExportOptions {
-        source_path: PathBuf::from(&req.source_path),
-        dest_path: PathBuf::from(&req.dest_path),
+    let format = match req.format.to_lowercase().as_str() {
+        "png" => "png",
+        "webp" => "webp",
+        "tiff" | "tif" => "tiff",
+        "avif" => "avif",
+        _ => "jpeg",
+    }
+    .to_string();
+
+    let options = ExportFormatOptions {
         format,
         quality: req.quality.unwrap_or(92),
-        max_edge: req.max_edge,
-        bit_depth: req.bit_depth.unwrap_or(8),
-        hdr: req.hdr.unwrap_or(false),
+        max_long_edge: req.max_edge.unwrap_or(0),
+        bit_depth: req.bit_depth,
+        hdr_output: req.hdr,
     };
 
     let guard = state
         .session
         .lock()
         .map_err(|_| "Editor session lock poisoned".to_string())?;
-    guard.export(&options, &req.settings)?;
+    guard.export_full(
+        &req.source_path,
+        &req.settings,
+        &options,
+        &req.dest_path,
+    )?;
     Ok(req.dest_path)
 }
 
@@ -202,25 +267,38 @@ pub fn write_xmp_sidecar(
     photo_path: String,
     settings: serde_json::Value,
     state: State<'_, EditorState>,
+    app_state: State<'_, crate::commands::AppState>,
 ) -> Result<String, String> {
+    if photo_path.contains("..") || photo_path.contains('\0') {
+        return Err("Invalid photo path".to_string());
+    }
+    let path_buf = PathBuf::from(&photo_path);
+    ensure_path_in_library(&app_state, &path_buf)?;
     let guard = state
         .session
         .lock()
         .map_err(|_| "Editor session lock poisoned".to_string())?;
-    let xmp_path = guard.write_xmp_sidecar(&PathBuf::from(photo_path), &settings)?;
-    Ok(xmp_path.to_string_lossy().to_string())
+    guard.write_xmp_sidecar(&photo_path, &settings)?;
+    let sidecar = Path::new(&photo_path).with_extension("xmp");
+    Ok(sidecar.to_string_lossy().to_string())
 }
 
 #[tauri::command]
 pub fn read_xmp_sidecar(
     photo_path: String,
     state: State<'_, EditorState>,
+    app_state: State<'_, crate::commands::AppState>,
 ) -> Result<Option<serde_json::Value>, String> {
+    if photo_path.contains("..") || photo_path.contains('\0') {
+        return Err("Invalid photo path".to_string());
+    }
+    let path_buf = PathBuf::from(&photo_path);
+    ensure_path_in_library(&app_state, &path_buf)?;
     let guard = state
         .session
         .lock()
         .map_err(|_| "Editor session lock poisoned".to_string())?;
-    guard.read_xmp_sidecar(&PathBuf::from(photo_path))
+    guard.read_xmp_sidecar(&photo_path)
 }
 
 fn is_valid_xmp_develop_sidecar(contents: &str) -> bool {
@@ -250,10 +328,15 @@ pub async fn import_lightroom_catalog(
     let mut warnings = Vec::new();
 
     if path.is_dir() {
-        let entries = std::fs::read_dir(&path).map_err(|e| format!("Failed to read folder: {e}"))?;
+        let entries =
+            std::fs::read_dir(&path).map_err(|e| format!("Failed to read folder: {e}"))?;
         for entry in entries.flatten() {
             let p = entry.path();
-            if p.extension().and_then(|e| e.to_str()).map(|s| s.eq_ignore_ascii_case("xmp")).unwrap_or(false) {
+            if p.extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.eq_ignore_ascii_case("xmp"))
+                .unwrap_or(false)
+            {
                 match std::fs::read_to_string(&p) {
                     Ok(text) if is_valid_xmp_develop_sidecar(&text) => imported_presets += 1,
                     Ok(_) => warnings.push(format!("Skipped {} (no develop tags found)", p.display())),
@@ -301,7 +384,10 @@ pub async fn import_lightroom_catalog(
             );
         }
         _ => {
-            return Err(format!("Unsupported format '.{}' — select an .xmp sidecar or .json recipe.", ext));
+            return Err(format!(
+                "Unsupported format '.{}' — select an .xmp sidecar or .json recipe.",
+                ext
+            ));
         }
     }
 

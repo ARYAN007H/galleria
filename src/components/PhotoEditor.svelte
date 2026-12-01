@@ -56,6 +56,7 @@
         canRedo,
         clearHistory,
     } from '../lib/editor/historyStore';
+    import { safeJsonParse } from '../lib/security/sanitize';
 
     import EditingSidebar from '../lib/editing/EditingSidebar.svelte';
     import CropOverlay from '../lib/editing/CropOverlay.svelte';
@@ -134,7 +135,10 @@
     let stageFrameEl: HTMLDivElement;
     let currentPhotoId = -1;
     let paintingBrush = false;
+    let draggingFocus = false;
     let maskScrubRaf = 0;
+    let renderSeq = 0;
+    let initSeq = 0;
 
     let lastRenderedRgba: Uint8ClampedArray | null = null;
     let lastRenderedW = 0;
@@ -192,17 +196,20 @@
     }
 
     async function initForPhoto(target: Photo) {
+        const myInit = ++initSeq;
         isLoading = true;
         compareMode = 'off';
         activeTool = 'adjust';
         selectedMaskId = null;
         previewAdjustments = null;
         showMaskOverlay = false;
+        draggingFocus = false;
         loupe = { zoom: 1, panX: 0, panY: 0 };
         clearHistory();
 
         try {
             await loadEditorSource(target.path);
+            if (myInit !== initSeq) return;
 
             let initial = cloneAdjustments(defaultAdjustments);
             try {
@@ -210,9 +217,10 @@
                     photoPath: target.path,
                     photoId: target.id,
                 });
+                if (myInit !== initSeq) return;
                 if (raw) {
-                    const parsed = JSON.parse(raw);
-                    if (isDevelopSettings(parsed)) {
+                    const parsed = safeJsonParse<unknown>(raw);
+                    if (parsed && isDevelopSettings(parsed)) {
                         initial = applyDevelopSettings(parsed);
                     }
                 }
@@ -231,24 +239,39 @@
             adjustments = initial;
             initHistory(initial);
 
-            await renderOriginalCanvas(target.path);
+            await renderOriginalCanvas(target.path, initial, true);
+            if (myInit !== initSeq) return;
             if (webglRenderer && origCanvasEl && origCanvasEl.width > 0) {
                 webglRenderer.uploadSource(origCanvasEl);
             }
             await runDevelopRender(false);
+            if (myInit !== initSeq) return;
             runHeroEntryAnimation(target.id);
         } catch (err) {
+            if (myInit !== initSeq) return;
             console.error('Failed to open photo in Darkroom:', err);
             pushToast('Could not initialize Darkroom source', 'error');
         } finally {
-            isLoading = false;
+            if (myInit === initSeq) {
+                isLoading = false;
+            }
         }
     }
 
-    async function renderOriginalCanvas(path: string) {
-        const res = await processImage(path, cloneAdjustments(defaultAdjustments), false, 1600, {
+    async function renderOriginalCanvas(path: string, stateForCrop?: AdjustmentState, applyCrop = false) {
+        const base = cloneAdjustments(defaultAdjustments);
+        if (applyCrop && stateForCrop) {
+            base.cropX = stateForCrop.cropX;
+            base.cropY = stateForCrop.cropY;
+            base.cropWidth = stateForCrop.cropWidth;
+            base.cropHeight = stateForCrop.cropHeight;
+            base.cropRotation = stateForCrop.cropRotation;
+            base.flipH = stateForCrop.flipH;
+            base.flipV = stateForCrop.flipV;
+        }
+        const res = await processImage(path, base, false, 1600, {
             draft: false,
-            applyCrop: false,
+            applyCrop,
         });
         if (res.imageData && origCanvasEl) {
             origCanvasEl.width = res.imageData.width;
@@ -307,6 +330,7 @@
 
     async function runDevelopRender(draft = false, stateOverride?: AdjustmentState) {
         if (!photo || !canvasEl) return;
+        const mySeq = ++renderSeq;
         const effectiveAdj = stateOverride ?? previewAdjustments ?? adjustments;
         const applyCrop = activeTool !== 'crop';
 
@@ -330,7 +354,8 @@
             draft,
             applyCrop,
         });
-        if (!res.imageData) return;
+        // Discard stale frames if a newer render request superseded this one
+        if (mySeq !== renderSeq || !res.imageData || !canvasEl) return;
 
         lastRenderedW = res.imageData.width;
         lastRenderedH = res.imageData.height;
@@ -635,7 +660,19 @@
         if (tool === 'crop') {
             loupe = { zoom: 1, panX: 0, panY: 0 };
         }
+        if (tool === 'lensblur') {
+            // Ensure lens blur is visible immediately when the user activates focus picking
+            if (!adjustments.lensBlurEnabled || adjustments.lensBlurAmount <= 0) {
+                adjustments = {
+                    ...adjustments,
+                    lensBlurEnabled: true,
+                    lensBlurAmount: adjustments.lensBlurAmount > 0 ? adjustments.lensBlurAmount : 38,
+                };
+                runDevelopRender(false);
+            }
+        }
         if (prev === 'crop' || tool === 'crop') {
+            renderOriginalCanvas(photo.path, adjustments, tool !== 'crop');
             runDevelopRender(false);
         }
         renderRubylithCanvas();
@@ -663,6 +700,22 @@
             cropWidth: w,
             cropHeight: h,
         };
+    }
+
+    function resetCropAndOrientation() {
+        adjustments = {
+            ...adjustments,
+            cropX: 0,
+            cropY: 0,
+            cropWidth: 1,
+            cropHeight: 1,
+            cropRotation: 0,
+            flipH: false,
+            flipV: false,
+        };
+        pushHistory(adjustments, 'Reset Crop');
+        renderOriginalCanvas(photo.path, adjustments, activeTool !== 'crop');
+        runDevelopRender(false);
     }
 
     function commitCrop() {
@@ -705,15 +758,16 @@
         if (!pt) return;
 
         if (activeTool === 'lensblur') {
+            draggingFocus = true;
             adjustments = {
                 ...adjustments,
                 lensBlurEnabled: true,
+                lensBlurAmount: adjustments.lensBlurAmount > 0 ? adjustments.lensBlurAmount : 38,
                 lensBlurAiFocus: false,
                 lensBlurFocusX: pt.x,
                 lensBlurFocusY: pt.y,
             };
-            pushHistory(adjustments, 'Set Bokeh Focus');
-            runDevelopRender(false);
+            runDevelopRender(true);
             return;
         }
 
@@ -788,6 +842,20 @@
             brushCursor = { ...brushCursor, visible: false };
         }
 
+        if (draggingFocus) {
+            const pt = getCanvasNormCoords(e);
+            if (!pt) return;
+            adjustments = {
+                ...adjustments,
+                lensBlurEnabled: true,
+                lensBlurAiFocus: false,
+                lensBlurFocusX: pt.x,
+                lensBlurFocusY: pt.y,
+            };
+            runDevelopRender(true);
+            return;
+        }
+
         if (paintingBrush && selectedMaskId) {
             const pt = getCanvasNormCoords(e);
             if (!pt) return;
@@ -806,6 +874,11 @@
     function handleCanvasPointerUp() {
         if (panningLoupe) panningLoupe = false;
         if (draggingSplit) draggingSplit = false;
+        if (draggingFocus) {
+            draggingFocus = false;
+            pushHistory(adjustments, 'Set Bokeh Focus');
+            runDevelopRender(false);
+        }
         if (paintingBrush) {
             paintingBrush = false;
             pushHistory(adjustments, 'Brush Mask Stroke');
@@ -1066,16 +1139,32 @@
                             </span>
                         {/if}
 
-                        <!-- Bokeh Focus Crosshair -->
-                        {#if activeTool === 'lensblur' && adjustments.lensBlurEnabled}
+                        <!-- Bokeh Focus Crosshair (Active whenever Focus Picker is active or Lens Blur is enabled) -->
+                        {#if activeTool === 'lensblur'}
                             <div
-                                class="pointer-events-none absolute z-20 h-9 w-9 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 shadow-lg"
-                                style="left: {adjustments.lensBlurFocusX * 100}%; top: {adjustments.lensBlurFocusY * 100}%; border-color: var(--accent);"
+                                data-focus-crosshair
+                                class="pointer-events-none absolute z-30 -translate-x-1/2 -translate-y-1/2 transition-transform duration-75"
+                                style="left: {adjustments.lensBlurFocusX * 100}%; top: {adjustments.lensBlurFocusY * 100}%;"
                             >
+                                <!-- Outer focal-range ring -->
                                 <div
-                                    class="absolute left-1/2 top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full"
-                                    style="background: var(--accent);"
-                                />
+                                    class="flex h-12 w-12 items-center justify-center rounded-full border-2 shadow-[0_0_0_2px_rgba(0,0,0,0.45)]"
+                                    style="border-color: var(--accent); background: rgba(0, 0, 0, 0.16);"
+                                >
+                                    <div
+                                        class="h-2 w-2 rounded-full shadow-sm"
+                                        style="background: var(--accent);"
+                                    />
+                                </div>
+                                <!-- Crosshair ticks -->
+                                <span class="absolute left-1/2 -top-2 h-2 w-0.5 -translate-x-1/2 rounded-full" style="background: var(--accent);" />
+                                <span class="absolute left-1/2 -bottom-2 h-2 w-0.5 -translate-x-1/2 rounded-full" style="background: var(--accent);" />
+                                <span class="absolute -left-2 top-1/2 h-0.5 w-2 -translate-y-1/2 rounded-full" style="background: var(--accent);" />
+                                <span class="absolute -right-2 top-1/2 h-0.5 w-2 -translate-y-1/2 rounded-full" style="background: var(--accent);" />
+                                <!-- Live focal coordinate badge -->
+                                <span class="absolute left-1/2 top-14 -translate-x-1/2 whitespace-nowrap rounded-full bg-black/75 px-2 py-0.5 font-mono-tech text-[10px] font-medium text-white backdrop-blur-md">
+                                    {Math.round(adjustments.lensBlurFocusX * 100)}% · {Math.round(adjustments.lensBlurFocusY * 100)}%
+                                </span>
                             </div>
                         {/if}
 
@@ -1166,6 +1255,14 @@
                         {/each}
                         <button
                             type="button"
+                            class="rounded-full px-2.5 py-1 text-[11px] font-medium whitespace-nowrap transition-colors hover:bg-white/10"
+                            style="color: var(--text-secondary);"
+                            on:click={resetCropAndOrientation}
+                        >
+                            Reset
+                        </button>
+                        <button
+                            type="button"
                             class="ml-1 flex items-center gap-1 rounded-full px-3.5 py-1 text-[11.5px] font-semibold whitespace-nowrap"
                             style="background: var(--accent); color: var(--accent-on);"
                             on:click={commitCrop}
@@ -1176,12 +1273,14 @@
                     </div>
                 {:else if activeTool === 'lensblur'}
                     <div
+                        data-focus-picker-banner
                         class="absolute bottom-2 left-1/2 z-[60] flex -translate-x-1/2 items-center gap-2.5 rounded-full border px-4 py-1.5 text-xs shadow-xl backdrop-blur-xl"
                         style="background: var(--bg-glass-strong); border-color: var(--border-default); color: var(--text-primary);"
                     >
-                        <span>Click anywhere on the photo to set focus point</span>
+                        <span>Click or drag on the photo to set focal plane</span>
                         <button
                             type="button"
+                            data-focus-picker-done
                             class="rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
                             style="background: var(--accent); color: var(--accent-on);"
                             on:click={() => setTool('adjust')}

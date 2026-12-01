@@ -408,9 +408,12 @@
                         <div class="border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
                             <LensBlurPanel
                                 {adjustments}
+                                focusPickerActive={activeTool === 'lensblur'}
                                 on:change
                                 on:scrub
-                                on:pickFocusPoint={() => dispatch('activateTool', 'lensblur')}
+                                on:activateFocusPicker={() =>
+                                    dispatch('activateTool', activeTool === 'lensblur' ? 'adjust' : 'lensblur')
+                                }
                             />
                         </div>
                     {/if}
@@ -642,7 +645,11 @@
                             type="button"
                             class="flex items-center justify-center gap-1 rounded-xl py-2 text-xs font-medium"
                             style="background: var(--bg-elevated); color: var(--text-primary);"
-                            on:click={() => emit('cropRotation', ((adjustments.cropRotation || 0) + 90) % 360)}
+                            on:click={() => {
+                                const raw = ((adjustments.cropRotation || 0) + 90) % 360;
+                                const normalized = raw > 180 ? raw - 360 : raw;
+                                emit('cropRotation', normalized);
+                            }}
                         >
                             <RotateCw size={13} /> 90°
                         </button>

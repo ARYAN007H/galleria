@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { createEventDispatcher } from 'svelte';
+    import { createEventDispatcher, onDestroy } from 'svelte';
 
     export let cropX: number;
     export let cropY: number;
@@ -12,16 +12,27 @@
 
     const dispatch = createEventDispatcher();
 
+    let containerEl: HTMLDivElement;
     let isInteraction = false;
     let dragAction: string | null = null;
-    let startPanX = 0, startPanY = 0;
-    
+    let startPanX = 0;
+    let startPanY = 0;
+    let dragBaseW = 1;
+    let dragBaseH = 1;
+
     // Explicit copies needed to compute deltas
-    let origCropX = 0, origCropY = 0, origCropW = 0, origCropH = 0;
-    
+    let origCropX = 0;
+    let origCropY = 0;
+    let origCropW = 0;
+    let origCropH = 0;
+
     function startDrag(action: string, e: MouseEvent | PointerEvent) {
         e.preventDefault();
         e.stopPropagation();
+        const rect = containerEl?.getBoundingClientRect();
+        dragBaseW = Math.max(1, rect?.width || previewWidth || 1);
+        dragBaseH = Math.max(1, rect?.height || previewHeight || 1);
+
         isInteraction = true;
         dragAction = action;
         startPanX = e.clientX;
@@ -33,14 +44,15 @@
 
         window.addEventListener('pointermove', onDrag);
         window.addEventListener('pointerup', endDrag);
+        window.addEventListener('pointercancel', endDrag);
     }
 
     function onDrag(e: PointerEvent) {
         if (!isInteraction || !dragAction) return;
 
-        // Compute delta in normalized coordinates
-        const dx = (e.clientX - startPanX) / previewWidth;
-        const dy = (e.clientY - startPanY) / previewHeight;
+        // Compute delta in normalized coordinates using live measured bounds (never divides by 0)
+        const dx = (e.clientX - startPanX) / dragBaseW;
+        const dy = (e.clientY - startPanY) / dragBaseH;
 
         let nx = origCropX;
         let ny = origCropY;
@@ -54,10 +66,13 @@
             if (dragAction.includes('top')) {
                 ny = origCropY + dy;
                 nh = origCropH - dy;
-                if (nh < 0.1) { nh = 0.1; ny = origCropY + origCropH - 0.1; }
+                if (nh < 0.1) {
+                    nh = 0.1;
+                    ny = origCropY + origCropH - 0.1;
+                }
                 if (ny < 0) {
-                    ny = 0; 
-                    nh = origCropY + origCropH; 
+                    ny = 0;
+                    nh = origCropY + origCropH;
                 }
             }
             if (dragAction.includes('bottom')) {
@@ -68,10 +83,13 @@
             if (dragAction.includes('left')) {
                 nx = origCropX + dx;
                 nw = origCropW - dx;
-                if (nw < 0.1) { nw = 0.1; nx = origCropX + origCropW - 0.1; }
-                if (nx < 0) { 
-                    nx = 0; 
-                    nw = origCropX + origCropW; 
+                if (nw < 0.1) {
+                    nw = 0.1;
+                    nx = origCropX + origCropW - 0.1;
+                }
+                if (nx < 0) {
+                    nx = 0;
+                    nw = origCropX + origCropW;
                 }
             }
             if (dragAction.includes('right')) {
@@ -81,20 +99,27 @@
             }
         }
 
-        cropX = nx;
-        cropY = ny;
-        cropWidth = nw;
-        cropHeight = nh;
+        cropX = Math.max(0, Math.min(0.9, nx));
+        cropY = Math.max(0, Math.min(0.9, ny));
+        cropWidth = Math.max(0.1, Math.min(1 - cropX, nw));
+        cropHeight = Math.max(0.1, Math.min(1 - cropY, nh));
+    }
+
+    function cleanupListeners() {
+        window.removeEventListener('pointermove', onDrag);
+        window.removeEventListener('pointerup', endDrag);
+        window.removeEventListener('pointercancel', endDrag);
     }
 
     function endDrag() {
         if (!isInteraction) return;
         isInteraction = false;
         dragAction = null;
-        window.removeEventListener('pointermove', onDrag);
-        window.removeEventListener('pointerup', endDrag);
+        cleanupListeners();
         dispatch('change');
     }
+
+    onDestroy(cleanupListeners);
 
     $: boxLeft = cropX * 100;
     $: boxTop = cropY * 100;
@@ -102,12 +127,12 @@
     $: boxHeight = cropHeight * 100;
 </script>
 
-<div class="crop-overlay-container">
+<div bind:this={containerEl} class="crop-overlay-container" data-crop-overlay>
     <!-- Shading -->
     <div class="shade top" style="height: {boxTop}%;"></div>
-    <div class="shade bottom" style="height: {100 - boxTop - boxHeight}%;"></div>
-    <div class="shade left" style="top: {boxTop}%; bottom: {100 - boxTop - boxHeight}%; width: {boxLeft}%;"></div>
-    <div class="shade right" style="top: {boxTop}%; bottom: {100 - boxTop - boxHeight}%; width: {100 - boxLeft - boxWidth}%;"></div>
+    <div class="shade bottom" style="height: {Math.max(0, 100 - boxTop - boxHeight)}%;"></div>
+    <div class="shade left" style="top: {boxTop}%; bottom: {Math.max(0, 100 - boxTop - boxHeight)}%; width: {boxLeft}%;"></div>
+    <div class="shade right" style="top: {boxTop}%; bottom: {Math.max(0, 100 - boxTop - boxHeight)}%; width: {Math.max(0, 100 - boxLeft - boxWidth)}%;"></div>
 
     <!-- The Box -->
     <div class="crop-box" style="left: {boxLeft}%; top: {boxTop}%; width: {boxWidth}%; height: {boxHeight}%;">
@@ -125,7 +150,7 @@
         <div role="none" class="handle top-right" on:pointerdown={(e) => startDrag('top-right', e)}></div>
         <div role="none" class="handle bottom-left" on:pointerdown={(e) => startDrag('bottom-left', e)}></div>
         <div role="none" class="handle bottom-right" on:pointerdown={(e) => startDrag('bottom-right', e)}></div>
-        
+
         <div role="none" class="handle edge-top" on:pointerdown={(e) => startDrag('top', e)}></div>
         <div role="none" class="handle edge-bottom" on:pointerdown={(e) => startDrag('bottom', e)}></div>
         <div role="none" class="handle edge-left" on:pointerdown={(e) => startDrag('left', e)}></div>
@@ -137,16 +162,17 @@
     .crop-overlay-container {
         position: absolute;
         inset: 0;
-        pointer-events: none; /* Let events through where not interacting */
+        pointer-events: none;
+        touch-action: none;
         z-index: 50;
     }
 
     .shade {
         position: absolute;
         background: rgba(0, 0, 0, 0.7);
-        pointer-events: auto; /* Catch clicks */
+        pointer-events: auto;
     }
-    
+
     .shade.top { top: 0; left: 0; right: 0; }
     .shade.bottom { bottom: 0; left: 0; right: 0; }
     .shade.left { left: 0; }

@@ -132,9 +132,10 @@ export async function writeXmpSidecar(photoPath: string, adjustments: Adjustment
     }
 }
 
-/** Decode a 12-byte `GLRF` binary frame (4B magic + 4B LE width + 4B LE height + RGBA8). */
+/** Decode a `GLRF` binary frame (4B magic + 4B LE width + 4B LE height + 4B LE flags + RGBA8). */
 function decodeGlrfBinaryFrame(buffer: ArrayBuffer): ImageData | null {
-    if (buffer.byteLength < 12) return null;
+    const HEADER_BYTES = 16;
+    if (buffer.byteLength < HEADER_BYTES) return null;
     const view = new DataView(buffer);
     // 'GLRF' = 0x47, 0x4C, 0x52, 0x46
     if (
@@ -147,7 +148,8 @@ function decodeGlrfBinaryFrame(buffer: ArrayBuffer): ImageData | null {
     }
     const width = view.getUint32(4, true);
     const height = view.getUint32(8, true);
-    const rgba = new Uint8ClampedArray(buffer, 12);
+    // Byte 12..16 holds flags (bit0 = HDR); pixels start at byte 16.
+    const rgba = new Uint8ClampedArray(buffer, HEADER_BYTES);
     if (rgba.length !== width * height * 4) return null;
     return new ImageData(new Uint8ClampedArray(rgba), width, height);
 }
@@ -192,8 +194,11 @@ async function executeProcess(
         if (isTauriEnvironment() && opts.applyCrop !== false) {
             try {
                 const raw = await invokeCommand<ArrayBuffer>('process_image_binary', {
+                    imagePath: path,
                     settings,
                     draft: opts.draft === true,
+                    maxPreviewEdge: maxEdge ?? null,
+                    applyCrop: opts.applyCrop !== false,
                 });
                 if (raw instanceof ArrayBuffer) {
                     const imgData = decodeGlrfBinaryFrame(raw);

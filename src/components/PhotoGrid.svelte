@@ -4,6 +4,9 @@
         filteredPhotos,
         photos,
         filters,
+        albums,
+        activeAlbumId,
+        clearActiveAlbum,
         isIndexing,
         searchQuery,
         appSettings,
@@ -146,8 +149,10 @@
         );
     });
 
+    $: activeAlbumObj = $activeAlbumId !== null ? $albums.find((a) => a.id === $activeAlbumId) ?? null : null;
     $: selectedCount = $selectedPhotoIds.size;
     $: hasActiveFilter =
+        activeAlbumObj !== null ||
         selectedCategory !== null ||
         $filters.selectedFolder !== null ||
         $cullFilter !== 'all' ||
@@ -246,6 +251,7 @@
 
     function clearAllFilters() {
         selectedCategory = null;
+        clearActiveAlbum();
         filters.update((f) => ({ ...f, selectedFolder: null }));
         exifFilter = { ...defaultExifFilter };
         cullFilter.set('all');
@@ -269,7 +275,7 @@
                     class="truncate text-[24px] font-semibold tracking-[-0.03em] leading-none sm:text-[28px]"
                     style="color: var(--text-primary);"
                 >
-                    {selectedCategory || $filters.selectedFolder || 'Photos'}
+                    {activeAlbumObj?.name || selectedCategory || $filters.selectedFolder || 'Photos'}
                 </h1>
                 <span class="shrink-0 text-sm font-medium tabular-nums" style="color: var(--text-tertiary);">
                     {visiblePhotos.length}

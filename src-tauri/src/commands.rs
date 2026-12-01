@@ -17,6 +17,23 @@ pub struct AppState {
     library_roots: Mutex<Vec<(i64, String)>>,
 }
 
+impl AppState {
+    /// Snapshot of the registered library root paths, used by sibling modules
+    /// (e.g. `develop`) for canonical path-containment checks. Returns an empty
+    /// vector when no database is loaded.
+    pub(crate) fn library_root_paths(&self) -> Vec<String> {
+        self.db
+            .lock()
+            .ok()
+            .and_then(|guard| {
+                guard
+                    .as_ref()
+                    .and_then(|db| db.get_library_root_paths().ok())
+            })
+            .unwrap_or_default()
+    }
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryBatchPayload {
@@ -645,7 +662,36 @@ pub async fn get_photo_detail(
     db.get_photo_by_id(photo_id).map_err(|e| e.to_string())
 }
 
-// ── File operations ──
+// ── File operations & Path Containment Security ──
+
+const ALLOWED_MEDIA_EXTENSIONS: &[&str] = &[
+    "jpg", "jpeg", "png", "webp", "avif", "gif", "heic", "heif", "bmp", "tif", "tiff",
+    "dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2",
+    "mp4", "mov", "webm", "m4v", "mkv", "avi",
+];
+
+const ALLOWED_EXPORT_IMAGE_EXTENSIONS: &[&str] = &[
+    "jpg", "jpeg", "png", "webp", "avif", "tif", "tiff",
+];
+
+/// Component-safe canonical containment check (prevents `/Pictures` matching `/Pictures_Evil`).
+pub(crate) fn is_path_within_roots(candidate: &std::path::Path, roots: &[String]) -> bool {
+    let Ok(canonical_candidate) = std::fs::canonicalize(candidate) else {
+        return false;
+    };
+    roots.iter().any(|root| {
+        std::fs::canonicalize(root)
+            .map(|canonical_root| canonical_candidate.starts_with(&canonical_root))
+            .unwrap_or(false)
+    })
+}
+
+pub(crate) fn has_allowed_extension(path: &std::path::Path, allowed: &[&str]) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|ext| allowed.contains(&ext.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
 
 /// Permanently delete photos from DB and optionally from disk
 #[tauri::command]
@@ -657,16 +703,22 @@ pub async fn hard_delete_photos(
     let db_guard = state.db.lock().unwrap();
     let db = db_guard.as_ref().ok_or("No library loaded")?;
 
-    // Security: validate paths belong to indexed libraries before disk deletion
+    // Security: validate paths belong to indexed libraries using canonical Path::starts_with
+    // and refuse to delete symlinks (prevents symlink escape attacks).
     let library_roots = db.get_library_root_paths().unwrap_or_default();
     let paths = db.hard_delete_photos(&photo_ids).map_err(|e| e.to_string())?;
     if delete_from_disk {
         for p in &paths {
-            let canonical = std::fs::canonicalize(p).unwrap_or_default();
-            let canonical_str = canonical.to_string_lossy();
-            let is_safe = library_roots.iter().any(|root| canonical_str.starts_with(root));
-            if is_safe {
-                let _ = std::fs::remove_file(p);
+            let path = std::path::Path::new(p);
+            let is_symlink = std::fs::symlink_metadata(path)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(true);
+            if is_symlink {
+                eprintln!("⚠ Blocked deletion of symlink: {}", p);
+                continue;
+            }
+            if is_path_within_roots(path, &library_roots) {
+                let _ = std::fs::remove_file(path);
             } else {
                 eprintln!("⚠ Blocked deletion of file outside library roots: {}", p);
             }
@@ -682,25 +734,45 @@ pub async fn rename_photo(
     photo_id: i64,
     new_filename: String,
 ) -> Result<String, String> {
-    // Security: validate filename has no path separators or traversal
-    if new_filename.contains('/') || new_filename.contains('\\') || new_filename.contains("..") {
-        return Err("Invalid filename: must not contain path separators or '..'".to_string());
+    // Security: validate filename has no path separators, traversal, null bytes, or control chars
+    if new_filename.contains('/')
+        || new_filename.contains('\\')
+        || new_filename.contains("..")
+        || new_filename.contains('\0')
+        || new_filename.chars().any(|c| c.is_control())
+    {
+        return Err("Invalid filename: must not contain path separators, control chars, or '..'".to_string());
     }
-    if new_filename.is_empty() || new_filename.len() > 255 {
-        return Err("Invalid filename: must be 1-255 characters".to_string());
+    let trimmed = new_filename.trim();
+    if trimmed.is_empty() || trimmed.len() > 255 || trimmed.starts_with('.') {
+        return Err("Invalid filename: must be 1-255 characters and not hidden".to_string());
     }
+    if !has_allowed_extension(std::path::Path::new(trimmed), ALLOWED_MEDIA_EXTENSIONS) {
+        return Err("Invalid filename: unsupported or unsafe media extension".to_string());
+    }
+
     let db_guard = state.db.lock().unwrap();
     let db = db_guard.as_ref().ok_or("No library loaded")?;
-    // Get old path first
+    let library_roots = db.get_library_root_paths().unwrap_or_default();
+
+    // Get old path first and enforce strict containment inside registered library roots
     let old_photo = db.get_photo_by_id(photo_id).map_err(|e| e.to_string())?;
     let old_photo = old_photo.ok_or("Photo not found")?;
     let old_path = std::path::PathBuf::from(&old_photo.path);
-    let new_path_str = db.rename_photo(photo_id, &new_filename).map_err(|e| e.to_string())?;
-    let new_path = std::path::PathBuf::from(&new_path_str);
-    // Rename on disk
+    if !is_path_within_roots(&old_path, &library_roots) {
+        return Err("Blocked rename of file outside registered library roots".to_string());
+    }
+    let parent = old_path.parent().ok_or("Invalid photo parent directory")?;
+    let new_path = parent.join(trimmed);
+    if new_path.exists() {
+        return Err("A file with that name already exists".to_string());
+    }
+
+    // Rename on disk FIRST so DB never desyncs if filesystem rename fails
     if old_path.exists() {
         std::fs::rename(&old_path, &new_path).map_err(|e| e.to_string())?;
     }
+    let new_path_str = db.rename_photo(photo_id, trimmed).map_err(|e| e.to_string())?;
     Ok(new_path_str)
 }
 
@@ -844,29 +916,35 @@ pub async fn get_album_photos(
 
 // ── Photo Editor ──
 
-/// Save an edited photo (base64 JPEG data) to disk
+/// Save an edited photo (base64 JPEG/PNG/WebP data) to disk
 #[tauri::command]
 pub async fn save_edited_photo(
     state: State<'_, AppState>,
     image_data: String,
     target_path: String,
 ) -> Result<String, String> {
-    // Security: validate target path is within a known library root
-    let target = std::path::PathBuf::from(&target_path);
-    if target_path.contains("..") {
+    // Security: reject traversal, null bytes, non-image extensions, and symlinks
+    if target_path.contains("..") || target_path.contains('\0') {
         return Err("Invalid path: path traversal not allowed".to_string());
     }
+    let target = std::path::PathBuf::from(&target_path);
+    if !has_allowed_extension(&target, ALLOWED_EXPORT_IMAGE_EXTENSIONS) {
+        return Err("Invalid export extension: only image formats are allowed".to_string());
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(&target) {
+        if meta.file_type().is_symlink() {
+            return Err("Refusing to overwrite a symbolic link".to_string());
+        }
+    }
+
+    // Fail-closed: require an initialized library and component-safe canonical parent containment
     {
         let db_guard = state.db.lock().unwrap();
-        if let Some(db) = db_guard.as_ref() {
-            let roots = db.get_library_root_paths().unwrap_or_default();
-            let target_canonical = std::fs::canonicalize(target.parent().unwrap_or(&target))
-                .unwrap_or_else(|_| target.clone());
-            let target_str = target_canonical.to_string_lossy();
-            let is_safe = roots.iter().any(|root| target_str.starts_with(root));
-            if !is_safe {
-                return Err("Cannot save file outside of library directories".to_string());
-            }
+        let db = db_guard.as_ref().ok_or("No library loaded")?;
+        let roots = db.get_library_root_paths().unwrap_or_default();
+        let parent = target.parent().ok_or("Invalid target directory")?;
+        if !is_path_within_roots(parent, &roots) {
+            return Err("Cannot save file outside of library directories".to_string());
         }
     }
 
@@ -879,7 +957,7 @@ pub async fn save_edited_photo(
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(&image_data)
         .map_err(|e| format!("Base64 decode error: {}", e))?;
-    std::fs::write(&target_path, &bytes)
+    std::fs::write(&target, &bytes)
         .map_err(|e| format!("Failed to write file: {}", e))?;
     Ok(target_path)
 }
@@ -1218,9 +1296,19 @@ pub async fn create_photo_variant(
     name: String,
     edit_params: String,
 ) -> Result<crate::db::PhotoVariant, String> {
+    if edit_params.len() > 512_000 {
+        return Err("Edit params too large".into());
+    }
+    if serde_json::from_str::<serde_json::Value>(&edit_params).is_err() {
+        return Err("Invalid edit params JSON".into());
+    }
+    let trimmed_name = name.trim();
+    if trimmed_name.is_empty() || trimmed_name.len() > 120 {
+        return Err("Variant name must be 1-120 characters".into());
+    }
     let db_guard = state.db.lock().unwrap();
     let db = db_guard.as_ref().ok_or("No library loaded")?;
-    db.create_variant(photo_id, &name, &edit_params)
+    db.create_variant(photo_id, trimmed_name, &edit_params)
         .map_err(|e| e.to_string())
 }
 

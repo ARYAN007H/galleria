@@ -5,7 +5,7 @@
 
 import { writable, get } from 'svelte/store'
 import { invokeCommand as invoke } from './ipc'
-import { photos, selectedPhoto, patchPhoto, activeSection } from './library'
+import { photos, selectedPhoto, patchPhoto, activeSection, activeAlbumId, albumPhotoMap } from './library'
 import { clearSelection } from './selection'
 
 // ── Tags ──
@@ -80,6 +80,7 @@ export interface Album {
     createdAt: string
     photoCount: number
     coverPath: string | null
+    photoIds?: number[]
 }
 
 export const albums = writable<Album[]>([])
@@ -87,16 +88,36 @@ export const albums = writable<Album[]>([])
 export async function loadAlbums() {
     try {
         const result = await invoke<Album[]>('get_albums')
-        albums.set(result || [])
+        const list = result || []
+        albums.set(list)
+        albumPhotoMap.update(prev => {
+            const next = { ...prev }
+            for (const a of list) {
+                if (Array.isArray(a.photoIds)) {
+                    next[a.id] = a.photoIds
+                }
+            }
+            return next
+        })
     } catch (err) {
         console.error('Failed to load albums:', err)
     }
 }
 
-export async function createAlbum(name: string): Promise<Album | null> {
+export async function createAlbum(name: string, initialPhotoIds: number[] = []): Promise<Album | null> {
     try {
-        const album = await invoke<Album>('create_album', { name })
+        const trimmed = name.trim().slice(0, 80)
+        if (!trimmed) return null
+        const album = await invoke<Album>('create_album', { name: trimmed })
+        if (initialPhotoIds.length > 0) {
+            await invoke('add_to_album', { albumId: album.id, photoIds: initialPhotoIds })
+            album.photoCount = initialPhotoIds.length
+            album.photoIds = [...initialPhotoIds]
+            const firstPhoto = get(photos).find(p => p.id === initialPhotoIds[0])
+            if (firstPhoto) album.coverPath = firstPhoto.path
+        }
         albums.update(list => [album, ...list])
+        albumPhotoMap.update(prev => ({ ...prev, [album.id]: [...initialPhotoIds] }))
         return album
     } catch (err) {
         console.error('Failed to create album:', err)
@@ -108,6 +129,14 @@ export async function deleteAlbum(albumId: number) {
     try {
         await invoke('delete_album', { albumId })
         albums.update(list => list.filter(a => a.id !== albumId))
+        albumPhotoMap.update(prev => {
+            const next = { ...prev }
+            delete next[albumId]
+            return next
+        })
+        if (get(activeAlbumId) === albumId) {
+            activeAlbumId.set(null)
+        }
     } catch (err) {
         console.error('Failed to delete album:', err)
     }
@@ -115,8 +144,10 @@ export async function deleteAlbum(albumId: number) {
 
 export async function renameAlbum(albumId: number, newName: string) {
     try {
-        await invoke('rename_album', { albumId, newName })
-        albums.update(list => list.map(a => a.id === albumId ? { ...a, name: newName } : a))
+        const trimmed = newName.trim().slice(0, 80)
+        if (!trimmed) return
+        await invoke('rename_album', { albumId, newName: trimmed })
+        albums.update(list => list.map(a => a.id === albumId ? { ...a, name: trimmed } : a))
     } catch (err) {
         console.error('Failed to rename album:', err)
     }
@@ -125,7 +156,18 @@ export async function renameAlbum(albumId: number, newName: string) {
 export async function addToAlbum(albumId: number, photoIds: number[]) {
     try {
         await invoke('add_to_album', { albumId, photoIds })
-        await loadAlbums()
+        const existingMap = get(albumPhotoMap)
+        const merged = Array.from(new Set([...(existingMap[albumId] ?? []), ...photoIds]))
+        albumPhotoMap.update(prev => ({ ...prev, [albumId]: merged }))
+        const allPhotos = get(photos)
+        const firstMember = allPhotos.find(p => merged.includes(p.id))
+        albums.update(list =>
+            list.map(a =>
+                a.id === albumId
+                    ? { ...a, photoCount: merged.length, photoIds: merged, coverPath: firstMember?.path ?? a.coverPath }
+                    : a
+            )
+        )
     } catch (err) {
         console.error('Failed to add to album:', err)
     }
@@ -134,16 +176,53 @@ export async function addToAlbum(albumId: number, photoIds: number[]) {
 export async function removeFromAlbum(albumId: number, photoIds: number[]) {
     try {
         await invoke('remove_from_album', { albumId, photoIds })
-        await loadAlbums()
+        const removeSet = new Set(photoIds)
+        const existingMap = get(albumPhotoMap)
+        const remaining = (existingMap[albumId] ?? []).filter(id => !removeSet.has(id))
+        albumPhotoMap.update(prev => ({ ...prev, [albumId]: remaining }))
+        const allPhotos = get(photos)
+        const firstMember = allPhotos.find(p => remaining.includes(p.id))
+        albums.update(list =>
+            list.map(a =>
+                a.id === albumId
+                    ? { ...a, photoCount: remaining.length, photoIds: remaining, coverPath: firstMember?.path ?? null }
+                    : a
+            )
+        )
     } catch (err) {
         console.error('Failed to remove from album:', err)
     }
 }
 
+export async function selectAlbum(albumId: number | null) {
+    if (albumId === null) {
+        activeAlbumId.set(null)
+        return
+    }
+    // Ensure album membership is hydrated from backend if not cached yet
+    const cached = get(albumPhotoMap)[albumId]
+    if (!cached) {
+        try {
+            const albumPhotos = await invoke<import('./library').Photo[]>('get_album_photos', { albumId })
+            const ids = (albumPhotos || []).map(p => p.id)
+            albumPhotoMap.update(prev => ({ ...prev, [albumId]: ids }))
+        } catch {
+            albumPhotoMap.update(prev => ({ ...prev, [albumId]: [] }))
+        }
+    }
+    activeAlbumId.set(albumId)
+}
+
+export function clearActiveAlbum() {
+    activeAlbumId.set(null)
+}
+
 export async function loadAlbumPhotos(albumId: number) {
     try {
         const result = await invoke<import('./library').Photo[]>('get_album_photos', { albumId })
-        photos.set(result || [])
+        const ids = (result || []).map(p => p.id)
+        albumPhotoMap.update(prev => ({ ...prev, [albumId]: ids }))
+        activeAlbumId.set(albumId)
         return result
     } catch (err) {
         console.error('Failed to load album photos:', err)

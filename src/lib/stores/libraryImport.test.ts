@@ -8,12 +8,15 @@ import {
     shouldAutoOpenOnboarding,
 } from './libraryImport';
 
-test('detectMediaType identifies images, videos, and rejects unsupported files', () => {
+test('detectMediaType identifies images, videos, and rejects unsupported or scriptable files', () => {
     assert.equal(detectMediaType('DSC0123.JPG', 'image/jpeg'), 'photo');
     assert.equal(detectMediaType('film_scan.avif', ''), 'photo');
     assert.equal(detectMediaType('clip.MOV', 'video/quicktime'), 'video');
     assert.equal(detectMediaType('notes.txt', 'text/plain'), null);
     assert.equal(detectMediaType('.DS_Store', ''), null);
+    assert.equal(detectMediaType('vector.svg', 'image/svg+xml'), null);
+    assert.equal(detectMediaType('fake.jpg', 'image/svg+xml'), null);
+    assert.equal(detectMediaType('payload.html', 'text/html'), null);
 });
 
 test('deriveFolderLabel extracts root directory from webkitRelativePath', () => {

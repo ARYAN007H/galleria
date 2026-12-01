@@ -97,6 +97,9 @@ jobs:
                 squashfs-root/usr/lib/libwayland-cursor.so.0* \
                 squashfs-root/usr/lib/libwayland-egl.so.1* \
                 squashfs-root/usr/lib/libwayland-server.so.0*
+          # --appimage-extract leaves 0700 dirs; appimagetool refuses to package
+          # an AppDir that other users cannot read/execute.
+          chmod -R a+rX squashfs-root
           curl -sL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x appimagetool
           ARCH=x86_64 ./appimagetool --appimage-extract-and-run squashfs-root repacked.AppImage

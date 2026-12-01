@@ -74,6 +74,8 @@ export const indexProgress = writable<{
 
 export const sourceDirectories = writable<SourceDirectory[]>([])
 export const activeSource = writable<string | null>(null) // null = all sources
+export const activeAlbumId = writable<number | null>(null)
+export const albumPhotoMap = writable<Record<number, number[]>>({})
 export const totalPhotoCount = writable<number>(0)
 
 export const sortBy = writable<SortBy>('date-desc')
@@ -101,9 +103,15 @@ function getTimestamp(photo: Photo): number {
 }
 
 export const filteredPhotos = derived(
-    [photos, filters, searchQuery, sortBy, activeSection, activeSource],
-    ([$photos, $filters, $searchQuery, $sortBy, $activeSection, $activeSource]) => {
+    [photos, filters, searchQuery, sortBy, activeSection, activeSource, activeAlbumId, albumPhotoMap],
+    ([$photos, $filters, $searchQuery, $sortBy, $activeSection, $activeSource, $activeAlbumId, $albumPhotoMap]) => {
         let filtered = $photos
+
+        // Non-destructive album filter (preserves local & cloud imported photos in store)
+        if ($activeAlbumId !== null) {
+            const memberIds = new Set($albumPhotoMap[$activeAlbumId] ?? [])
+            filtered = filtered.filter(p => memberIds.has(p.id))
+        }
 
         // Source-based filtering
         if ($activeSection === 'source' && $activeSource) {
@@ -367,28 +375,64 @@ function probeVideoDimensions(url: string): Promise<{ width: number; height: num
     })
 }
 
+export interface LocalImportMetadataOverride {
+    takenAt?: string | null
+    gpsLat?: number | null
+    gpsLon?: number | null
+    folderName?: string
+}
+
 /**
  * Ingest real local files or a picked folder directly in the browser runtime
- * (via `<input type="file" webkitdirectory>` or multi-file picker), computing
- * natural dimensions and adding a SourceDirectory entry so filters work seamlessly.
+ * (via `<input type="file" webkitdirectory>`, multi-file picker, cloud download, or drag-and-drop),
+ * enforcing strict magic-byte validation, filename sanitization, and size bounds.
  */
 export async function importLocalFiles(
     fileList: FileList | File[],
     customFolderName?: string,
-): Promise<{ importedCount: number; folderName: string }> {
+    metadataOverrides?: Map<File, LocalImportMetadataOverride>,
+): Promise<{ importedCount: number; skippedUnsafe: number; folderName: string }> {
     const { detectMediaType, deriveFolderLabel } = await import('./libraryImport')
+    const { sanitizeFilename, sniffMediaMagicBytes, MAX_SINGLE_MEDIA_BYTES } = await import('../security/sanitize')
+
     const rawFiles = Array.from(fileList)
-    const supported = rawFiles
-        .map((file) => ({ file, mediaType: detectMediaType(file.name, file.type) }))
-        .filter((entry): entry is { file: File; mediaType: 'photo' | 'video' } => entry.mediaType !== null)
+    let skippedUnsafe = 0
+    const supported: Array<{ file: File; mediaType: 'photo' | 'video'; safeName: string }> = []
+
+    for (const file of rawFiles) {
+        if (file.size === 0 || file.size > MAX_SINGLE_MEDIA_BYTES) {
+            skippedUnsafe++
+            continue
+        }
+        const safeName = sanitizeFilename(file.name, 'imported_media.jpg')
+        const candidateType = detectMediaType(safeName, file.type)
+        if (!candidateType) {
+            if (/\.(svg|svgz|html?|xhtml|js|mjs|exe|sh|bat|cmd|php)$/i.test(file.name) || file.type.toLowerCase().includes('svg')) {
+                skippedUnsafe++
+            }
+            continue
+        }
+        // Inspect leading 256 bytes to block disguised HTML/SVG/executables
+        try {
+            const headBuf = new Uint8Array(await file.slice(0, 256).arrayBuffer())
+            const sniff = sniffMediaMagicBytes(headBuf, safeName)
+            if (!sniff.safe || !sniff.mediaType) {
+                skippedUnsafe++
+                continue
+            }
+            supported.push({ file, mediaType: sniff.mediaType, safeName })
+        } catch {
+            skippedUnsafe++
+        }
+    }
 
     if (supported.length === 0) {
-        return { importedCount: 0, folderName: customFolderName || 'Local Imports' }
+        return { importedCount: 0, skippedUnsafe, folderName: customFolderName || 'Local Imports' }
     }
 
     isIndexing.set(true)
     try {
-        const folderName = deriveFolderLabel(
+        const defaultFolder = deriveFolderLabel(
             supported.map((s) => s.file as unknown as { webkitRelativePath?: string }),
             customFolderName || 'Local Imports',
         )
@@ -396,19 +440,22 @@ export async function importLocalFiles(
         const existing = get(photos)
         let nextId = existing.reduce((max, p) => Math.max(max, p.id), 1000) + 1
         const imported: Photo[] = []
+        const folderCounts = new Map<string, number>()
 
-        for (const { file, mediaType } of supported) {
+        for (const { file, mediaType, safeName } of supported) {
+            const override = metadataOverrides?.get(file)
+            const folderName = override?.folderName || defaultFolder
             const objectUrl = URL.createObjectURL(file)
             const dims =
                 mediaType === 'video'
                     ? await probeVideoDimensions(objectUrl)
                     : await probeImageDimensions(objectUrl)
-            const isoDate = new Date(file.lastModified || Date.now()).toISOString()
+            const isoDate = override?.takenAt || new Date(file.lastModified || Date.now()).toISOString()
 
             imported.push({
                 id: nextId++,
                 path: objectUrl,
-                filename: file.name,
+                filename: safeName,
                 folderRel: folderName,
                 width: dims.width,
                 height: dims.height,
@@ -427,39 +474,100 @@ export async function importLocalFiles(
                 shutterSpeed: null,
                 aperture: null,
                 focalLength: null,
-                gpsLat: null,
-                gpsLon: null,
+                gpsLat: override?.gpsLat ?? null,
+                gpsLon: override?.gpsLon ?? null,
             })
+
+            folderCounts.set(folderName, (folderCounts.get(folderName) ?? 0) + 1)
         }
 
         photos.update((list) => [...imported, ...list])
         totalPhotoCount.set(get(photos).length)
 
         sourceDirectories.update((dirs) => {
-            const existingIdx = dirs.findIndex((d) => d.name === folderName)
-            if (existingIdx >= 0) {
-                const copy = dirs.slice()
-                copy[existingIdx] = {
-                    ...copy[existingIdx],
-                    photoCount: copy[existingIdx].photoCount + imported.length,
+            let nextDirs = dirs.slice()
+            for (const [folderName, addedCount] of folderCounts.entries()) {
+                const existingIdx = nextDirs.findIndex((d) => d.name === folderName)
+                if (existingIdx >= 0) {
+                    nextDirs[existingIdx] = {
+                        ...nextDirs[existingIdx],
+                        photoCount: nextDirs[existingIdx].photoCount + addedCount,
+                    }
+                } else {
+                    const nextDirId = nextDirs.reduce((max, d) => Math.max(max, d.id), 0) + 1
+                    nextDirs = [
+                        {
+                            id: nextDirId,
+                            name: folderName,
+                            rootPath: `local://${folderName}`,
+                            photoCount: addedCount,
+                        },
+                        ...nextDirs,
+                    ]
                 }
-                return copy
             }
-            const nextDirId = dirs.reduce((max, d) => Math.max(max, d.id), 0) + 1
-            return [
-                {
-                    id: nextDirId,
-                    name: folderName,
-                    rootPath: `local://${folderName}`,
-                    photoCount: imported.length,
-                },
-                ...dirs,
-            ]
+            return nextDirs
         })
 
-        return { importedCount: imported.length, folderName }
+        return { importedCount: imported.length, skippedUnsafe, folderName: defaultFolder }
     } finally {
         isIndexing.set(false)
+    }
+}
+
+/**
+ * Safely unpack and import a Google Takeout or Apple Photos `.zip` archive,
+ * preserving folder grouping, EXIF/sidecar timestamps, and GPS coordinates while
+ * blocking Zip Slip paths, symlinks, zip bombs, and disguised scripts.
+ */
+export async function importArchiveZip(file: File): Promise<{
+    importedCount: number
+    skippedUnsafe: number
+    metadataMatched: number
+    warnings: string[]
+    folderName: string
+}> {
+    const { extractSafePhotoArchive } = await import('../cloud/archiveImporter')
+    const { sanitizeFilename } = await import('../security/sanitize')
+
+    const label = sanitizeFilename(file.name.replace(/\.zip$/i, ''), 'Cloud Archive')
+    const buf = new Uint8Array(await file.arrayBuffer())
+    const report = await extractSafePhotoArchive(buf, label)
+
+    if (report.items.length === 0) {
+        return {
+            importedCount: 0,
+            skippedUnsafe: report.skippedUnsafe,
+            metadataMatched: 0,
+            warnings: report.warnings,
+            folderName: label,
+        }
+    }
+
+    const overrides = new Map<File, LocalImportMetadataOverride>()
+    const extractedFiles: File[] = []
+    for (const item of report.items) {
+        const ts = item.takenAt ? new Date(item.takenAt).getTime() || Date.now() : Date.now()
+        const f = new File([new Uint8Array(item.bytes)], item.filename, {
+            type: item.mimeType,
+            lastModified: ts,
+        })
+        extractedFiles.push(f)
+        overrides.set(f, {
+            takenAt: item.takenAt,
+            gpsLat: item.gpsLat,
+            gpsLon: item.gpsLon,
+            folderName: item.folderName,
+        })
+    }
+
+    const res = await importLocalFiles(extractedFiles, label, overrides)
+    return {
+        importedCount: res.importedCount,
+        skippedUnsafe: report.skippedUnsafe + res.skippedUnsafe,
+        metadataMatched: report.metadataMatched,
+        warnings: report.warnings,
+        folderName: res.folderName,
     }
 }
 

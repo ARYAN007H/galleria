@@ -3,6 +3,7 @@
 // (theme attribute + Tailwind `.dark` class, M3 Expressive accent & tonal palettes).
 
 import { writable } from 'svelte/store';
+import { safeJsonParse } from '../security/sanitize';
 
 export type Theme = 'light' | 'dark';
 export type ViewMode = 'grid' | 'list';
@@ -53,7 +54,12 @@ function loadSettings(): AppSettings {
     if (typeof window === 'undefined') return { ...defaultSettings };
     try {
         const stored = localStorage.getItem(STORAGE_KEY);
-        if (stored) return { ...defaultSettings, ...JSON.parse(stored) };
+        if (stored) {
+            const parsed = safeJsonParse<Partial<AppSettings>>(stored);
+            if (parsed && typeof parsed === 'object') {
+                return { ...defaultSettings, ...parsed };
+            }
+        }
     } catch {
         // Ignore storage read errors
     }

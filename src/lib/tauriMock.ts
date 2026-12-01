@@ -630,16 +630,18 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
             return mockAlbums.map((a) => ({
                 ...a,
                 photoCount: (mockAlbumPhotos[a.id] ?? []).length,
+                photoIds: [...(mockAlbumPhotos[a.id] ?? [])],
             })) as unknown as T;
 
         case 'create_album': {
-            const name = String(args?.name || 'New Album').trim();
+            const name = String(args?.name || 'New Album').trim().slice(0, 80);
             const created: Album = {
                 id: Date.now(),
                 name,
                 createdAt: new Date().toISOString().slice(0, 10),
                 photoCount: 0,
-                coverPath: archivePhotos[0]?.path ?? null,
+                coverPath: null,
+                photoIds: [],
             };
             mockAlbums = [...mockAlbums, created];
             mockAlbumPhotos[created.id] = [];
