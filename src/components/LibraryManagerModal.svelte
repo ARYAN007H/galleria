@@ -14,6 +14,8 @@
         importLocalFiles,
         importArchiveZip,
         removeLocalSourceFolder,
+        removeDesktopSourceFolder,
+        rescanDesktopSourceFolder,
         loadAlbums,
         createAlbum,
         renameAlbum,
@@ -25,7 +27,9 @@
         convertFileSource,
         pushToast,
         type Album,
+        type SourceDirectory,
     } from '../lib/store';
+    import GridImage from './GridImage.svelte';
     import { isTauri } from '../lib/tauriMock';
     import {
         initGoogleCloudAuth,
@@ -78,6 +82,9 @@
     let confirmDeleteAlbumId: number | null = null;
     let managingAlbumId: number | null = null;
     let albumSearch = '';
+    let albumPickerLimit = 60;
+    let confirmRemoveSourcePath: string | null = null;
+    let busySourcePath: string | null = null;
 
     // Google Cloud & Picker state
     let googleUserEmail: string | null = null;
@@ -100,8 +107,11 @@
 
     $: localPhotoCount = $photos.filter((p) => p.path.startsWith('blob:')).length;
     $: folderCounts = $photos.reduce<Record<string, number>>((acc, p) => {
-        const key = p.folderRel || 'Archive';
+        const key = p.source || p.folderRel || 'Archive';
         acc[key] = (acc[key] || 0) + 1;
+        if (p.folderRel && p.folderRel !== key) {
+            acc[p.folderRel] = (acc[p.folderRel] || 0) + 1;
+        }
         return acc;
     }, {});
     $: managingAlbum = managingAlbumId !== null ? $albums.find((a) => a.id === managingAlbumId) ?? null : null;
@@ -109,9 +119,14 @@
     $: filteredManagePhotos = albumSearch.trim()
         ? $photos.filter((p) => {
               const q = albumSearch.trim().toLowerCase();
-              return p.filename.toLowerCase().includes(q) || (p.folderRel || '').toLowerCase().includes(q);
+              return (
+                  p.filename.toLowerCase().includes(q) ||
+                  (p.source || '').toLowerCase().includes(q) ||
+                  (p.folderRel || '').toLowerCase().includes(q)
+              );
           })
         : $photos;
+    $: visibleManagePhotos = filteredManagePhotos.slice(0, albumPickerLimit);
 
     onMount(() => {
         loadAlbums();
@@ -262,9 +277,36 @@
         close();
     }
 
-    function handleRemoveFolder(folderName: string) {
-        removeLocalSourceFolder(folderName);
-        pushToast(`Removed "${folderName}" from this session`, 'info');
+    async function handleRemoveSource(dir: SourceDirectory) {
+        if (dir.rootPath.startsWith('local://')) {
+            removeLocalSourceFolder(dir.name);
+            pushToast(`Removed "${dir.name}" from this session`, 'info');
+            confirmRemoveSourcePath = null;
+            return;
+        }
+        busySourcePath = dir.rootPath;
+        try {
+            await removeDesktopSourceFolder(dir);
+            pushToast(`Disconnected source "${dir.name}"`, 'info');
+            confirmRemoveSourcePath = null;
+        } catch {
+            pushToast(`Failed to remove source "${dir.name}"`, 'error');
+        } finally {
+            busySourcePath = null;
+        }
+    }
+
+    async function handleRescanSource(dir: SourceDirectory) {
+        if (dir.rootPath.startsWith('local://')) return;
+        busySourcePath = dir.rootPath;
+        try {
+            await rescanDesktopSourceFolder(dir.rootPath);
+            pushToast(`Refreshed "${dir.name}"`, 'success');
+        } catch {
+            pushToast(`Could not rescan "${dir.name}"`, 'error');
+        } finally {
+            busySourcePath = null;
+        }
     }
 
     // ── Albums CRUD ──
@@ -488,8 +530,7 @@
 
 <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-noninteractive-element-interactions -->
 <div
-    class="fixed inset-0 z-[230] flex items-center justify-center p-3 sm:p-5"
-    style="background: var(--bg-overlay); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);"
+    class="fixed inset-0 z-[230] flex items-center justify-center bg-black/55 p-3 sm:p-5"
     on:click={close}
     role="dialog"
     aria-modal="true"
@@ -650,17 +691,20 @@
                     </div>
 
                     <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                        {#each $sourceDirectories as dir (dir.id)}
+                        {#each $sourceDirectories as dir (dir.rootPath || dir.id)}
                             {@const isLocal = dir.rootPath.startsWith('local://')}
                             {@const isActive = $filters.selectedFolder === dir.name}
-                            {@const liveCount = folderCounts[dir.name] ?? dir.photoCount}
+                            {@const liveCount = Math.max(folderCounts[dir.name] ?? 0, dir.photoCount || 0)}
+                            {@const isConfirming = confirmRemoveSourcePath === dir.rootPath}
+                            {@const isBusy = busySourcePath === dir.rootPath}
                             <div
-                                class="flex items-center justify-between gap-2.5 rounded-2xl border p-3 transition-colors"
+                                class="flex items-center justify-between gap-2 rounded-2xl border p-3 transition-colors"
                                 style="background: {isActive ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; border-color: {isActive ? 'var(--accent)' : 'var(--border-subtle)'};"
                             >
                                 <button
                                     type="button"
                                     class="flex min-w-0 flex-1 items-center gap-3 text-left"
+                                    title={dir.rootPath}
                                     on:click={() => filterByFolder(dir.name)}
                                 >
                                     <div
@@ -678,30 +722,66 @@
                                             {dir.name}
                                         </p>
                                         <p class="truncate text-[11px]" style="color: var(--text-tertiary);">
-                                            {liveCount} {liveCount === 1 ? 'item' : 'items'} · {isLocal ? 'Local session' : 'Library archive'}
+                                            {liveCount} {liveCount === 1 ? 'item' : 'items'} · {isLocal ? 'Local session' : 'Library folder'}
                                         </p>
                                     </div>
                                 </button>
 
-                                {#if isLocal}
-                                    <button
-                                        type="button"
-                                        class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-red-500/15"
-                                        style="color: var(--text-tertiary);"
-                                        title="Remove imported folder"
-                                        aria-label="Remove imported folder {dir.name}"
-                                        on:click={() => handleRemoveFolder(dir.name)}
-                                    >
-                                        <Trash2 size={14} />
-                                    </button>
-                                {:else if isActive}
-                                    <span
-                                        class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full"
-                                        style="background: var(--accent); color: var(--accent-on);"
-                                    >
-                                        <Check size={12} />
-                                    </span>
-                                {/if}
+                                <div class="flex shrink-0 items-center gap-1">
+                                    {#if isConfirming}
+                                        <button
+                                            type="button"
+                                            disabled={isBusy}
+                                            class="rounded-full bg-red-600 px-2.5 py-1 text-[10.5px] font-semibold text-white disabled:opacity-50"
+                                            on:click={() => handleRemoveSource(dir)}
+                                        >
+                                            Remove
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="rounded-full px-2 py-1 text-[10.5px]"
+                                            style="color: var(--text-secondary);"
+                                            on:click={() => (confirmRemoveSourcePath = null)}
+                                        >
+                                            Cancel
+                                        </button>
+                                    {:else}
+                                        {#if isActive}
+                                            <span
+                                                class="flex h-6 w-6 items-center justify-center rounded-full"
+                                                style="background: var(--accent); color: var(--accent-on);"
+                                            >
+                                                <Check size={12} />
+                                            </span>
+                                        {/if}
+                                        {#if !isLocal && isTauri}
+                                            <button
+                                                type="button"
+                                                disabled={isBusy || $isIndexing}
+                                                class="flex h-8 w-8 items-center justify-center rounded-full transition-colors hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-40"
+                                                style="color: var(--text-tertiary);"
+                                                title="Rescan folder"
+                                                aria-label="Rescan folder {dir.name}"
+                                                on:click={() => handleRescanSource(dir)}
+                                            >
+                                                <RefreshCw size={13} class={isBusy ? 'animate-spin' : ''} />
+                                            </button>
+                                        {/if}
+                                        {#if isLocal || isTauri}
+                                            <button
+                                                type="button"
+                                                disabled={isBusy}
+                                                class="flex h-8 w-8 items-center justify-center rounded-full transition-colors hover:bg-red-500/15"
+                                                style="color: var(--text-tertiary);"
+                                                title={isLocal ? 'Remove imported folder' : 'Disconnect library folder'}
+                                                aria-label="Remove source {dir.name}"
+                                                on:click={() => (isLocal ? handleRemoveSource(dir) : (confirmRemoveSourcePath = dir.rootPath))}
+                                            >
+                                                <Trash2 size={14} />
+                                            </button>
+                                        {/if}
+                                    {/if}
+                                </div>
                             </div>
                         {/each}
                     </div>
@@ -742,23 +822,23 @@
                         </div>
 
                         <div class="grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-5">
-                            {#each filteredManagePhotos as p (p.id)}
+                            {#each visibleManagePhotos as p (p.id)}
                                 {@const included = managingMemberIds.has(p.id)}
                                 <button
                                     type="button"
                                     data-album-photo-toggle={p.id}
-                                    class="group relative aspect-square overflow-hidden rounded-2xl border-2 transition-all"
+                                    class="group relative aspect-square overflow-hidden rounded-2xl border-2 transition-colors"
                                     style="border-color: {included ? 'var(--accent)' : 'transparent'}; background: var(--bg-surface);"
                                     on:click={() => togglePhotoInManagingAlbum(p.id)}
                                 >
-                                    <img
-                                        src={convertFileSource(p.path)}
+                                    <GridImage
+                                        path={p.path}
                                         alt={p.filename}
-                                        class="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
+                                        imgClass="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
                                     />
                                     <span
                                         class="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-full border shadow-sm transition-colors"
-                                        style="background: {included ? 'var(--accent)' : 'rgba(0,0,0,0.45)'}; border-color: {included ? 'var(--accent)' : 'rgba(255,255,255,0.6)'}; color: {included ? 'var(--accent-on)' : '#fff'};"
+                                        style="background: {included ? 'var(--accent)' : 'rgba(0,0,0,0.6)'}; border-color: {included ? 'var(--accent)' : 'rgba(255,255,255,0.65)'}; color: {included ? 'var(--accent-on)' : '#fff'};"
                                     >
                                         {#if included}
                                             <Check size={13} strokeWidth={2.5} />
@@ -767,6 +847,18 @@
                                 </button>
                             {/each}
                         </div>
+                        {#if filteredManagePhotos.length > albumPickerLimit}
+                            <div class="flex justify-center pt-2">
+                                <button
+                                    type="button"
+                                    class="rounded-full px-4 py-1.5 text-xs font-medium transition-opacity hover:opacity-85"
+                                    style="background: var(--bg-surface); color: var(--text-primary);"
+                                    on:click={() => (albumPickerLimit += 60)}
+                                >
+                                    Show more ({filteredManagePhotos.length - albumPickerLimit} remaining)
+                                </button>
+                            </div>
+                        {/if}
                     </div>
                 {:else}
                     <!-- Create Album Composer -->

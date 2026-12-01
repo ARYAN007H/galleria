@@ -18,6 +18,8 @@
         type StoryboardConfig,
         type StoryboardTemplateId,
     } from '../lib/storyboards/storyboardLayout';
+    import { getCenteredWindow } from '../lib/virtualGrid';
+    import GridImage from './GridImage.svelte';
     import { Download, Shuffle, Check, ArrowLeftRight, RotateCcw, Layers } from 'lucide-svelte';
 
     let canvasEl: HTMLCanvasElement;
@@ -42,6 +44,10 @@
     $: layoutMeta = computeStoryboardSlots(cfg, 1600);
     $: activeTemplate = STORYBOARD_TEMPLATES.find((t) => t.id === cfg.template) ?? STORYBOARD_TEMPLATES[0];
     $: activeSlotTransform = slotTransforms[selectedSlot] ?? defaultSlotTransform;
+    $: activeSlotPhotoId = slotIds[selectedSlot] ?? $photos[0]?.id ?? null;
+    $: activeSlotPhotoIdx = Math.max(0, $photos.findIndex((p) => p.id === activeSlotPhotoId));
+    $: trayWindow = getCenteredWindow($photos.length, activeSlotPhotoIdx, 60);
+    $: trayPhotos = $photos.slice(trayWindow.start, trayWindow.end);
 
     $: if (canvasEl && cfg && slotIds && $photos.length > 0 && $editedPreviewCache && slotTransforms) {
         triggerRender();
@@ -126,16 +132,30 @@
     }
 
     function loadImg(src: string): Promise<HTMLImageElement | null> {
+        if (!src) return Promise.resolve(null);
         const cached = imageCache.get(src);
         if (cached && cached.complete && cached.naturalWidth > 0) return Promise.resolve(cached);
         return new Promise((resolve) => {
+            const needsCors = !src.startsWith('blob:') && !src.startsWith('data:');
             const img = new Image();
-            img.crossOrigin = 'anonymous';
+            if (needsCors) img.crossOrigin = 'anonymous';
             img.onload = () => {
                 imageCache.set(src, img);
                 resolve(img);
             };
-            img.onerror = () => resolve(null);
+            img.onerror = () => {
+                if (needsCors) {
+                    const retry = new Image();
+                    retry.onload = () => {
+                        imageCache.set(src, retry);
+                        resolve(retry);
+                    };
+                    retry.onerror = () => resolve(null);
+                    retry.src = src;
+                } else {
+                    resolve(null);
+                }
+            };
             img.src = src;
         });
     }
@@ -266,12 +286,12 @@
         >
             Slot {selectedSlot + 1}
         </span>
-        {#each $photos as item (item.id)}
+        {#each trayPhotos as item (item.id)}
             {@const isPlaced = slotIds.slice(0, activeTemplate.slotCount).includes(item.id)}
             <button
                 type="button"
                 draggable="true"
-                class="relative h-11 w-11 shrink-0 cursor-grab overflow-hidden rounded-xl border-2 transition-all hover:scale-[1.04] active:cursor-grabbing lg:h-14 lg:w-14 lg:rounded-2xl"
+                class="relative h-11 w-11 shrink-0 cursor-grab overflow-hidden rounded-xl border-2 transition-transform duration-150 hover:scale-[1.04] active:cursor-grabbing lg:h-14 lg:w-14 lg:rounded-2xl"
                 style="border-color: {isPlaced ? 'var(--accent)' : 'transparent'};"
                 title="Click or drag onto any slot"
                 on:dragstart={(e) => {
@@ -281,10 +301,11 @@
                 on:dragend={() => (draggedPhotoId = null)}
                 on:click={() => assignPhotoToSlot(item.id)}
             >
-                <img
-                    src={$editedPreviewCache[item.id] || convertFileSource(item.path)}
+                <GridImage
+                    path={item.path}
+                    overrideSrc={$editedPreviewCache[item.id] || null}
                     alt={item.filename}
-                    class="h-full w-full object-cover pointer-events-none"
+                    imgClass="block h-full w-full object-cover pointer-events-none"
                 />
                 {#if isPlaced}
                     <span

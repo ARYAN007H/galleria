@@ -60,8 +60,8 @@ export const focusedPhotoId = writable<number | null>(null)
 export const isIndexing = writable<boolean>(false)
 export const hasMorePhotos = writable<boolean>(true)
 export const isLoadingMore = writable<boolean>(false)
-const PAGE_SIZE = 100
-const MAX_PHOTOS_IN_MEMORY = 2000
+const PAGE_SIZE = 400
+const MAX_PHOTOS_IN_MEMORY = 15000
 export const indexProgress = writable<{
     current: number
     total: number
@@ -103,8 +103,8 @@ function getTimestamp(photo: Photo): number {
 }
 
 export const filteredPhotos = derived(
-    [photos, filters, searchQuery, sortBy, activeSection, activeSource, activeAlbumId, albumPhotoMap],
-    ([$photos, $filters, $searchQuery, $sortBy, $activeSection, $activeSource, $activeAlbumId, $albumPhotoMap]) => {
+    [photos, filters, searchQuery, sortBy, activeSection, activeSource, activeAlbumId, albumPhotoMap, sourceDirectories],
+    ([$photos, $filters, $searchQuery, $sortBy, $activeSection, $activeSource, $activeAlbumId, $albumPhotoMap, $sourceDirectories]) => {
         let filtered = $photos
 
         // Non-destructive album filter (preserves local & cloud imported photos in store)
@@ -141,7 +141,8 @@ export const filteredPhotos = derived(
             filtered = filtered.filter(p =>
                 p.filename.toLowerCase().includes(query) ||
                 p.path.toLowerCase().includes(query) ||
-                p.folderRel.toLowerCase().includes(query)
+                p.folderRel.toLowerCase().includes(query) ||
+                (p.source || '').toLowerCase().includes(query)
             )
         }
 
@@ -150,9 +151,20 @@ export const filteredPhotos = derived(
             filtered = filtered.filter(p => $filters.selectedMediaTypes.includes(p.mediaType))
         }
 
-        // Folder filter
+        // Connected Source / Folder filter (matches desktop library source, subfolder folderRel, or filesystem rootPath)
         if ($filters.selectedFolder) {
-            filtered = filtered.filter(p => p.folderRel === $filters.selectedFolder)
+            const target = $filters.selectedFolder
+            const matchingDir = $sourceDirectories.find((d) => d.name === target || d.rootPath === target)
+            const normRoot = matchingDir && !matchingDir.rootPath.startsWith('local://')
+                ? matchingDir.rootPath.replace(/[\\/]+$/, '')
+                : ''
+            filtered = filtered.filter(p => {
+                if (p.source === target || p.folderRel === target) return true
+                if (normRoot && (p.path === normRoot || p.path.startsWith(normRoot + '/') || p.path.startsWith(normRoot + '\\'))) {
+                    return true
+                }
+                return false
+            })
         }
 
         // Year filter
@@ -324,6 +336,20 @@ export async function selectLibrary() {
     }
 }
 
+function normalizeLibraries(libs: any[] | null | undefined): SourceDirectory[] {
+    if (!Array.isArray(libs)) return []
+    return libs.map((l: any, idx: number) => {
+        const rootPath = l.rootPath || l.root_path || ''
+        const fallbackName = rootPath.split(/[\\/]/).filter(Boolean).pop() || `Library ${idx + 1}`
+        return {
+            id: l.id ?? idx + 1,
+            name: l.name || fallbackName,
+            rootPath,
+            photoCount: l.photoCount ?? l.photo_count ?? 0,
+        }
+    })
+}
+
 export async function indexLibrary() {
     try {
         isIndexing.set(true)
@@ -335,16 +361,12 @@ export async function indexLibrary() {
         // Reload everything from DB
         await loadAllPhotos()
 
-        // Refresh source directories
+        // Refresh source directories (preserving any active local session imports)
         try {
             const libs = await invoke<any[]>('get_libraries')
             if (libs) {
-                sourceDirectories.set(libs.map((l: any) => ({
-                    id: l.id,
-                    name: (l.rootPath || l.root_path || '').split(/[\\/]/).filter(Boolean).pop() || 'Library',
-                    rootPath: l.rootPath || l.root_path,
-                    photoCount: l.photoCount || l.photo_count || 0
-                })))
+                const localDirs = get(sourceDirectories).filter((d) => d.rootPath.startsWith('local://'))
+                sourceDirectories.set([...localDirs, ...normalizeLibraries(libs)])
             }
         } catch { /* ignore */ }
     } catch (err) {
@@ -573,12 +595,44 @@ export async function importArchiveZip(file: File): Promise<{
 
 /** Remove a locally imported folder from the active browser session. */
 export function removeLocalSourceFolder(folderName: string): void {
-    const removed = get(photos).filter((p) => p.folderRel === folderName && p.path.startsWith('blob:'))
+    const removed = get(photos).filter((p) => (p.source === folderName || p.folderRel === folderName) && p.path.startsWith('blob:'))
     removed.forEach((p) => URL.revokeObjectURL(p.path))
-    photos.update((list) => list.filter((p) => !(p.folderRel === folderName && p.path.startsWith('blob:'))))
+    photos.update((list) => list.filter((p) => !((p.source === folderName || p.folderRel === folderName) && p.path.startsWith('blob:'))))
     sourceDirectories.update((dirs) => dirs.filter((d) => d.name !== folderName))
     totalPhotoCount.set(get(photos).length)
     filters.update((f) => (f.selectedFolder === folderName ? { ...f, selectedFolder: null } : f))
+}
+
+/** Remove a connected desktop library directory from SQLite & active state. */
+export async function removeDesktopSourceFolder(dir: SourceDirectory): Promise<void> {
+    if (dir.rootPath.startsWith('local://')) {
+        removeLocalSourceFolder(dir.name)
+        return
+    }
+    try {
+        await invoke('remove_library_path', { path: dir.rootPath })
+        sourceDirectories.update((dirs) => dirs.filter((d) => d.rootPath !== dir.rootPath))
+        const normRoot = dir.rootPath.replace(/[\\/]+$/, '')
+        photos.update((list) =>
+            list.filter(
+                (p) =>
+                    p.source !== dir.name &&
+                    !(normRoot && (p.path === normRoot || p.path.startsWith(normRoot + '/') || p.path.startsWith(normRoot + '\\'))),
+            ),
+        )
+        filters.update((f) => (f.selectedFolder === dir.name ? { ...f, selectedFolder: null } : f))
+        await loadAllPhotos()
+    } catch (err) {
+        console.error('Failed to remove library source:', err)
+        throw err
+    }
+}
+
+/** Re-scan a connected desktop library directory to pick up new or modified files. */
+export async function rescanDesktopSourceFolder(rootPath: string): Promise<void> {
+    if (!rootPath || rootPath.startsWith('local://')) return
+    libraryPath.set(rootPath)
+    await indexLibrary()
 }
 
 export function searchPhotos(query: string) {
@@ -622,23 +676,17 @@ export async function initAutoScan() {
         const libraries = await invoke<any[]>('restore_session').catch(() => [])
 
         if (libraries && libraries.length > 0) {
-            sourceDirectories.set(libraries.map((l: any) => ({
-                id: l.id,
-                name: l.name || (l.rootPath || l.root_path || '').split(/[\\/]/).filter(Boolean).pop() || 'Library',
-                rootPath: l.rootPath || l.root_path,
-                photoCount: l.photoCount || l.photo_count || 0
-            })))
-            libraryPath.set(libraries[0].rootPath || libraries[0].root_path)
+            const normalized = normalizeLibraries(libraries)
+            sourceDirectories.set(normalized)
+            libraryPath.set(normalized[0].rootPath)
             await loadAllPhotos()
-            return
         }
-
-        // NO libraries in DB — show EmptyState, let user import
+        // If no libraries in DB, EmptyState is shown until user imports
     } catch (err) {
         console.error('Failed to initialize:', err)
     }
 
-    // Auto-detect performance mode
+    // Auto-detect performance mode (always run, even when libraries were restored!)
     try {
         const sysInfo = await invoke<{ totalRamMb: number; availableRamMb: number; cpuThreads: number; cpuName: string }>('get_system_info')
         const current = get(appSettings)
@@ -649,7 +697,6 @@ export async function initAutoScan() {
                 performanceMode: true,
                 performanceModeAuto: true,
             }))
-            console.log(`[PerfMode] Auto-enabled: RAM ${sysInfo.availableRamMb}MB, ${sysInfo.cpuThreads} threads (${sysInfo.cpuName})`)
         }
         if (!current.tierAutoDetected) {
             let tier: ExpressiveTier = 'full'
@@ -685,13 +732,15 @@ function scheduleIdleHydration() {
             return
         }
         loadMorePhotos().then(() => {
-            if (gen === hydrateGeneration && get(hasMorePhotos)) scheduleIdleHydration()
+            if (gen === hydrateGeneration && get(hasMorePhotos)) {
+                setTimeout(() => scheduleIdleHydration(), 180)
+            }
         })
     }
     if (typeof requestIdleCallback !== 'undefined') {
-        requestIdleCallback(run, { timeout: 2000 })
+        requestIdleCallback(run, { timeout: 1200 })
     } else {
-        setTimeout(run, 16)
+        setTimeout(run, 180)
     }
 }
 
@@ -709,20 +758,25 @@ export function patchPhoto(photoId: number, partial: Partial<Photo>) {
 export async function loadAllPhotos() {
     try {
         hydrateGeneration++
+        const localBlobPhotos = get(photos).filter((p) => p.path.startsWith('blob:'))
         const firstPage = await invoke<Photo[]>('get_all_photos', {
             params: { limit: PAGE_SIZE, offset: 0 }
         })
-        photos.set(firstPage || [])
-        hasMorePhotos.set((firstPage || []).length >= PAGE_SIZE)
+        const diskPhotos = firstPage || []
+        photos.set([...localBlobPhotos, ...diskPhotos])
+        hasMorePhotos.set(diskPhotos.length >= PAGE_SIZE)
 
         try {
             const count = await invoke<number>('get_photo_count')
-            totalPhotoCount.set(count)
+            totalPhotoCount.set(count + localBlobPhotos.length)
         } catch { /* ignore */ }
 
         try {
-            const libs = await invoke<SourceDirectory[]>('get_libraries')
-            if (libs) sourceDirectories.set(libs)
+            const libs = await invoke<any[]>('get_libraries')
+            if (libs) {
+                const localDirs = get(sourceDirectories).filter((d) => d.rootPath.startsWith('local://'))
+                sourceDirectories.set([...localDirs, ...normalizeLibraries(libs)])
+            }
         } catch { /* ignore */ }
 
         scheduleIdleHydration()

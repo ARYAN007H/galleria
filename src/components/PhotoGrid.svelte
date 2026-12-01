@@ -30,7 +30,6 @@
         developClipboard,
         showBatchSyncModal,
         batchSyncTargetIds,
-        convertFileSource,
         toggleFavorite,
         pushToast,
         captureHeroOrigin,
@@ -45,8 +44,16 @@
         type MosaicItem,
         type MosaicRow,
     } from '../lib/mosaicLayout';
+    import {
+        computeMasonryLayout,
+        getVisibleMasonryTiles,
+        getVisibleMosaicItems,
+        getVisibleGridRange,
+        formatPhotoExif,
+    } from '../lib/virtualGrid';
     import { getResponsiveExpressiveRowHeight } from '../lib/stores/libraryImport';
     import DateBreak from './DateBreak.svelte';
+    import GridImage from './GridImage.svelte';
     import { getCuratedRecord } from '../lib/tauriMock';
     import {
         defaultExifFilter,
@@ -97,36 +104,77 @@
     let showPopover = false;
     let showMobileSearch = false;
     let exifFilter: ExifFilterCriteria = { ...defaultExifFilter };
+
+    let scrollContainerEl: HTMLDivElement;
     let expressiveHostEl: HTMLDivElement;
-    let expressiveWidth = 1120;
+    let containerWidth = 1120;
+    let scrollTop = 0;
+    let viewportHeight = 860;
+    let scrollRaf = 0;
+    let resizeTimer: ReturnType<typeof setTimeout> | null = null;
+
+    function handleScroll() {
+        if (scrollRaf) return;
+        scrollRaf = requestAnimationFrame(() => {
+            scrollRaf = 0;
+            if (!scrollContainerEl) return;
+            scrollTop = scrollContainerEl.scrollTop;
+            viewportHeight = scrollContainerEl.clientHeight || 860;
+        });
+    }
 
     onMount(() => {
+        if (scrollContainerEl) {
+            viewportHeight = scrollContainerEl.clientHeight || 860;
+        }
+        if (expressiveHostEl && expressiveHostEl.clientWidth > 0) {
+            containerWidth = Math.floor(expressiveHostEl.clientWidth);
+        }
+
         if (typeof ResizeObserver === 'undefined') return;
         const ro = new ResizeObserver((entries) => {
-            const w = entries[0]?.contentRect?.width;
-            if (w && w > 0) expressiveWidth = Math.floor(w);
+            const rect = entries[0]?.contentRect;
+            if (!rect) return;
+            const nextW = Math.floor(rect.width);
+            if (nextW > 0 && Math.abs(nextW - containerWidth) >= 2) {
+                if (resizeTimer) clearTimeout(resizeTimer);
+                resizeTimer = setTimeout(() => {
+                    containerWidth = nextW;
+                    if (scrollContainerEl) {
+                        viewportHeight = scrollContainerEl.clientHeight || 860;
+                    }
+                }, 60);
+            }
         });
         if (expressiveHostEl) ro.observe(expressiveHostEl);
-        return () => ro.disconnect();
+        return () => {
+            ro.disconnect();
+            if (scrollRaf) cancelAnimationFrame(scrollRaf);
+            if (resizeTimer) clearTimeout(resizeTimer);
+        };
     });
 
     $: categoryNames = Array.from(
-        new Set($photos.map((p) => getCuratedRecord(p.id)?.category || p.folderRel || 'Archive')),
-    );
+        new Set($photos.map((p) => getCuratedRecord(p.id)?.category || p.source || p.folderRel || 'Archive')),
+    ).slice(0, 24);
 
     $: cameraFacets = extractCameraFacets(
-        $photos.map((p) => ({
-            id: p.id,
-            width: p.width ?? 1600,
-            height: p.height ?? 1200,
-            camera: getCuratedRecord(p.id)?.camera ?? undefined,
-        })),
+        $photos.map((p) => {
+            const rec = getCuratedRecord(p.id);
+            const exif = formatPhotoExif(p, rec);
+            return {
+                id: p.id,
+                width: p.width ?? 1600,
+                height: p.height ?? 1200,
+                camera: exif.camera !== '—' ? exif.camera : undefined,
+            };
+        }),
     );
 
     $: visiblePhotos = $filteredPhotos.filter((p) => {
         const rec = getCuratedRecord(p.id);
         if (selectedCategory) {
-            const cat = rec?.category || p.folderRel || 'Archive';
+            const cat = rec?.category || p.source || p.folderRel || 'Archive';
             if (cat !== selectedCategory) return false;
         }
         const rating = $photoRatings[p.id] ?? 0;
@@ -135,14 +183,15 @@
         if ($cullFilter === 'rated' && rating < 4) return false;
         if ($cullFilter === 'rejected' && flag !== 'reject') return false;
 
+        const exif = formatPhotoExif(p, rec);
         return matchesExifFilter(
             {
                 id: p.id,
                 width: p.width ?? 1600,
                 height: p.height ?? 1200,
                 isFavorite: p.isFavorite,
-                camera: rec?.camera ?? undefined,
-                focalLength: rec?.focalLength ?? undefined,
+                camera: exif.camera !== '—' ? exif.camera : undefined,
+                focalLength: rec?.focalLength ?? p.focalLength ?? undefined,
                 hasEdits: Boolean($editedPreviewCache[p.id]),
             },
             exifFilter,
@@ -159,12 +208,73 @@
         $searchQuery.trim().length > 0 ||
         isExifFilterActive(exifFilter);
 
-    $: expressiveRowHeight = getResponsiveExpressiveRowHeight(expressiveWidth);
+    // Reset scroll cleanly when active view or top-level filter changes
+    let lastContextKey = '';
+    $: {
+        const ctxKey = `${$galleryViewMode}|${$activeAlbumId ?? ''}|${$filters.selectedFolder ?? ''}|${selectedCategory ?? ''}`;
+        if (ctxKey !== lastContextKey) {
+            lastContextKey = ctxKey;
+            if (scrollContainerEl && scrollContainerEl.scrollTop > 0) {
+                scrollContainerEl.scrollTop = 0;
+                scrollTop = 0;
+            }
+        }
+    }
+
+    // ── VIEW 0: Virtualized Expressive Justified Layout ──
+    $: expressiveRowHeight = getResponsiveExpressiveRowHeight(containerWidth);
     $: expressiveItems =
         $galleryViewMode === 'expressive' && visiblePhotos.length > 0
-            ? (calculateMosaicLayout(visiblePhotos, Math.max(280, expressiveWidth), expressiveRowHeight, expressiveWidth < 520 ? 6 : 8) as MosaicItem<Photo>[])
+            ? (calculateMosaicLayout(
+                  visiblePhotos,
+                  Math.max(280, containerWidth),
+                  expressiveRowHeight,
+                  containerWidth < 520 ? 6 : 8,
+              ) as MosaicItem<Photo>[])
             : [];
     $: expressiveTotalHeight = getMosaicTotalHeight(expressiveItems);
+    $: visibleExpressiveItems =
+        $galleryViewMode === 'expressive'
+            ? getVisibleMosaicItems(expressiveItems, Math.max(0, scrollTop - 80), viewportHeight, 750)
+            : [];
+
+    // ── VIEW 1: Virtualized Shortest-Column Masonry (Replaces unvirtualized CSS columns) ──
+    $: masonryLayout =
+        $galleryViewMode === 'mosaic' && visiblePhotos.length > 0
+            ? computeMasonryLayout(visiblePhotos, Math.max(280, containerWidth), containerWidth < 520 ? 10 : 14)
+            : { tiles: [], totalHeight: 0, columns: 1, bucketSize: 600, buckets: [] };
+    $: visibleMasonryTiles =
+        $galleryViewMode === 'mosaic'
+            ? getVisibleMasonryTiles(masonryLayout, Math.max(0, scrollTop - 80), viewportHeight, 750)
+            : [];
+
+    // ── VIEW 2: Virtualized Museum Wall ──
+    $: wallCols = containerWidth >= 768 ? 2 : 1;
+    $: wallCardWidth = Math.min(1152, containerWidth) / wallCols;
+    $: wallRowHeight = Math.round((wallCardWidth - 48) * 0.75 + 118);
+    $: wallRange =
+        $galleryViewMode === 'wall'
+            ? getVisibleGridRange(visiblePhotos.length, wallCols, wallRowHeight, 40, Math.max(0, scrollTop - 80), viewportHeight, 2)
+            : { startIndex: 0, endIndex: 0, topPadding: 0, bottomPadding: 0, totalHeight: 0, columns: 2 };
+    $: visibleWallPhotos = $galleryViewMode === 'wall' ? visiblePhotos.slice(wallRange.startIndex, wallRange.endIndex) : [];
+
+    // ── VIEW 3: Virtualized Contact Sheet ──
+    $: contactCols = containerWidth >= 1024 ? 4 : containerWidth >= 640 ? 3 : 2;
+    $: contactCellW = Math.max(140, (Math.min(1280, containerWidth) - 48 - (contactCols - 1) * 20) / contactCols);
+    $: contactRowHeight = Math.round((contactCellW * 2) / 3 + 52);
+    $: contactRange =
+        $galleryViewMode === 'contact'
+            ? getVisibleGridRange(visiblePhotos.length, contactCols, contactRowHeight, 20, Math.max(0, scrollTop - 130), viewportHeight, 3)
+            : { startIndex: 0, endIndex: 0, topPadding: 0, bottomPadding: 0, totalHeight: 0, columns: 4 };
+    $: visibleContactPhotos =
+        $galleryViewMode === 'contact' ? visiblePhotos.slice(contactRange.startIndex, contactRange.endIndex) : [];
+
+    // ── VIEW 4: Virtualized Pro Metadata List ──
+    $: listRange =
+        $galleryViewMode === 'list'
+            ? getVisibleGridRange(visiblePhotos.length, 1, 69, 0, Math.max(0, scrollTop - 120), viewportHeight, 6)
+            : { startIndex: 0, endIndex: 0, topPadding: 0, bottomPadding: 0, totalHeight: 0, columns: 1 };
+    $: visibleListPhotos = $galleryViewMode === 'list' ? visiblePhotos.slice(listRange.startIndex, listRange.endIndex) : [];
 
     function asMosaicRow(item: MosaicItem<Photo>): MosaicRow<Photo> {
         return item as MosaicRow<Photo>;
@@ -203,10 +313,6 @@
         { id: 'favorites', label: 'Favorites' },
         { id: 'edited', label: 'Edited' },
     ];
-
-    function getSrc(p: Photo): string {
-        return $editedPreviewCache[p.id] || convertFileSource(p.path);
-    }
 
     function openSurvey() {
         showPopover = false;
@@ -266,9 +372,13 @@
 <svelte:window on:click={handleWindowClick} />
 
 <div class="relative flex h-full flex-col overflow-hidden" style="background: var(--bg-base);">
-    <!-- Single Scrollable Canvas: Airy Apple Photos Header + Edge-to-Edge Photography -->
-    <div class="flex-1 overflow-y-auto px-4 pb-28 pt-5 sm:px-6 md:px-9 md:pt-6">
-        <!-- Minimal, Quiet Top Title Row (Zero Stacked Toolbars) -->
+    <!-- Single Scrollable Canvas: Airy Apple Photos Header + Virtualized 120fps Photography -->
+    <div
+        bind:this={scrollContainerEl}
+        on:scroll={handleScroll}
+        class="flex-1 overflow-y-auto px-4 pb-28 pt-5 sm:px-6 md:px-9 md:pt-6"
+    >
+        <!-- Minimal, Quiet Top Title Row -->
         <header class="mb-5 flex flex-wrap items-center justify-between gap-3 sm:mb-6">
             <div class="flex min-w-0 items-baseline gap-2.5 sm:gap-3">
                 <h1
@@ -295,7 +405,7 @@
             <!-- Compact M3 Expressive Utility Cluster -->
             <div class="relative flex items-center gap-1.5 sm:gap-2">
                 <!-- Soft Tonal Search Pill (Desktop/Tablet) -->
-                <div class="relative hidden sm:flex items-center w-44 md:w-52 focus-within:w-60 transition-all duration-200">
+                <div class="relative hidden sm:flex items-center w-44 md:w-52 focus-within:w-60 transition-[width] duration-200">
                     <Search
                         size={14}
                         class="pointer-events-none absolute left-3.5"
@@ -334,7 +444,7 @@
                     <Search size={15} strokeWidth={1.9} />
                 </button>
 
-                <!-- Library & Folder Import Trigger (Always reachable on all viewports) -->
+                <!-- Library & Folder Import Trigger -->
                 <button
                     type="button"
                     data-open-library
@@ -407,8 +517,8 @@
                 {#if showPopover}
                     <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-noninteractive-element-interactions -->
                     <div
-                        class="absolute right-0 top-12 z-[150] max-h-[76vh] w-[min(20rem,calc(100vw-2rem))] overflow-y-auto rounded-3xl border p-4 shadow-2xl backdrop-blur-2xl"
-                        style="background: var(--bg-glass-strong); border-color: var(--border-subtle); box-shadow: var(--shadow-lg);"
+                        class="absolute right-0 top-12 z-[150] max-h-[76vh] w-[min(20rem,calc(100vw-2rem))] overflow-y-auto rounded-3xl border p-4 shadow-2xl"
+                        style="background: var(--bg-elevated); border-color: var(--border-subtle); box-shadow: var(--shadow-lg);"
                         on:click|stopPropagation
                         role="dialog"
                         aria-label="Gallery Options"
@@ -445,7 +555,7 @@
                             </div>
                         </div>
 
-                        <!-- Category -->
+                        <!-- Category / Source -->
                         <div class="mb-4 border-t pt-3.5" style="border-color: var(--border-subtle);">
                             <p class="mb-2 text-[11px] font-semibold tracking-wide" style="color: var(--text-tertiary);">
                                 Collection
@@ -491,7 +601,7 @@
                             </div>
                         </div>
 
-                        <!-- EXIF Smart Filters (Camera, Focal Length, Orientation, Status) -->
+                        <!-- EXIF Smart Filters -->
                         <div class="mb-4 space-y-3 border-t pt-3.5" style="border-color: var(--border-subtle);">
                             <div class="flex items-center justify-between">
                                 <p class="text-[11px] font-semibold tracking-wide" style="color: var(--text-tertiary);">
@@ -664,7 +774,7 @@
             </div>
         {/if}
 
-        <!-- Empty Library State (Fresh Install) vs. Empty Filter State -->
+        <!-- Empty Library State vs. Empty Filter State vs. Virtualized Views -->
         <div bind:this={expressiveHostEl} class="w-full">
         {#if $photos.length === 0}
             <div class="mx-auto flex min-h-[56vh] max-w-md flex-col items-center justify-center px-4 text-center">
@@ -708,18 +818,18 @@
                 </button>
             </div>
 
-        <!-- VIEW 0: EXPRESSIVE MODE (Justified Aspect-Ratio Rows + Monumental Date Breaks + Panorama Heroes) -->
+        <!-- VIEW 0: VIRTUALIZED EXPRESSIVE MODE (Justified Aspect-Ratio Rows + Date Breaks + Panorama Heroes) -->
         {:else if $galleryViewMode === 'expressive'}
             <div
                 data-expressive-grid
                 class="relative w-full"
                 style="height: {Math.max(320, expressiveTotalHeight + 24)}px;"
             >
-                {#each expressiveItems as item (isMosaicDateBreak(item) ? `db-${item.yOffset}-${item.month}-${item.year}` : `row-${item.yOffset}`)}
+                {#each visibleExpressiveItems as item (isMosaicDateBreak(item) ? `db-${item.yOffset}-${item.month}-${item.year}` : `row-${item.yOffset}`)}
                     {#if isMosaicDateBreak(item)}
                         <div
                             class="absolute left-0 right-0"
-                            style="top: {item.yOffset}px; height: {item.height}px;"
+                            style="top: {item.yOffset}px; height: {item.height}px; contain: layout style;"
                         >
                             <DateBreak month={item.month} year={item.year} />
                         </div>
@@ -728,39 +838,41 @@
                         {#each row.photos as lp (lp.photo.id)}
                             {@const photo = lp.photo}
                             {@const rec = getCuratedRecord(photo.id)}
+                            {@const exif = formatPhotoExif(photo, rec)}
                             {@const isSel = $selectedPhotoIds.has(photo.id)}
                             {@const flag = $photoFlags[photo.id] ?? 'none'}
                             <article
                                 data-expressive-tile={photo.id}
-                                class="group absolute overflow-hidden transition-all duration-300 {row.isHero ? 'rounded-[24px]' : 'rounded-[18px]'}"
-                                style="left: {lp.x}px; top: {row.yOffset}px; width: {lp.width}px; height: {lp.height}px; background: var(--bg-surface); box-shadow: {isSel ? '0 0 0 3px var(--accent)' : 'var(--shadow-sm)'}; opacity: {flag === 'reject' ? 0.45 : 1};"
+                                class="group absolute overflow-hidden {row.isHero ? 'rounded-[24px]' : 'rounded-[18px]'}"
+                                style="left: {lp.x}px; top: {row.yOffset}px; width: {lp.width}px; height: {lp.height}px; background: var(--bg-surface); box-shadow: {isSel ? '0 0 0 3px var(--accent)' : 'var(--shadow-sm)'}; opacity: {flag === 'reject' ? 0.45 : 1}; contain: layout style paint;"
                             >
                                 <button
                                     type="button"
                                     class="block h-full w-full text-left focus-visible:outline-none"
                                     on:click={(e) => handleTileClick(e, photo)}
                                 >
-                                    <img
-                                        src={getSrc(photo)}
+                                    <GridImage
+                                        path={photo.path}
+                                        overrideSrc={$editedPreviewCache[photo.id] ?? null}
                                         alt={rec?.title || photo.filename}
-                                        loading="lazy"
-                                        class="block h-full w-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.03]"
+                                        fallbackLabel={photo.filename}
+                                        imgClass="block h-full w-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.03]"
                                     />
                                 </button>
 
                                 {#if photo.mediaType === 'video'}
                                     <span
-                                        class="pointer-events-none absolute left-3 bottom-3 flex items-center gap-1 rounded-full bg-black/60 px-2.5 py-1 text-[10px] font-semibold text-white backdrop-blur-md"
+                                        class="pointer-events-none absolute left-3 bottom-3 flex items-center gap-1 rounded-full bg-black/75 px-2.5 py-1 text-[10px] font-semibold text-white"
                                     >
                                         <Play size={10} fill="currentColor" /> Video
                                     </span>
                                 {/if}
 
-                                <!-- Top-left Select Circle -->
+                                <!-- Top-left Select Circle (zero backdrop-blur for 120fps WebKitGTK) -->
                                 <button
                                     type="button"
-                                    class="absolute left-3 top-3 flex h-7 w-7 items-center justify-center rounded-full backdrop-blur-md transition-all duration-150 {isSel ? 'opacity-100 scale-100' : 'opacity-0 scale-90 group-hover:opacity-100 group-hover:scale-100'}"
-                                    style="background: {isSel ? 'var(--accent)' : 'rgba(15, 18, 25, 0.48)'}; color: {isSel ? 'var(--accent-on)' : '#fff'}; border: 1.5px solid {isSel ? 'var(--accent)' : 'rgba(255,255,255,0.65)'};"
+                                    class="absolute left-3 top-3 flex h-7 w-7 items-center justify-center rounded-full transition-opacity duration-150 {isSel ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}"
+                                    style="background: {isSel ? 'var(--accent)' : 'rgba(12, 15, 22, 0.72)'}; color: {isSel ? 'var(--accent-on)' : '#fff'}; border: 1.5px solid {isSel ? 'var(--accent)' : 'rgba(255,255,255,0.68)'};"
                                     aria-label="Select photograph"
                                     aria-pressed={isSel}
                                     on:click|stopPropagation={() => togglePhotoSelection(photo.id)}
@@ -770,12 +882,12 @@
                                     {/if}
                                 </button>
 
-                                <!-- Top-right Quiet Frosted Hover Actions -->
-                                <div class="absolute right-3 top-3 flex items-center gap-1.5 opacity-0 transition-opacity duration-200 group-hover:opacity-100">
+                                <!-- Top-right Quiet Hover Actions -->
+                                <div class="absolute right-3 top-3 flex items-center gap-1.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100">
                                     {#if photo.mediaType !== 'video'}
                                         <button
                                             type="button"
-                                            class="flex h-8 w-8 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-md transition-transform hover:scale-105 hover:bg-black/70"
+                                            class="flex h-8 w-8 items-center justify-center rounded-full bg-black/70 text-white transition-transform hover:scale-105 hover:bg-black/85"
                                             title="Edit in Darkroom"
                                             aria-label="Develop in Darkroom"
                                             on:click|stopPropagation={(e) => openDarkroomWithHero(e, photo)}
@@ -784,7 +896,7 @@
                                         </button>
                                         <button
                                             type="button"
-                                            class="flex h-8 w-8 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-md transition-transform hover:scale-105 hover:bg-black/70"
+                                            class="flex h-8 w-8 items-center justify-center rounded-full bg-black/70 text-white transition-transform hover:scale-105 hover:bg-black/85"
                                             title="Frame & Watermark"
                                             aria-label="Open in Frame Atelier"
                                             on:click|stopPropagation={() => dispatch('openAtelier', photo)}
@@ -794,7 +906,7 @@
                                     {/if}
                                     <button
                                         type="button"
-                                        class="flex h-8 w-8 items-center justify-center rounded-full bg-black/50 backdrop-blur-md transition-transform hover:scale-105 hover:bg-black/70"
+                                        class="flex h-8 w-8 items-center justify-center rounded-full bg-black/70 transition-transform hover:scale-105 hover:bg-black/85"
                                         style="color: {photo.isFavorite ? '#FF5E7E' : '#FFFFFF'};"
                                         title="Favorite"
                                         aria-label="Toggle Favorite"
@@ -805,12 +917,12 @@
                                 </div>
 
                                 <!-- Bottom Whisper Hover Caption -->
-                                <div class="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 via-black/25 to-transparent px-4 pb-3 pt-10 opacity-0 transition-opacity duration-200 group-hover:opacity-100">
+                                <div class="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/30 to-transparent px-4 pb-3 pt-10 opacity-0 transition-opacity duration-150 group-hover:opacity-100">
                                     <p class="truncate text-[13.5px] font-medium text-white">
                                         {rec?.title || photo.filename}
                                     </p>
                                     <p class="mt-0.5 truncate text-[11px] text-white/75">
-                                        {rec ? `${rec.location} · ${rec.camera}` : `${photo.width ?? ''} × ${photo.height ?? ''}`}
+                                        {exif.subtitle}
                                     </p>
                                 </div>
                             </article>
@@ -819,35 +931,49 @@
                 {/each}
             </div>
 
-        <!-- VIEW 1: MOSAIC (Apple Photos × M3 Expressive Squircle Masonry) -->
+        <!-- VIEW 1: VIRTUALIZED MOSAIC (Shortest-Column Squircle Masonry — Never Collapses!) -->
         {:else if $galleryViewMode === 'mosaic'}
-            <div class="columns-1 gap-3.5 sm:columns-2 lg:columns-3 xl:columns-4">
-                {#each visiblePhotos as photo (photo.id)}
+            <div
+                data-mosaic-grid
+                class="relative w-full"
+                style="height: {Math.max(320, masonryLayout.totalHeight + 24)}px;"
+            >
+                {#each visibleMasonryTiles as tile (tile.photo.id)}
+                    {@const photo = tile.photo}
                     {@const rec = getCuratedRecord(photo.id)}
+                    {@const exif = formatPhotoExif(photo, rec)}
                     {@const isSel = $selectedPhotoIds.has(photo.id)}
                     {@const flag = $photoFlags[photo.id] ?? 'none'}
                     <article
-                        class="group relative mb-3.5 break-inside-avoid overflow-hidden rounded-[20px] transition-all duration-300"
-                        style="background: var(--bg-surface); box-shadow: {isSel ? '0 0 0 3px var(--accent)' : 'var(--shadow-sm)'}; opacity: {flag === 'reject' ? 0.45 : 1};"
+                        data-mosaic-tile={photo.id}
+                        class="group absolute overflow-hidden rounded-[20px]"
+                        style="left: {tile.x}px; top: {tile.y}px; width: {tile.width}px; height: {tile.height}px; background: var(--bg-surface); box-shadow: {isSel ? '0 0 0 3px var(--accent)' : 'var(--shadow-sm)'}; opacity: {flag === 'reject' ? 0.45 : 1}; contain: layout style paint;"
                     >
                         <button
                             type="button"
-                            class="block w-full text-left focus-visible:outline-none"
+                            class="block h-full w-full text-left focus-visible:outline-none"
                             on:click={(e) => handleTileClick(e, photo)}
                         >
-                            <img
-                                src={getSrc(photo)}
+                            <GridImage
+                                path={photo.path}
+                                overrideSrc={$editedPreviewCache[photo.id] ?? null}
                                 alt={rec?.title || photo.filename}
-                                loading="lazy"
-                                class="block w-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.022]"
+                                fallbackLabel={photo.filename}
+                                imgClass="block h-full w-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.025]"
                             />
                         </button>
 
-                        <!-- Top-left Select Circle (only visible on hover or when selected) -->
+                        {#if photo.mediaType === 'video'}
+                            <span class="pointer-events-none absolute left-3 bottom-3 flex items-center gap-1 rounded-full bg-black/75 px-2.5 py-1 text-[10px] font-semibold text-white">
+                                <Play size={10} fill="currentColor" /> Video
+                            </span>
+                        {/if}
+
+                        <!-- Top-left Select Circle -->
                         <button
                             type="button"
-                            class="absolute left-3 top-3 flex h-7 w-7 items-center justify-center rounded-full backdrop-blur-md transition-all duration-150 {isSel ? 'opacity-100 scale-100' : 'opacity-0 scale-90 group-hover:opacity-100 group-hover:scale-100'}"
-                            style="background: {isSel ? 'var(--accent)' : 'rgba(15, 18, 25, 0.48)'}; color: {isSel ? 'var(--accent-on)' : '#fff'}; border: 1.5px solid {isSel ? 'var(--accent)' : 'rgba(255,255,255,0.65)'};"
+                            class="absolute left-3 top-3 flex h-7 w-7 items-center justify-center rounded-full transition-opacity duration-150 {isSel ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}"
+                            style="background: {isSel ? 'var(--accent)' : 'rgba(12, 15, 22, 0.72)'}; color: {isSel ? 'var(--accent-on)' : '#fff'}; border: 1.5px solid {isSel ? 'var(--accent)' : 'rgba(255,255,255,0.68)'};"
                             aria-label="Select photograph"
                             aria-pressed={isSel}
                             on:click|stopPropagation={() => togglePhotoSelection(photo.id)}
@@ -857,29 +983,31 @@
                             {/if}
                         </button>
 
-                        <!-- Top-right Quiet Frosted Hover Actions -->
-                        <div class="absolute right-3 top-3 flex items-center gap-1.5 opacity-0 transition-opacity duration-200 group-hover:opacity-100">
+                        <!-- Top-right Quiet Hover Actions -->
+                        <div class="absolute right-3 top-3 flex items-center gap-1.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100">
+                            {#if photo.mediaType !== 'video'}
+                                <button
+                                    type="button"
+                                    class="flex h-8 w-8 items-center justify-center rounded-full bg-black/70 text-white transition-transform hover:scale-105 hover:bg-black/85"
+                                    title="Edit in Darkroom"
+                                    aria-label="Develop in Darkroom"
+                                    on:click|stopPropagation={(e) => openDarkroomWithHero(e, photo)}
+                                >
+                                    <Pencil size={13} />
+                                </button>
+                                <button
+                                    type="button"
+                                    class="flex h-8 w-8 items-center justify-center rounded-full bg-black/70 text-white transition-transform hover:scale-105 hover:bg-black/85"
+                                    title="Frame & Watermark"
+                                    aria-label="Open in Frame Atelier"
+                                    on:click|stopPropagation={() => dispatch('openAtelier', photo)}
+                                >
+                                    <Frame size={13} />
+                                </button>
+                            {/if}
                             <button
                                 type="button"
-                                class="flex h-8 w-8 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-md transition-transform hover:scale-105 hover:bg-black/70"
-                                title="Edit in Darkroom"
-                                aria-label="Develop in Darkroom"
-                                on:click|stopPropagation={(e) => openDarkroomWithHero(e, photo)}
-                            >
-                                <Pencil size={13} />
-                            </button>
-                            <button
-                                type="button"
-                                class="flex h-8 w-8 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-md transition-transform hover:scale-105 hover:bg-black/70"
-                                title="Frame & Watermark"
-                                aria-label="Open in Frame Atelier"
-                                on:click|stopPropagation={() => dispatch('openAtelier', photo)}
-                            >
-                                <Frame size={13} />
-                            </button>
-                            <button
-                                type="button"
-                                class="flex h-8 w-8 items-center justify-center rounded-full bg-black/50 backdrop-blur-md transition-transform hover:scale-105 hover:bg-black/70"
+                                class="flex h-8 w-8 items-center justify-center rounded-full bg-black/70 transition-transform hover:scale-105 hover:bg-black/85"
                                 style="color: {photo.isFavorite ? '#FF5E7E' : '#FFFFFF'};"
                                 title="Favorite"
                                 aria-label="Toggle Favorite"
@@ -890,115 +1018,126 @@
                         </div>
 
                         <!-- Bottom Whisper Hover Caption -->
-                        <div class="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 via-black/25 to-transparent px-4 pb-3 pt-10 opacity-0 transition-opacity duration-200 group-hover:opacity-100">
+                        <div class="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/30 to-transparent px-4 pb-3 pt-10 opacity-0 transition-opacity duration-150 group-hover:opacity-100">
                             <p class="truncate text-[13.5px] font-medium text-white">
                                 {rec?.title || photo.filename}
                             </p>
                             <p class="mt-0.5 truncate text-[11px] text-white/75">
-                                {rec ? `${rec.location} · ${rec.camera}` : `${photo.width} × ${photo.height}`}
+                                {exif.subtitle}
                             </p>
                         </div>
                     </article>
                 {/each}
             </div>
 
-        <!-- VIEW 2: MUSEUM WALL -->
+        <!-- VIEW 2: VIRTUALIZED MUSEUM WALL -->
         {:else if $galleryViewMode === 'wall'}
-            <div class="mx-auto grid max-w-6xl grid-cols-1 gap-10 py-2 md:grid-cols-2">
-                {#each visiblePhotos as photo, idx (photo.id)}
-                    {@const rec = getCuratedRecord(photo.id)}
-                    <article class="group flex flex-col">
-                        <button
-                            type="button"
-                            class="relative overflow-hidden rounded-[22px] p-6 text-left transition-transform duration-300 group-hover:-translate-y-0.5"
-                            style="background: var(--bg-elevated); box-shadow: var(--shadow-md);"
-                            on:click={() => dispatch('openDetail', photo)}
-                        >
-                            <div class="aspect-[4/3] w-full overflow-hidden rounded-xl bg-black/5">
-                                <img
-                                    src={getSrc(photo)}
-                                    alt={rec?.title || photo.filename}
-                                    loading="lazy"
-                                    class="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.02]"
-                                />
-                            </div>
-                        </button>
+            <div
+                class="mx-auto max-w-6xl py-2"
+                style="padding-top: {wallRange.topPadding}px; padding-bottom: {wallRange.bottomPadding}px;"
+            >
+                <div class="grid grid-cols-1 gap-10 md:grid-cols-2">
+                    {#each visibleWallPhotos as photo, i (photo.id)}
+                        {@const idx = wallRange.startIndex + i}
+                        {@const rec = getCuratedRecord(photo.id)}
+                        {@const exif = formatPhotoExif(photo, rec)}
+                        <article class="group flex flex-col" style="contain: layout style;">
+                            <button
+                                type="button"
+                                class="relative overflow-hidden rounded-[22px] p-6 text-left transition-transform duration-300 group-hover:-translate-y-0.5"
+                                style="background: var(--bg-elevated); box-shadow: var(--shadow-md);"
+                                on:click={() => dispatch('openDetail', photo)}
+                            >
+                                <div class="aspect-[4/3] w-full overflow-hidden rounded-xl bg-black/5">
+                                    <GridImage
+                                        path={photo.path}
+                                        overrideSrc={$editedPreviewCache[photo.id] ?? null}
+                                        alt={rec?.title || photo.filename}
+                                        fallbackLabel={photo.filename}
+                                        imgClass="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
+                                    />
+                                </div>
+                            </button>
 
-                        <div class="mt-3.5 flex items-baseline justify-between gap-4 px-2">
-                            <div class="min-w-0">
-                                <h3 class="truncate font-display text-[17px] font-normal" style="color: var(--text-primary);">
-                                    {rec?.title || photo.filename}
-                                </h3>
-                                <p class="mt-0.5 truncate text-xs" style="color: var(--text-tertiary);">
-                                    {String(idx + 1).padStart(2, '0')} · {rec ? `${rec.location} · ${rec.camera}` : photo.filename}
-                                </p>
+                            <div class="mt-3.5 flex items-baseline justify-between gap-4 px-2">
+                                <div class="min-w-0">
+                                    <h3 class="truncate font-display text-[17px] font-normal" style="color: var(--text-primary);">
+                                        {rec?.title || photo.filename}
+                                    </h3>
+                                    <p class="mt-0.5 truncate text-xs" style="color: var(--text-tertiary);">
+                                        {String(idx + 1).padStart(2, '0')} · {exif.subtitle}
+                                    </p>
+                                </div>
+                                <div class="flex shrink-0 items-center gap-1.5">
+                                    <button
+                                        type="button"
+                                        class="rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors"
+                                        style="background: var(--bg-surface); color: var(--text-primary);"
+                                        on:click={() => dispatch('openDarkroom', photo)}
+                                    >
+                                        Edit
+                                    </button>
+                                    <button
+                                        type="button"
+                                        class="rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors"
+                                        style="background: var(--accent-subtle); color: var(--accent-text);"
+                                        on:click={() => dispatch('openAtelier', photo)}
+                                    >
+                                        Frame
+                                    </button>
+                                </div>
                             </div>
-                            <div class="flex shrink-0 items-center gap-1.5">
-                                <button
-                                    type="button"
-                                    class="rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors"
-                                    style="background: var(--bg-surface); color: var(--text-primary);"
-                                    on:click={() => dispatch('openDarkroom', photo)}
-                                >
-                                    Edit
-                                </button>
-                                <button
-                                    type="button"
-                                    class="rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors"
-                                    style="background: var(--accent-subtle); color: var(--accent-text);"
-                                    on:click={() => dispatch('openAtelier', photo)}
-                                >
-                                    Frame
-                                </button>
-                            </div>
-                        </div>
-                    </article>
-                {/each}
+                        </article>
+                    {/each}
+                </div>
             </div>
 
-        <!-- VIEW 3: ANALOG CONTACT SHEET -->
+        <!-- VIEW 3: VIRTUALIZED ANALOG CONTACT SHEET -->
         {:else if $galleryViewMode === 'contact'}
             <div class="mx-auto max-w-7xl rounded-[28px] bg-[#121318] p-6 text-[#EDEBE5] shadow-2xl">
                 <div class="mb-5 flex items-center justify-between border-b border-white/10 pb-3 font-mono-tech text-[11px] uppercase tracking-[0.16em] text-white/55">
                     <span>Galleria Proof Sheet · 120 / 35mm</span>
                     <span>{visiblePhotos.length} Frames</span>
                 </div>
-                <div class="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-4">
-                    {#each visiblePhotos as photo, idx (photo.id)}
-                        {@const rec = getCuratedRecord(photo.id)}
-                        <div class="group flex flex-col">
-                            <div class="mb-1.5 flex items-center justify-between font-mono-tech text-[10px] text-[#7EB2FF]">
-                                <span>{String(idx + 1).padStart(2, '0')}A</span>
-                                <span class="text-white/45">{rec?.filmStock || 'RAW'}</span>
-                            </div>
-                            <button
-                                type="button"
-                                class="aspect-[3/2] overflow-hidden rounded-xl border border-white/10 bg-black transition-all group-hover:border-[#7EB2FF]/70"
-                                on:click={() => dispatch('openDetail', photo)}
-                            >
-                                <img
-                                    src={getSrc(photo)}
-                                    alt={rec?.title || photo.filename}
-                                    loading="lazy"
-                                    class="h-full w-full object-cover"
-                                />
-                            </button>
-                            <div class="mt-2 flex items-center justify-between text-[11px] text-white/75">
-                                <span class="truncate">{rec?.title || photo.filename}</span>
+                <div style="padding-top: {contactRange.topPadding}px; padding-bottom: {contactRange.bottomPadding}px;">
+                    <div class="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-4">
+                        {#each visibleContactPhotos as photo, i (photo.id)}
+                            {@const idx = contactRange.startIndex + i}
+                            {@const rec = getCuratedRecord(photo.id)}
+                            <div class="group flex flex-col" style="contain: layout style;">
+                                <div class="mb-1.5 flex items-center justify-between font-mono-tech text-[10px] text-[#7EB2FF]">
+                                    <span>{String(idx + 1).padStart(2, '0')}A</span>
+                                    <span class="text-white/45">{rec?.filmStock || photo.source || 'RAW'}</span>
+                                </div>
                                 <button
                                     type="button"
-                                    class="ml-2 shrink-0 text-[10px] text-[#A8CCFF] hover:underline"
-                                    on:click={() => dispatch('openDarkroom', photo)}
+                                    class="aspect-[3/2] overflow-hidden rounded-xl border border-white/10 bg-black transition-colors group-hover:border-[#7EB2FF]/70"
+                                    on:click={() => dispatch('openDetail', photo)}
                                 >
-                                    Edit
+                                    <GridImage
+                                        path={photo.path}
+                                        overrideSrc={$editedPreviewCache[photo.id] ?? null}
+                                        alt={rec?.title || photo.filename}
+                                        fallbackLabel={photo.filename}
+                                    />
                                 </button>
+                                <div class="mt-2 flex items-center justify-between text-[11px] text-white/75">
+                                    <span class="truncate">{rec?.title || photo.filename}</span>
+                                    <button
+                                        type="button"
+                                        class="ml-2 shrink-0 text-[10px] text-[#A8CCFF] hover:underline"
+                                        on:click={() => dispatch('openDarkroom', photo)}
+                                    >
+                                        Edit
+                                    </button>
+                                </div>
                             </div>
-                        </div>
-                    {/each}
+                        {/each}
+                    </div>
                 </div>
             </div>
 
-        <!-- VIEW 4: PRO METADATA LIST -->
+        <!-- VIEW 4: VIRTUALIZED PRO METADATA LIST -->
         {:else}
             <div class="mx-auto max-w-6xl overflow-x-auto rounded-3xl" style="background: var(--bg-elevated); box-shadow: var(--shadow-sm);">
                 <table class="w-full min-w-[640px] border-collapse text-left text-xs">
@@ -1012,8 +1151,12 @@
                         </tr>
                     </thead>
                     <tbody>
-                        {#each visiblePhotos as photo (photo.id)}
+                        {#if listRange.topPadding > 0}
+                            <tr aria-hidden="true"><td colspan="5" style="height: {listRange.topPadding}px; padding: 0;" /></tr>
+                        {/if}
+                        {#each visibleListPhotos as photo (photo.id)}
                             {@const rec = getCuratedRecord(photo.id)}
+                            {@const exif = formatPhotoExif(photo, rec)}
                             {@const rating = $photoRatings[photo.id] ?? 0}
                             {@const flag = $photoFlags[photo.id] ?? 'none'}
                             <tr class="border-b transition-colors hover:bg-black/[0.025] dark:hover:bg-white/[0.025]" style="border-color: var(--border-subtle);">
@@ -1023,27 +1166,29 @@
                                         class="flex items-center gap-3.5 text-left"
                                         on:click={() => dispatch('openDetail', photo)}
                                     >
-                                        <img
-                                            src={getSrc(photo)}
-                                            alt={rec?.title || photo.filename}
-                                            class="h-11 w-14 shrink-0 rounded-xl object-cover"
-                                        />
-                                        <div>
-                                            <div class="text-[13px] font-medium" style="color: var(--text-primary);">
+                                        <div class="h-11 w-14 shrink-0 overflow-hidden rounded-xl">
+                                            <GridImage
+                                                path={photo.path}
+                                                overrideSrc={$editedPreviewCache[photo.id] ?? null}
+                                                alt={rec?.title || photo.filename}
+                                            />
+                                        </div>
+                                        <div class="min-w-0 max-w-[220px]">
+                                            <div class="truncate text-[13px] font-medium" style="color: var(--text-primary);">
                                                 {rec?.title || photo.filename}
                                             </div>
-                                            <div class="text-[11px]" style="color: var(--text-tertiary);">
-                                                {rec?.location || photo.folderRel}
+                                            <div class="truncate text-[11px]" style="color: var(--text-tertiary);">
+                                                {rec?.location || photo.source || photo.folderRel || 'Archive'}
                                             </div>
                                         </div>
                                     </button>
                                 </td>
                                 <td class="px-3 py-3" style="color: var(--text-secondary);">
-                                    <div>{rec?.camera || '—'}</div>
-                                    <div class="text-[11px]" style="color: var(--text-tertiary);">{rec?.lens || ''}</div>
+                                    <div>{exif.camera}</div>
+                                    <div class="text-[11px]" style="color: var(--text-tertiary);">{exif.lens !== '—' ? exif.lens : ''}</div>
                                 </td>
                                 <td class="font-mono-tech px-3 py-3 text-[11px]" style="color: var(--text-secondary);">
-                                    {rec ? `${rec.focalLength} · ${rec.aperture} · ${rec.shutterSpeed}` : '—'}
+                                    {exif.exposure}
                                 </td>
                                 <td class="px-3 py-3">
                                     <div class="flex items-center gap-1">
@@ -1093,6 +1238,9 @@
                                 </td>
                             </tr>
                         {/each}
+                        {#if listRange.bottomPadding > 0}
+                            <tr aria-hidden="true"><td colspan="5" style="height: {listRange.bottomPadding}px; padding: 0;" /></tr>
+                        {/if}
                     </tbody>
                 </table>
             </div>
@@ -1100,11 +1248,11 @@
         </div>
     </div>
 
-    <!-- Floating Multi-Select Action Pill (only appears when selecting photos) -->
+    <!-- Floating Multi-Select Action Pill -->
     {#if selectedCount > 0}
         <div
-            class="fixed bottom-20 left-1/2 z-[125] flex -translate-x-1/2 items-center gap-2 rounded-full border px-4 py-2 backdrop-blur-2xl"
-            style="background: var(--m3-pill-bg); border-color: var(--border-subtle); box-shadow: var(--m3-pill-shadow);"
+            class="fixed bottom-20 left-1/2 z-[125] flex -translate-x-1/2 items-center gap-2 rounded-full border px-4 py-2"
+            style="background: var(--bg-glass-strong); border-color: var(--border-subtle); box-shadow: var(--m3-pill-shadow);"
         >
             <span class="text-xs font-semibold tabular-nums" style="color: var(--text-primary);">
                 {selectedCount} selected

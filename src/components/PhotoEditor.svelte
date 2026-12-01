@@ -57,11 +57,13 @@
         clearHistory,
     } from '../lib/editor/historyStore';
     import { safeJsonParse } from '../lib/security/sanitize';
+    import { getCenteredWindow, formatPhotoExif } from '../lib/virtualGrid';
 
     import EditingSidebar from '../lib/editing/EditingSidebar.svelte';
     import CropOverlay from '../lib/editing/CropOverlay.svelte';
     import MaskingOverlay from '../lib/editing/MaskingOverlay.svelte';
     import ExportDialog from '../lib/editing/ExportDialog.svelte';
+    import GridImage from './GridImage.svelte';
 
     import {
         ArrowLeft,
@@ -119,6 +121,7 @@
     let brushCursor = { x: 0, y: 0, visible: false };
 
     let isLoading = true;
+    let loadError = false;
     let autoEnhancing = false;
     let isSaving = false;
     let isExporting = false;
@@ -147,7 +150,11 @@
     let heroStyle = '';
 
     $: rec = getCuratedRecord(photo.id);
+    $: exifInfo = formatPhotoExif(photo, rec);
     $: photoSrc = convertFileSource(photo.path);
+    $: activePhotoIdx = Math.max(0, $photos.findIndex((p) => p.id === photo.id));
+    $: filmstripWindow = getCenteredWindow($photos.length, activePhotoIdx, 35);
+    $: filmstripPhotos = $photos.slice(filmstripWindow.start, filmstripWindow.end);
     $: selectedMask = adjustments.masks.find((m) => m.id === selectedMaskId) ?? null;
     $: isBrushActive = activeTool === 'mask' && selectedMask?.type === 'brush';
     $: if (photo && photo.id !== currentPhotoId) {
@@ -198,6 +205,7 @@
     async function initForPhoto(target: Photo) {
         const myInit = ++initSeq;
         isLoading = true;
+        loadError = false;
         compareMode = 'off';
         activeTool = 'adjust';
         selectedMaskId = null;
@@ -244,12 +252,17 @@
             if (webglRenderer && origCanvasEl && origCanvasEl.width > 0) {
                 webglRenderer.uploadSource(origCanvasEl);
             }
-            await runDevelopRender(false);
+            const ok = await runDevelopRender(false);
             if (myInit !== initSeq) return;
-            runHeroEntryAnimation(target.id);
+            if (!ok) {
+                loadError = true;
+            } else {
+                runHeroEntryAnimation(target.id);
+            }
         } catch (err) {
             if (myInit !== initSeq) return;
             console.error('Failed to open photo in Darkroom:', err);
+            loadError = true;
             pushToast('Could not initialize Darkroom source', 'error');
         } finally {
             if (myInit === initSeq) {
@@ -328,8 +341,8 @@
         ctx.putImageData(new ImageData(new Uint8ClampedArray(overlay), w, h), 0, 0);
     }
 
-    async function runDevelopRender(draft = false, stateOverride?: AdjustmentState) {
-        if (!photo || !canvasEl) return;
+    async function runDevelopRender(draft = false, stateOverride?: AdjustmentState): Promise<boolean> {
+        if (!photo || !canvasEl) return false;
         const mySeq = ++renderSeq;
         const effectiveAdj = stateOverride ?? previewAdjustments ?? adjustments;
         const applyCrop = activeTool !== 'crop';
@@ -347,7 +360,7 @@
                 showShadowClipping,
                 showHighlightClipping,
             );
-            if (ok) return;
+            if (ok) return true;
         }
 
         const res = await processImage(photo.path, effectiveAdj, draft, draft ? 900 : 1600, {
@@ -355,8 +368,10 @@
             applyCrop,
         });
         // Discard stale frames if a newer render request superseded this one
-        if (mySeq !== renderSeq || !res.imageData || !canvasEl) return;
+        if (mySeq !== renderSeq || !canvasEl) return true;
+        if (!res.imageData) return false;
 
+        loadError = false;
         lastRenderedW = res.imageData.width;
         lastRenderedH = res.imageData.height;
         lastRenderedRgba = new Uint8ClampedArray(res.imageData.data);
@@ -381,6 +396,7 @@
             histogram = res.histogram;
         }
         renderRubylithCanvas();
+        return true;
     }
 
     function repaintClippingOverlayOnly() {
@@ -970,7 +986,7 @@
                     {rec?.title || photo.filename}
                 </p>
                 <p class="hidden truncate text-[11px] sm:block" style="color: var(--text-tertiary);">
-                    {rec ? `${rec.camera} · ${rec.focalLength} ${rec.aperture}` : photo.filename}
+                    {exifInfo.subtitle}
                 </p>
             </div>
         </div>
@@ -1096,8 +1112,8 @@
                             on:pointerdown={handleCanvasPointerDown}
                             on:dblclick={handleCanvasDblClick}
                             on:wheel={handleCanvasWheel}
-                            class="block max-h-[34vh] max-w-full sm:max-h-[42vh] lg:max-h-[calc(100vh-174px)]"
-                            style="cursor: {panningLoupe ? 'grabbing' : (spaceHeld || (activeTool === 'adjust' && loupe.zoom > 1.01)) ? 'grab' : activeTool === 'heal' || activeTool === 'lensblur' ? 'crosshair' : isBrushActive ? 'none' : 'default'}; opacity: {compareMode === 'original' ? 0 : 1};"
+                            class="block max-h-[46vh] max-w-full sm:max-h-[52vh] lg:max-h-[calc(100vh-174px)]"
+                            style="cursor: {panningLoupe ? 'grabbing' : (spaceHeld || (activeTool === 'adjust' && loupe.zoom > 1.01)) ? 'grab' : activeTool === 'heal' || activeTool === 'lensblur' ? 'crosshair' : isBrushActive ? 'none' : 'default'}; opacity: {compareMode === 'original' || loadError ? 0 : 1};"
                         />
 
                         <!-- Rubylith Mask Coverage Overlay (O key) -->
@@ -1298,28 +1314,45 @@
 
                 {#if isLoading}
                     <div class="pointer-events-none absolute inset-0 flex items-center justify-center">
-                        <span class="rounded-full bg-black/70 px-4 py-2 text-xs text-white backdrop-blur-md">
+                        <span class="rounded-full bg-black/80 px-4 py-2 text-xs text-white">
                             Opening Darkroom…
                         </span>
+                    </div>
+                {:else if loadError}
+                    <div class="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center">
+                        <p class="text-sm font-medium" style="color: var(--text-primary);">
+                            Unable to decode photograph
+                        </p>
+                        <p class="max-w-xs text-xs" style="color: var(--text-tertiary);">
+                            Check that “{photo.filename}” is still accessible on disk or try another photo from the filmstrip.
+                        </p>
+                        <button
+                            type="button"
+                            class="rounded-full px-4 py-1.5 text-xs font-semibold"
+                            style="background: var(--accent); color: var(--accent-on);"
+                            on:click={() => initForPhoto(photo)}
+                        >
+                            Retry Decode
+                        </button>
                     </div>
                 {/if}
             </div>
 
-            <!-- Sleek Rounded Bottom Filmstrip -->
+            <!-- Windowed Rounded Bottom Filmstrip (bounded to <= 35 thumbnails for 120fps) -->
             <div class="hidden h-14 shrink-0 items-center justify-center gap-2 overflow-x-auto px-3 py-1 sm:flex lg:h-16">
-                {#each $photos as item (item.id)}
+                {#each filmstripPhotos as item (item.id)}
                     {@const isCurr = item.id === photo.id}
                     <button
                         type="button"
-                        class="relative h-12 w-16 shrink-0 overflow-hidden rounded-xl transition-all duration-200"
+                        class="relative h-12 w-16 shrink-0 overflow-hidden rounded-xl transition-transform duration-150"
                         style="box-shadow: {isCurr ? '0 0 0 2.5px var(--accent)' : 'none'}; opacity: {isCurr ? 1 : 0.55}; transform: {isCurr ? 'scale(1.04)' : 'scale(1)'};"
                         title={item.filename}
                         on:click={() => dispatch('selectPhoto', item)}
                     >
-                        <img
-                            src={$editedPreviewCache[item.id] || convertFileSource(item.path)}
+                        <GridImage
+                            path={item.path}
+                            overrideSrc={$editedPreviewCache[item.id] ?? null}
                             alt={item.filename}
-                            class="h-full w-full object-cover"
                         />
                     </button>
                 {/each}

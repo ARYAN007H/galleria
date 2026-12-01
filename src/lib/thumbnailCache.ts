@@ -5,8 +5,8 @@
  */
 import { LRUCache } from './lruCache'
 
-/** Max thumbnails kept decoded in memory */
-const THUMB_CACHE_SIZE = 300
+/** Max thumbnails kept cached in memory */
+const THUMB_CACHE_SIZE = 600
 
 /** Shared LRU instance — import this from any component */
 export const thumbnailLRU = new LRUCache<string, string>(THUMB_CACHE_SIZE)
