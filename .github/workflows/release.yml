@@ -197,4 +197,6 @@ jobs:
             sleep 10
           done
           ls -la android/app/build/outputs/apk/release/
-          gh release upload "${{ github.ref_name }}" android/app/build/outputs/apk/release/*.apk --clobber
+          apk="Galleria.Expressive_${GITHUB_REF_NAME#v}_universal.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "$apk"
+          gh release upload "${{ github.ref_name }}" "$apk" --clobber
