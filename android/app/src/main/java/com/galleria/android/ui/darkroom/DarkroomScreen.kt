@@ -12,12 +12,10 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
@@ -38,7 +36,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Redo
@@ -46,19 +43,39 @@ import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.BlurCircular
+import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.Brightness2
+import androidx.compose.material.icons.rounded.Brightness7
+import androidx.compose.material.icons.rounded.BrightnessHigh
+import androidx.compose.material.icons.rounded.BrightnessLow
+import androidx.compose.material.icons.rounded.CloudQueue
+import androidx.compose.material.icons.rounded.Colorize
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Details
+import androidx.compose.material.icons.rounded.FilterVintage
 import androidx.compose.material.icons.rounded.Flip
+import androidx.compose.material.icons.rounded.Grain
+import androidx.compose.material.icons.rounded.LensBlur
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.RotateRight
 import androidx.compose.material.icons.rounded.SaveAlt
+import androidx.compose.material.icons.rounded.ScatterPlot
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Texture
+import androidx.compose.material.icons.rounded.Thermostat
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Vignette
+import androidx.compose.material.icons.rounded.WaterDrop
+import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -89,16 +106,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -108,7 +122,6 @@ import com.galleria.android.data.mediastore.MediaStoreRepository
 import com.galleria.android.data.model.BuiltInRecipes
 import com.galleria.android.data.model.DevCrop
 import com.galleria.android.data.model.DevCropGeometry
-import com.galleria.android.data.model.DevCropRect
 import com.galleria.android.data.model.DevCurve
 import com.galleria.android.data.model.DevHsl
 import com.galleria.android.data.model.DevMask
@@ -120,20 +133,22 @@ import com.galleria.android.data.model.FilmRecipe
 import com.galleria.android.engine.DevelopSessionController
 import com.galleria.android.engine.ExportOptions
 import com.galleria.android.engine.HistogramData
-import com.galleria.android.ui.theme.DarkroomTokens
 import com.galleria.android.ui.theme.GalleriaMonoFont
+import com.galleria.android.ui.theme.GalleriaTokens
+import com.galleria.android.ui.theme.LocalGalleriaTokens
+import com.galleria.android.ui.theme.studioTokensFor
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Consolidated 5-tab mobile darkroom navigation — all 5 tabs sit cleanly on screen without
- * horizontal scrolling, and each tab exposes vertically scrollable multi-slider panels so
- * multiple parameters stay visible and accessible simultaneously.
+ * 5-tab Studio Darkroom navigation:
+ * - Every tab pairs an Apple Photos-style circular parameter carousel with a Leica-inspired
+ *   mechanical Tactile Horizontal Dial Picker so there is zero vertical-scroll conflict.
+ * - Fully adapts to Light and Dark studio modes while preserving optically neutral backdrops.
  */
 enum class DarkroomTab(val label: String, val icon: ImageVector) {
     LOOKS("Looks", Icons.Rounded.AutoAwesome),
@@ -147,7 +162,6 @@ private data class RenderRequest(
     val settings: DevelopSettings,
     val draft: Boolean,
     val applyCrop: Boolean,
-    val seq: Long = 0L,
 )
 
 private val HslBandMeta = listOf(
@@ -164,7 +178,7 @@ private val HslBandMeta = listOf(
 private val TempGradient = listOf(
     Color(0xFF4D94FF),
     Color(0xFF9EC5FF),
-    Color(0xFF3A3E4A),
+    Color(0xFF7B8090),
     Color(0xFFFFD08A),
     Color(0xFFFF9A3C),
 )
@@ -172,15 +186,15 @@ private val TempGradient = listOf(
 private val TintGradient = listOf(
     Color(0xFF48C774),
     Color(0xFF9DE6B3),
-    Color(0xFF3A3E4A),
+    Color(0xFF7B8090),
     Color(0xFFF49BD6),
     Color(0xFFE84DB8),
 )
 
 private val SaturationGradient = listOf(
-    Color(0xFF5B606E),
-    Color(0xFF7B859A),
-    Color(0xFF66B2FF),
+    Color(0xFF727887),
+    Color(0xFF8C97AB),
+    Color(0xFF5FA8FF),
     Color(0xFFFF8F52),
 )
 
@@ -202,7 +216,8 @@ fun DarkroomScreen(
     onShareIntent: (Intent) -> Unit,
     onClose: () -> Unit,
 ) {
-    val haptic = LocalHapticFeedback.current
+    val tokens = studioTokensFor(LocalGalleriaTokens.current)
+    val view = LocalView.current
     val scope = rememberCoroutineScope()
     val controller = remember { DevelopSessionController() }
 
@@ -221,48 +236,69 @@ fun DarkroomScreen(
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showSaveRecipeDialog by remember { mutableStateOf(false) }
     var customRecipeName by remember { mutableStateOf("") }
-    var drawerExpanded by remember { mutableStateOf(false) }
 
-    // Canvas zoom/pan state
-    var zoomScale by remember { mutableFloatStateOf(1f) }
+    // Canvas zoom / pan state (smooth spring on double-tap)
+    var targetZoom by remember { mutableFloatStateOf(1f) }
+    var isPinching by remember { mutableStateOf(false) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
+    val animatedZoom by animateFloatAsState(
+        targetValue = targetZoom,
+        animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMedium),
+        label = "darkroomZoom",
+    )
+    val effectiveZoom = if (isPinching) targetZoom else animatedZoom
 
-    // Consolidated 5-tab navigation + sub-modes
+    // Navigation & active parameter states
     var activeTab by remember { mutableStateOf(DarkroomTab.TONE) }
-    var toneSubMode by remember { mutableIntStateOf(0) } // 0 = Adjust sliders, 1 = Curve
-    var colorSubMode by remember { mutableIntStateOf(0) } // 0 = HSL, 1 = Grading
-    var cropSubMode by remember { mutableIntStateOf(0) } // 0 = Crop, 1 = Masks
-    var activeAspect by remember { mutableStateOf("free") }
-    var curveChannel by remember { mutableIntStateOf(0) }
+    var toneSubMode by remember { mutableIntStateOf(0) } // 0 = Adjust Dial, 1 = Curve
+    var selectedToneParam by remember { mutableStateOf("exposure") }
+    var colorSubMode by remember { mutableIntStateOf(0) } // 0 = HSL Mixer, 1 = Grading Wheels
     var hslBandIndex by remember { mutableIntStateOf(0) }
+    var hslChannelMode by remember { mutableIntStateOf(0) } // 0 = Hue, 1 = Sat, 2 = Lum
     var gradeZone by remember { mutableIntStateOf(0) }
+    var selectedDetailParam by remember { mutableStateOf("texture") }
+    var cropSubMode by remember { mutableIntStateOf(0) } // 0 = Crop & Straighten, 1 = Local Masks
+    var activeAspect by remember { mutableStateOf("free") }
+    var aspectPortrait by remember { mutableStateOf(false) }
+    var isStraightening by remember { mutableStateOf(false) }
+    var curveChannel by remember { mutableIntStateOf(0) }
     var activeMaskId by remember { mutableStateOf<Long?>(null) }
+    var selectedMaskParam by remember { mutableStateOf("exposure") }
     var activeRecipe by remember { mutableStateOf<FilmRecipe?>(null) }
     var recipeAmount by remember { mutableFloatStateOf(100f) }
 
-    // Conflated render pipeline: always processes the newest slider position without stacking jobs
-    var renderSeq by remember { mutableStateOf(0L) }
-    val renderRequests = remember(photoUri) { MutableStateFlow<RenderRequest?>(null) }
-    val shouldApplyCrop = !(activeTab == DarkroomTab.CROP && cropSubMode == 0)
+    val inCropMode = activeTab == DarkroomTab.CROP && cropSubMode == 0
+    val inMaskEditMode = activeTab == DarkroomTab.CROP && cropSubMode == 1
+    val shouldApplyCrop = !inCropMode
+
+    // Single-worker CONFLATED render channel: finishes each fast 480px draft frame cleanly
+    // without cancelling mid-JNI-call, eliminating scrubbing hitching & frame jumps!
+    val renderChannel = remember(photoUri) { Channel<RenderRequest>(Channel.CONFLATED) }
 
     fun pushRender(target: DevelopSettings, draft: Boolean, applyCrop: Boolean = shouldApplyCrop) {
-        renderSeq += 1L
-        renderRequests.value = RenderRequest(
-            settings = target,
-            draft = draft,
-            applyCrop = applyCrop,
-            seq = renderSeq,
+        renderChannel.trySend(
+            RenderRequest(
+                settings = target,
+                draft = draft,
+                applyCrop = applyCrop,
+            ),
         )
     }
 
-    fun updateSettings(next: DevelopSettings, commitToUndo: Boolean = false) {
+    fun updateSettings(
+        next: DevelopSettings,
+        commitToUndo: Boolean = false,
+        skipRender: Boolean = false,
+    ) {
         if (commitToUndo && next != settings) {
             undoStack.add(settings)
             if (undoStack.size > 40) undoStack.removeAt(0)
             redoStack.clear()
         }
         settings = next
-        pushRender(next, draft = !commitToUndo)
+        if (!skipRender) {
+            pushRender(next, draft = !commitToUndo)
+        }
         if (commitToUndo) onSettingsSaved(next)
     }
 
@@ -271,16 +307,20 @@ fun DarkroomScreen(
         onSettingsSaved(settings)
     }
 
-    // Dedicated conflated collector -> silky 60fps scrubbing & zero histogram flicker
+    // Single-worker frame loop: zero cancellation thrash
     LaunchedEffect(photoUri, isEngineReady) {
         if (!isEngineReady) return@LaunchedEffect
-        renderRequests.collectLatest { req ->
-            if (req == null) return@collectLatest
-            if (!req.draft) delay(48)
+        for (firstReq in renderChannel) {
+            var req = firstReq
+            if (!req.draft) {
+                delay(55)
+                // If a newer draft or final request arrived while settling, supersede it immediately
+                renderChannel.tryReceive().getOrNull()?.let { newer -> req = newer }
+            }
             val frame = controller.renderPreview(
                 settings = req.settings,
                 draft = req.draft,
-                maxEdge = if (req.draft) 680 else 1560,
+                maxEdge = if (req.draft) 480 else 1440,
                 applyCrop = req.applyCrop,
             )
             if (frame != null) {
@@ -306,7 +346,12 @@ fun DarkroomScreen(
         pushRender(settings, draft = false, applyCrop = true)
     }
 
+    // Re-render cleanly when entering/leaving Crop mode, and reset zoom so handles align 1:1
     LaunchedEffect(activeTab, cropSubMode) {
+        if (inCropMode || inMaskEditMode) {
+            targetZoom = 1f
+            panOffset = Offset.Zero
+        }
         if (isEngineReady) {
             pushRender(settings, draft = false, applyCrop = shouldApplyCrop)
         }
@@ -314,25 +359,35 @@ fun DarkroomScreen(
 
     DisposableEffect(Unit) {
         onDispose {
+            renderChannel.close()
             onSettingsSaved(settings)
             controller.unload()
         }
     }
 
-    val canvasWeight by animateFloatAsState(
-        targetValue = if (drawerExpanded) 0.42f else 0.54f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "darkroomCanvasWeight",
-    )
+    // Canvas backdrop: optically neutral charcoal in dark mode, neutral museum slate in light mode
+    val stageBackdrop = if (tokens.isDark) Color(0xFF07080B) else Color(0xFFE6E9EF)
+    val activeBitmap = if (showOriginal) originalBitmap else (renderedBitmap ?: originalBitmap)
+    val bmpWidth = activeBitmap?.width ?: originalBitmap?.width ?: 1
+    val bmpHeight = activeBitmap?.height ?: originalBitmap?.height ?: 1
+    val imgAspect = (bmpWidth.toFloat() / bmpHeight.toFloat().coerceAtLeast(1f)).coerceAtLeast(0.1f)
+
+    // Smooth GPU rotation & auto-inscribed scale while in Crop mode for 120fps Straighten feel
+    val liveStraightenAngle = if (inCropMode && !showOriginal) settings.crop.geometry.angle else 0f
+    val liveStraightenScale = if (inCropMode && !showOriginal && abs(liveStraightenAngle) > 0.05f) {
+        CropMath.inscribedRotationScale(liveStraightenAngle, imgAspect)
+    } else {
+        1f
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(DarkroomTokens.bgBase)
+            .background(tokens.bgBase)
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        // 1. Compact, Unclipped Top Studio Bar (fits comfortably on 360dp+ phones)
+        // 1. Compact, Theme-Adaptive Top Studio Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -348,7 +403,8 @@ fun DarkroomScreen(
                 StudioIconPill(
                     icon = Icons.AutoMirrored.Rounded.ArrowBack,
                     contentDescription = "Done",
-                    tint = DarkroomTokens.textPrimary,
+                    tint = tokens.textPrimary,
+                    tokens = tokens,
                     onClick = {
                         onSettingsSaved(settings)
                         onClose()
@@ -358,8 +414,8 @@ fun DarkroomScreen(
                     modifier = Modifier
                         .height(36.dp)
                         .clip(RoundedCornerShape(18.dp))
-                        .background(DarkroomTokens.bgElevated)
-                        .border(1.dp, DarkroomTokens.borderSubtle, RoundedCornerShape(18.dp))
+                        .background(tokens.bgElevated)
+                        .border(1.dp, tokens.borderSubtle, RoundedCornerShape(18.dp))
                         .padding(horizontal = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -368,7 +424,6 @@ fun DarkroomScreen(
                             .size(32.dp)
                             .clip(CircleShape)
                             .clickable(enabled = undoStack.isNotEmpty()) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 redoStack.add(settings)
                                 val prev = undoStack.removeAt(undoStack.lastIndex)
                                 settings = prev
@@ -380,7 +435,7 @@ fun DarkroomScreen(
                         Icon(
                             Icons.AutoMirrored.Rounded.Undo,
                             contentDescription = "Undo",
-                            tint = if (undoStack.isNotEmpty()) DarkroomTokens.textPrimary else DarkroomTokens.textTertiary.copy(alpha = 0.5f),
+                            tint = if (undoStack.isNotEmpty()) tokens.textPrimary else tokens.textTertiary.copy(alpha = 0.45f),
                             modifier = Modifier.size(18.dp),
                         )
                     }
@@ -389,7 +444,6 @@ fun DarkroomScreen(
                             .size(32.dp)
                             .clip(CircleShape)
                             .clickable(enabled = redoStack.isNotEmpty()) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 undoStack.add(settings)
                                 val next = redoStack.removeAt(redoStack.lastIndex)
                                 settings = next
@@ -401,7 +455,7 @@ fun DarkroomScreen(
                         Icon(
                             Icons.AutoMirrored.Rounded.Redo,
                             contentDescription = "Redo",
-                            tint = if (redoStack.isNotEmpty()) DarkroomTokens.textPrimary else DarkroomTokens.textTertiary.copy(alpha = 0.5f),
+                            tint = if (redoStack.isNotEmpty()) tokens.textPrimary else tokens.textTertiary.copy(alpha = 0.45f),
                             modifier = Modifier.size(18.dp),
                         )
                     }
@@ -415,16 +469,18 @@ fun DarkroomScreen(
                 StudioIconPill(
                     icon = Icons.Rounded.BarChart,
                     contentDescription = "Toggle histogram",
-                    tint = if (showHistogram) DarkroomTokens.accent else DarkroomTokens.textSecondary,
+                    tint = if (showHistogram) tokens.accent else tokens.textSecondary,
                     active = showHistogram,
+                    tokens = tokens,
                     onClick = { showHistogram = !showHistogram },
                 )
                 StudioIconPill(
                     icon = Icons.Rounded.AutoFixHigh,
                     contentDescription = "Auto enhance",
-                    tint = DarkroomTokens.textPrimary,
+                    tint = tokens.textPrimary,
+                    tokens = tokens,
                     onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        performDialHaptic(view, DialHapticEvent.ZERO_DETENT)
                         scope.launch {
                             val enhanced = controller.autoEnhance(settings)
                             updateSettings(enhanced, commitToUndo = true)
@@ -435,25 +491,26 @@ fun DarkroomScreen(
                     StudioIconPill(
                         icon = Icons.Rounded.MoreVert,
                         contentDescription = "More tools",
-                        tint = DarkroomTokens.textSecondary,
+                        tint = tokens.textSecondary,
+                        tokens = tokens,
                         onClick = { showOverflowMenu = true },
                     )
                     DropdownMenu(
                         expanded = showOverflowMenu,
                         onDismissRequest = { showOverflowMenu = false },
-                        modifier = Modifier.background(DarkroomTokens.bgElevated),
+                        modifier = Modifier.background(tokens.bgElevated),
                     ) {
                         DropdownMenuItem(
-                            text = { Text("Copy Recipe", color = DarkroomTokens.textPrimary) },
-                            leadingIcon = { Icon(Icons.Rounded.ContentCopy, null, tint = DarkroomTokens.textSecondary) },
+                            text = { Text("Copy Recipe", color = tokens.textPrimary) },
+                            leadingIcon = { Icon(Icons.Rounded.ContentCopy, null, tint = tokens.textSecondary) },
                             onClick = {
                                 showOverflowMenu = false
                                 onCopyRecipe(settings)
                             },
                         )
                         DropdownMenuItem(
-                            text = { Text("Save as Custom Recipe", color = DarkroomTokens.textPrimary) },
-                            leadingIcon = { Icon(Icons.Rounded.BookmarkAdd, null, tint = DarkroomTokens.textSecondary) },
+                            text = { Text("Save as Custom Recipe", color = tokens.textPrimary) },
+                            leadingIcon = { Icon(Icons.Rounded.BookmarkAdd, null, tint = tokens.textSecondary) },
                             onClick = {
                                 showOverflowMenu = false
                                 showSaveRecipeDialog = true
@@ -463,7 +520,7 @@ fun DarkroomScreen(
                             text = {
                                 Text(
                                     "Reset All Edits",
-                                    color = if (settings.isModified) DarkroomTokens.danger else DarkroomTokens.textTertiary,
+                                    color = if (settings.isModified) tokens.danger else tokens.textTertiary,
                                 )
                             },
                             enabled = settings.isModified,
@@ -471,26 +528,27 @@ fun DarkroomScreen(
                                 Icon(
                                     Icons.Rounded.RestartAlt,
                                     null,
-                                    tint = if (settings.isModified) DarkroomTokens.danger else DarkroomTokens.textTertiary,
+                                    tint = if (settings.isModified) tokens.danger else tokens.textTertiary,
                                 )
                             },
                             onClick = {
                                 showOverflowMenu = false
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                performDialHaptic(view, DialHapticEvent.ZERO_DETENT)
                                 updateSettings(DevelopSettings.DEFAULT, commitToUndo = true)
                                 activeRecipe = null
                                 activeAspect = "free"
+                                aspectPortrait = false
                             },
                         )
                     }
                 }
 
-                // Always-visible Export pill
+                // Crisp single-line Export pill
                 Box(
                     modifier = Modifier
                         .height(36.dp)
                         .clip(RoundedCornerShape(18.dp))
-                        .background(DarkroomTokens.accent)
+                        .background(tokens.accent)
                         .clickable { showExportSheet = true }
                         .padding(horizontal = 14.dp),
                     contentAlignment = Alignment.Center,
@@ -498,30 +556,35 @@ fun DarkroomScreen(
                     Text(
                         text = "Export",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = DarkroomTokens.accentOn,
+                        color = tokens.accentOn,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
         }
 
-        // 2. Photo-First Live Canvas Stage
-        val inMaskEditMode = activeTab == DarkroomTab.CROP && cropSubMode == 1
+        // 2. Hero Live Photograph Canvas Stage
+        val gesturesBlockedByOverlay = inCropMode || inMaskEditMode
+        val stagePaddingDp = if (gesturesBlockedByOverlay) 16f else 6f
+
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(canvasWeight)
+                .weight(1f)
                 .padding(horizontal = 10.dp, vertical = 4.dp)
                 .clip(RoundedCornerShape(18.dp))
-                .background(Color(0xFF07080A))
-                .pointerInput(inMaskEditMode) {
-                    if (!inMaskEditMode) {
+                .background(stageBackdrop)
+                .pointerInput(gesturesBlockedByOverlay) {
+                    if (!gesturesBlockedByOverlay) {
                         detectTapGestures(
                             onDoubleTap = {
-                                if (zoomScale > 1.15f) {
-                                    zoomScale = 1f
+                                isPinching = false
+                                if (targetZoom > 1.15f) {
+                                    targetZoom = 1f
                                     panOffset = Offset.Zero
                                 } else {
-                                    zoomScale = 2.4f
+                                    targetZoom = 2.4f
                                 }
                             },
                             onPress = {
@@ -536,11 +599,12 @@ fun DarkroomScreen(
                         )
                     }
                 }
-                .pointerInput(inMaskEditMode) {
-                    if (!inMaskEditMode) {
+                .pointerInput(gesturesBlockedByOverlay) {
+                    if (!gesturesBlockedByOverlay) {
                         detectTransformGestures { _, pan, zoom, _ ->
-                            val next = (zoomScale * zoom).coerceIn(1f, 6f)
-                            zoomScale = next
+                            isPinching = true
+                            val next = (targetZoom * zoom).coerceIn(1f, 6f)
+                            targetZoom = next
                             if (next > 1.02f) {
                                 val maxX = (size.width * (next - 1f)) / 2f
                                 val maxY = (size.height * (next - 1f)) / 2f
@@ -556,7 +620,6 @@ fun DarkroomScreen(
                 },
             contentAlignment = Alignment.Center,
         ) {
-            val activeBitmap = if (showOriginal) originalBitmap else (renderedBitmap ?: originalBitmap)
             if (activeBitmap != null) {
                 Image(
                     bitmap = activeBitmap.asImageBitmap(),
@@ -564,27 +627,37 @@ fun DarkroomScreen(
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxSize()
+                        .padding(stagePaddingDp.dp)
                         .graphicsLayer {
-                            scaleX = zoomScale
-                            scaleY = zoomScale
+                            val combinedScale = effectiveZoom * liveStraightenScale
+                            scaleX = combinedScale
+                            scaleY = combinedScale
+                            rotationZ = liveStraightenAngle
                             translationX = panOffset.x
                             translationY = panOffset.y
                         },
                 )
             } else {
                 CircularProgressIndicator(
-                    color = DarkroomTokens.accent,
+                    color = tokens.accent,
                     strokeWidth = 2.dp,
                     modifier = Modifier.size(28.dp),
                 )
             }
 
-            // Interactive Crop Rule-of-Thirds Overlay
-            if (activeTab == DarkroomTab.CROP && cropSubMode == 0 && !showOriginal) {
-                CropInteractiveOverlay(
+            // Precision Crop Overlay (1:1 aligned to fitted image bounds, aspect-lock aware)
+            if (inCropMode && !showOriginal && activeBitmap != null) {
+                val lockedAspect = CropMath.aspectRatioFor(activeAspect, imgAspect, aspectPortrait)
+                CropStudioOverlay(
                     rect = settings.crop.geometry.rect,
+                    imageWidth = bmpWidth,
+                    imageHeight = bmpHeight,
+                    lockedAspect = lockedAspect,
+                    isStraightening = isStraightening,
+                    stagePaddingDp = stagePaddingDp,
+                    tokens = tokens,
                     onRectChange = { nextRect ->
-                        activeAspect = "free"
+                        // Update crop rect smoothly without re-rendering full pixels on every pixel of drag!
                         updateSettings(
                             settings.copy(
                                 crop = settings.crop.copy(
@@ -592,18 +665,26 @@ fun DarkroomScreen(
                                 ),
                             ),
                             commitToUndo = false,
+                            skipRender = true,
                         )
                     },
-                    onCommit = { commitCurrent() },
+                    onCommit = {
+                        onSettingsSaved(settings)
+                    },
                 )
             }
 
-            // Interactive Mask Overlay
-            if (inMaskEditMode && !showOriginal) {
-                val selectedMask = settings.masks.firstOrNull { it.id == activeMaskId } ?: settings.masks.firstOrNull()
+            // Precision Mask Overlay (1:1 aligned to fitted image bounds, draggable handles)
+            if (inMaskEditMode && !showOriginal && activeBitmap != null) {
+                val selectedMask = settings.masks.firstOrNull { it.id == activeMaskId }
+                    ?: settings.masks.firstOrNull()
                 if (selectedMask != null) {
-                    MaskInteractiveOverlay(
+                    MaskStudioOverlay(
                         mask = selectedMask,
+                        imageWidth = bmpWidth,
+                        imageHeight = bmpHeight,
+                        stagePaddingDp = stagePaddingDp,
+                        tokens = tokens,
                         onMaskMove = { updated ->
                             val nextMasks = settings.masks.map { if (it.id == updated.id) updated else it }
                             updateSettings(settings.copy(masks = nextMasks), commitToUndo = false)
@@ -614,22 +695,22 @@ fun DarkroomScreen(
             }
 
             // Live RGB Histogram Overlay
-            androidx.compose.animation.AnimatedVisibility(
-                visible = showHistogram && histogram.hasData() && !showOriginal,
-                enter = fadeIn(tween(180)),
-                exit = fadeOut(tween(180)),
+            AnimatedVisibility(
+                visible = showHistogram && histogram.hasData() && !showOriginal && !inCropMode,
+                enter = fadeIn(tween(160)),
+                exit = fadeOut(tween(140)),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(10.dp),
             ) {
-                LiveRgbHistogram(histogram = histogram)
+                LiveRgbHistogram(histogram = histogram, tokens = tokens)
             }
 
             // Before/After Original Pill
-            androidx.compose.animation.AnimatedVisibility(
+            AnimatedVisibility(
                 visible = showOriginal,
-                enter = fadeIn(tween(120)),
-                exit = fadeOut(tween(120)),
+                enter = fadeIn(tween(110)),
+                exit = fadeOut(tween(110)),
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(10.dp),
@@ -653,60 +734,39 @@ fun DarkroomScreen(
             }
         }
 
-        // 3. Expressive Glass Studio Control Sheet (Expandable + Scrollable Multi-Slider Panels)
+        // 3. Tactile Studio Control Sheet (Zero Scroll Fighting — Parameter Carousel + Precision Dial)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f - canvasWeight)
-                .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
-                .background(DarkroomTokens.bgElevated)
+                .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+                .background(tokens.bgElevated)
                 .border(
                     width = 1.dp,
-                    color = DarkroomTokens.borderSubtle,
-                    shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+                    color = tokens.borderSubtle,
+                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
                 ),
         ) {
-            // Tap-to-expand handle pill
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        drawerExpanded = !drawerExpanded
-                    }
-                    .padding(top = 8.dp, bottom = 6.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .width(38.dp)
-                        .height(4.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.22f)),
-                )
-            }
+            Spacer(Modifier.height(10.dp))
 
-            // Scrollable Studio Tool Content
+            // Active Tab Studio Controls
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
+                    .height(240.dp),
+                contentAlignment = Alignment.Center,
             ) {
                 AnimatedContent(
                     targetState = activeTab,
-                    transitionSpec = { fadeIn(tween(170)) togetherWith fadeOut(tween(130)) },
+                    transitionSpec = { fadeIn(tween(140)) togetherWith fadeOut(tween(100)) },
                     label = "darkroomTabContent",
                 ) { tab ->
                     when (tab) {
-                        DarkroomTab.LOOKS -> LooksPanel(
+                        DarkroomTab.LOOKS -> LooksDialPanel(
                             customPresets = customPresets,
                             activeRecipe = activeRecipe,
                             recipeAmount = recipeAmount,
+                            tokens = tokens,
                             onSelectRecipe = { recipe ->
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 activeRecipe = recipe
                                 recipeAmount = 100f
                                 updateSettings(
@@ -715,7 +775,6 @@ fun DarkroomScreen(
                                 )
                             },
                             onSelectCustomPreset = { preset ->
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 DevelopSettings.fromJson(preset.settingsJson)?.let { parsed ->
                                     val custom = FilmRecipe(preset.id, preset.name, "Custom", 0xFF7EB2FFL, parsed)
                                     activeRecipe = custom
@@ -739,53 +798,122 @@ fun DarkroomScreen(
                             onSaveCustom = { showSaveRecipeDialog = true },
                         )
 
-                        DarkroomTab.TONE -> TonePanel(
+                        DarkroomTab.TONE -> ToneDialPanel(
                             settings = settings,
                             subMode = toneSubMode,
+                            selectedParamId = selectedToneParam,
                             curveChannel = curveChannel,
+                            tokens = tokens,
                             onSubModeChange = { toneSubMode = it },
+                            onSelectParam = { selectedToneParam = it },
                             onCurveChannelChange = { curveChannel = it },
                             onChange = { next, commit -> updateSettings(next, commitToUndo = commit) },
                             onCommit = { commitCurrent() },
                         )
 
-                        DarkroomTab.COLOR -> ColorPanel(
+                        DarkroomTab.COLOR -> ColorDialPanel(
                             settings = settings,
                             subMode = colorSubMode,
                             hslBandIndex = hslBandIndex,
+                            hslChannelMode = hslChannelMode,
                             gradeZone = gradeZone,
+                            tokens = tokens,
                             onSubModeChange = { colorSubMode = it },
                             onHslBandChange = { hslBandIndex = it },
+                            onHslChannelModeChange = { hslChannelMode = it },
                             onGradeZoneChange = { gradeZone = it },
                             onChange = { next, commit -> updateSettings(next, commitToUndo = commit) },
                             onCommit = { commitCurrent() },
                         )
 
-                        DarkroomTab.DETAIL -> DetailEffectsPanel(
+                        DarkroomTab.DETAIL -> DetailDialPanel(
                             settings = settings,
+                            selectedParamId = selectedDetailParam,
+                            tokens = tokens,
+                            onSelectParam = { selectedDetailParam = it },
                             onChange = { next, commit -> updateSettings(next, commitToUndo = commit) },
                             onCommit = { commitCurrent() },
                         )
 
-                        DarkroomTab.CROP -> CropAndMasksPanel(
+                        DarkroomTab.CROP -> CropAndMasksDialPanel(
                             settings = settings,
                             subMode = cropSubMode,
                             activeAspect = activeAspect,
+                            aspectPortrait = aspectPortrait,
                             activeMaskId = activeMaskId,
+                            selectedMaskParam = selectedMaskParam,
+                            tokens = tokens,
                             onSubModeChange = { cropSubMode = it },
                             onAspectSelected = { aspectKey ->
                                 activeAspect = aspectKey
-                                val rect = aspectRectFor(aspectKey, originalBitmap)
+                                val nextRect = CropMath.computeAspectCropRect(
+                                    aspectKey = aspectKey,
+                                    imageAspect = imgAspect,
+                                    portrait = aspectPortrait,
+                                )
                                 updateSettings(
                                     settings.copy(
                                         crop = settings.crop.copy(
-                                            geometry = settings.crop.geometry.copy(rect = rect),
+                                            geometry = settings.crop.geometry.copy(rect = nextRect),
                                         ),
                                     ),
+                                    commitToUndo = true,
+                                    skipRender = true,
+                                )
+                            },
+                            onToggleAspectOrientation = {
+                                val nextPortrait = !aspectPortrait
+                                aspectPortrait = nextPortrait
+                                val nextRect = CropMath.computeAspectCropRect(
+                                    aspectKey = activeAspect,
+                                    imageAspect = imgAspect,
+                                    portrait = nextPortrait,
+                                )
+                                updateSettings(
+                                    settings.copy(
+                                        crop = settings.crop.copy(
+                                            geometry = settings.crop.geometry.copy(rect = nextRect),
+                                        ),
+                                    ),
+                                    commitToUndo = true,
+                                    skipRender = true,
+                                )
+                            },
+                            onRotate90 = {
+                                performDialHaptic(view, DialHapticEvent.TICK)
+                                val idx = OrientationSteps.indexOf(settings.orientation).coerceAtLeast(0)
+                                val nextOrient = OrientationSteps[(idx + 1) % OrientationSteps.size]
+                                updateSettings(settings.copy(orientation = nextOrient), commitToUndo = true)
+                            },
+                            onStraightenChange = { deg ->
+                                // Instant 120fps GPU preview while dragging straighten dial!
+                                updateSettings(
+                                    settings.copy(
+                                        crop = settings.crop.copy(
+                                            geometry = settings.crop.geometry.copy(angle = deg),
+                                        ),
+                                    ),
+                                    commitToUndo = false,
+                                    skipRender = true,
+                                )
+                            },
+                            onStraightenDraggingChange = { dragging ->
+                                isStraightening = dragging
+                            },
+                            onStraightenFinished = {
+                                onSettingsSaved(settings)
+                            },
+                            onResetCrop = {
+                                performDialHaptic(view, DialHapticEvent.ZERO_DETENT)
+                                activeAspect = "free"
+                                aspectPortrait = false
+                                updateSettings(
+                                    settings.copy(crop = DevCrop(), orientation = "Normal"),
                                     commitToUndo = true,
                                 )
                             },
                             onSelectMask = { activeMaskId = it },
+                            onSelectMaskParam = { selectedMaskParam = it },
                             onChange = { next, commit -> updateSettings(next, commitToUndo = commit) },
                             onCommit = { commitCurrent() },
                         )
@@ -793,12 +921,12 @@ fun DarkroomScreen(
                 }
             }
 
-            // 4. Clean 5-Tab Expressive Bottom Dock (ALL 5 visible simultaneously — zero hunting!)
+            // 4. Clean 5-Tab Bottom Dock (All 5 visible simultaneously)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(DarkroomTokens.bgBase.copy(alpha = 0.72f))
-                    .border(width = 1.dp, color = DarkroomTokens.borderSubtle, shape = RoundedCornerShape(0.dp))
+                    .background(tokens.bgBase.copy(alpha = if (tokens.isDark) 0.72f else 0.92f))
+                    .border(width = 1.dp, color = tokens.borderSubtle, shape = RoundedCornerShape(0.dp))
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
@@ -807,12 +935,12 @@ fun DarkroomScreen(
                     val selected = tab == activeTab
                     val hasEdits = tabHasActiveEdits(tab, settings)
                     val bg by animateColorAsState(
-                        targetValue = if (selected) DarkroomTokens.accentSubtle else Color.Transparent,
+                        targetValue = if (selected) tokens.accentSubtle else Color.Transparent,
                         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                         label = "tabBg",
                     )
                     val fg by animateColorAsState(
-                        targetValue = if (selected) DarkroomTokens.accent else DarkroomTokens.textSecondary,
+                        targetValue = if (selected) tokens.accent else tokens.textSecondary,
                         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                         label = "tabFg",
                     )
@@ -825,10 +953,7 @@ fun DarkroomScreen(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
                             ) {
-                                if (!selected) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    activeTab = tab
-                                }
+                                if (!selected) activeTab = tab
                             }
                             .padding(vertical = 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -847,7 +972,7 @@ fun DarkroomScreen(
                                         .align(Alignment.TopEnd)
                                         .size(5.dp)
                                         .clip(CircleShape)
-                                        .background(DarkroomTokens.accent),
+                                        .background(tokens.accent),
                                 )
                             }
                         }
@@ -866,11 +991,12 @@ fun DarkroomScreen(
         }
     }
 
-    // Export Bottom Sheet
+    // Theme-Adaptive Export Bottom Sheet
     if (showExportSheet) {
         DarkroomExportSheet(
             engineLabel = controller.engineLabel,
             isExporting = isExporting,
+            tokens = tokens,
             onDismiss = { if (!isExporting) showExportSheet = false },
             onExport = { format, quality, maxEdge, share ->
                 scope.launch {
@@ -910,13 +1036,13 @@ fun DarkroomScreen(
         )
     }
 
-    // Save Custom Recipe Dialog
+    // Theme-Adaptive Save Custom Recipe Dialog
     if (showSaveRecipeDialog) {
         AlertDialog(
             onDismissRequest = { showSaveRecipeDialog = false },
-            containerColor = DarkroomTokens.bgElevated,
-            titleContentColor = DarkroomTokens.textPrimary,
-            textContentColor = DarkroomTokens.textSecondary,
+            containerColor = tokens.bgElevated,
+            titleContentColor = tokens.textPrimary,
+            textContentColor = tokens.textSecondary,
             title = { Text("Save Custom Film Recipe") },
             text = {
                 OutlinedTextField(
@@ -935,12 +1061,12 @@ fun DarkroomScreen(
                         showSaveRecipeDialog = false
                     },
                 ) {
-                    Text("Save", color = DarkroomTokens.accent)
+                    Text("Save", color = tokens.accent)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showSaveRecipeDialog = false }) {
-                    Text("Cancel", color = DarkroomTokens.textSecondary)
+                    Text("Cancel", color = tokens.textSecondary)
                 }
             },
         )
@@ -948,14 +1074,15 @@ fun DarkroomScreen(
 }
 
 // =========================================================================
-// TAB 1: LOOKS (Film Recipes + Intensity + Custom Presets)
+// TAB 1: LOOKS (Film Recipe Cards + Intensity Tactile Dial)
 // =========================================================================
 
 @Composable
-private fun LooksPanel(
+private fun LooksDialPanel(
     customPresets: List<CustomPresetEntity>,
     activeRecipe: FilmRecipe?,
     recipeAmount: Float,
+    tokens: GalleriaTokens,
     onSelectRecipe: (FilmRecipe) -> Unit,
     onSelectCustomPreset: (CustomPresetEntity) -> Unit,
     onAmountChange: (Float) -> Unit,
@@ -963,67 +1090,98 @@ private fun LooksPanel(
     onSaveCustom: () -> Unit,
 ) {
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(bottom = 12.dp),
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        StudioSectionHeader(
-            title = "Film Recipes",
-            actionLabel = "+ Save Current",
-            onAction = onSaveCustom,
-        )
-        Spacer(Modifier.height(4.dp))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            BuiltInRecipes.ALL.forEach { recipe ->
-                val selected = activeRecipe?.id == recipe.id
-                RecipeCardChip(
-                    name = recipe.name,
-                    subtitle = recipe.category,
-                    swatch = Color(recipe.accentHex),
-                    selected = selected,
-                    onClick = { onSelectRecipe(recipe) },
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "FILM RECIPES",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        letterSpacing = 1.1.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = tokens.textTertiary,
+                )
+                Text(
+                    text = "+ Save Current",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = tokens.accent,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onSaveCustom)
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
                 )
             }
-            customPresets.forEach { preset ->
-                val selected = activeRecipe?.id == preset.id
-                RecipeCardChip(
-                    name = preset.name,
-                    subtitle = "Custom",
-                    swatch = DarkroomTokens.accent,
-                    selected = selected,
-                    onClick = { onSelectCustomPreset(preset) },
-                )
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BuiltInRecipes.ALL.forEach { recipe ->
+                    val selected = activeRecipe?.id == recipe.id
+                    RecipeCardChip(
+                        name = recipe.name,
+                        subtitle = recipe.category,
+                        swatch = Color(recipe.accentHex),
+                        selected = selected,
+                        tokens = tokens,
+                        onClick = { onSelectRecipe(recipe) },
+                    )
+                }
+                customPresets.forEach { preset ->
+                    val selected = activeRecipe?.id == preset.id
+                    RecipeCardChip(
+                        name = preset.name,
+                        subtitle = "Custom",
+                        swatch = tokens.accent,
+                        selected = selected,
+                        tokens = tokens,
+                        onClick = { onSelectCustomPreset(preset) },
+                    )
+                }
             }
         }
 
-        Spacer(Modifier.height(10.dp))
-
         if (activeRecipe != null) {
-            ExpressiveStudioSlider(
+            TactileHorizontalDial(
                 label = "${activeRecipe.name} Intensity",
                 value = recipeAmount,
                 min = 0f,
                 max = 150f,
                 defaultValue = 100f,
+                totalTicks = 60,
+                majorTickEvery = 5,
                 valueFormatter = { "${it.roundToInt()}%" },
                 onValueChange = onAmountChange,
                 onValueChangeFinished = onCommit,
+                tokens = tokens,
+                modifier = Modifier.padding(bottom = 8.dp),
             )
         } else {
-            Text(
-                text = "Tap any film emulation above to apply, then dial its intensity or fine-tune in Tone & Color.",
-                style = MaterialTheme.typography.bodySmall,
-                color = DarkroomTokens.textTertiary,
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(82.dp)
+                    .padding(horizontal = 24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Select a film recipe above to emulate its stock curve, then dial its intensity.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.textTertiary,
+                )
+            }
         }
     }
 }
@@ -1034,82 +1192,93 @@ private fun RecipeCardChip(
     subtitle: String,
     swatch: Color,
     selected: Boolean,
+    tokens: GalleriaTokens,
     onClick: () -> Unit,
 ) {
     Column(
         modifier = Modifier
-            .width(96.dp)
+            .width(102.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(if (selected) DarkroomTokens.accentSubtle else DarkroomTokens.bgSurface)
+            .background(if (selected) tokens.accentSubtle else tokens.bgSurface)
             .border(
                 width = if (selected) 1.5.dp else 1.dp,
-                color = if (selected) DarkroomTokens.accent else DarkroomTokens.borderSubtle,
+                color = if (selected) tokens.accent else tokens.borderSubtle,
                 shape = RoundedCornerShape(16.dp),
             )
             .clickable(onClick = onClick)
             .padding(horizontal = 11.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         Box(
             modifier = Modifier
                 .size(16.dp)
                 .clip(CircleShape)
                 .background(swatch)
-                .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape),
+                .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape),
         )
         Column {
             Text(
                 text = name,
-                style = MaterialTheme.typography.labelMedium,
-                color = if (selected) DarkroomTokens.accent else DarkroomTokens.textPrimary,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                ),
+                color = if (selected) tokens.accent else tokens.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                color = DarkroomTokens.textTertiary,
+                color = tokens.textTertiary,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
 }
 
 // =========================================================================
-// TAB 2: TONE (All 10 Light & Color Sliders Scrollable + Tone Curve)
+// TAB 2: TONE (Circular Parameter Carousel + Tactile Dial / Tone Curve)
 // =========================================================================
 
 @Composable
-private fun TonePanel(
+private fun ToneDialPanel(
     settings: DevelopSettings,
     subMode: Int,
+    selectedParamId: String,
     curveChannel: Int,
+    tokens: GalleriaTokens,
     onSubModeChange: (Int) -> Unit,
+    onSelectParam: (String) -> Unit,
     onCurveChannelChange: (Int) -> Unit,
     onChange: (DevelopSettings, Boolean) -> Unit,
     onCommit: () -> Unit,
 ) {
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
+                .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             SegmentedPillBar(
                 options = listOf("Adjust", "Tone Curve"),
                 selectedIndex = subMode,
+                tokens = tokens,
                 onSelect = onSubModeChange,
             )
             val isBw = settings.treatment == "bw"
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(14.dp))
-                    .background(if (isBw) DarkroomTokens.accent else DarkroomTokens.bgSurface)
+                    .background(if (isBw) tokens.accent else tokens.bgSurface)
                     .border(
                         1.dp,
-                        if (isBw) DarkroomTokens.accent else DarkroomTokens.borderSubtle,
+                        if (isBw) tokens.accent else tokens.borderSubtle,
                         RoundedCornerShape(14.dp),
                     )
                     .clickable {
@@ -1120,193 +1289,250 @@ private fun TonePanel(
                 Text(
                     text = "B&W",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = if (isBw) DarkroomTokens.accentOn else DarkroomTokens.textSecondary,
+                    color = if (isBw) tokens.accentOn else tokens.textSecondary,
                 )
             }
         }
 
         if (subMode == 0) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(bottom = 14.dp),
-            ) {
-                StudioSectionHeader("Light")
-                ExpressiveStudioSlider(
+            val toneItems = listOf(
+                DialParameterItem(
+                    id = "exposure",
                     label = "Exposure",
+                    icon = Icons.Rounded.WbSunny,
                     value = settings.light.exposure,
                     min = -5f,
                     max = 5f,
                     defaultValue = 0f,
-                    valueFormatter = { String.format(Locale.US, "%+.2f EV", it) },
-                    onValueChange = { onChange(settings.copy(light = settings.light.copy(exposure = it)), false) },
-                    onValueChangeFinished = onCommit,
-                )
-                ExpressiveStudioSlider(
+                    shortValue = String.format(Locale.US, "%+.1f", settings.light.exposure),
+                    fullFormatter = { String.format(Locale.US, "%+.2f EV", it) },
+                    totalTicks = 80,
+                ),
+                DialParameterItem(
+                    id = "contrast",
                     label = "Contrast",
+                    icon = Icons.Rounded.Contrast,
                     value = settings.light.contrast,
                     min = -100f,
                     max = 100f,
                     defaultValue = 0f,
-                    valueFormatter = ::fmtSigned,
-                    onValueChange = { onChange(settings.copy(light = settings.light.copy(contrast = it)), false) },
-                    onValueChangeFinished = onCommit,
-                )
-                ExpressiveStudioSlider(
+                    shortValue = fmtSigned(settings.light.contrast),
+                    fullFormatter = ::fmtSigned,
+                    totalTicks = 60,
+                ),
+                DialParameterItem(
+                    id = "highlights",
                     label = "Highlights",
+                    icon = Icons.Rounded.BrightnessHigh,
                     value = settings.light.highlights,
                     min = -100f,
                     max = 100f,
                     defaultValue = 0f,
-                    valueFormatter = ::fmtSigned,
-                    onValueChange = { onChange(settings.copy(light = settings.light.copy(highlights = it)), false) },
-                    onValueChangeFinished = onCommit,
-                )
-                ExpressiveStudioSlider(
+                    shortValue = fmtSigned(settings.light.highlights),
+                    fullFormatter = ::fmtSigned,
+                    totalTicks = 60,
+                ),
+                DialParameterItem(
+                    id = "shadows",
                     label = "Shadows",
+                    icon = Icons.Rounded.BrightnessLow,
                     value = settings.light.shadows,
                     min = -100f,
                     max = 100f,
                     defaultValue = 0f,
-                    valueFormatter = ::fmtSigned,
-                    onValueChange = { onChange(settings.copy(light = settings.light.copy(shadows = it)), false) },
-                    onValueChangeFinished = onCommit,
-                )
-                ExpressiveStudioSlider(
+                    shortValue = fmtSigned(settings.light.shadows),
+                    fullFormatter = ::fmtSigned,
+                    totalTicks = 60,
+                ),
+                DialParameterItem(
+                    id = "whites",
                     label = "Whites",
+                    icon = Icons.Rounded.Brightness7,
                     value = settings.light.whites,
                     min = -100f,
                     max = 100f,
                     defaultValue = 0f,
-                    valueFormatter = ::fmtSigned,
-                    onValueChange = { onChange(settings.copy(light = settings.light.copy(whites = it)), false) },
-                    onValueChangeFinished = onCommit,
-                )
-                ExpressiveStudioSlider(
+                    shortValue = fmtSigned(settings.light.whites),
+                    fullFormatter = ::fmtSigned,
+                    totalTicks = 60,
+                ),
+                DialParameterItem(
+                    id = "blacks",
                     label = "Blacks",
+                    icon = Icons.Rounded.Brightness2,
                     value = settings.light.blacks,
                     min = -100f,
                     max = 100f,
                     defaultValue = 0f,
-                    valueFormatter = ::fmtSigned,
-                    onValueChange = { onChange(settings.copy(light = settings.light.copy(blacks = it)), false) },
-                    onValueChangeFinished = onCommit,
-                )
-
-                StudioSectionHeader("White Balance & Presence")
-                ExpressiveStudioSlider(
-                    label = "Temperature",
+                    shortValue = fmtSigned(settings.light.blacks),
+                    fullFormatter = ::fmtSigned,
+                    totalTicks = 60,
+                ),
+                DialParameterItem(
+                    id = "temp",
+                    label = "Temp",
+                    icon = Icons.Rounded.Thermostat,
                     value = settings.wb.temp,
                     min = 2000f,
-                    max = 15000f,
+                    max = 12000f,
                     defaultValue = 6500f,
-                    valueFormatter = { "${it.roundToInt()} K" },
+                    shortValue = "${(settings.wb.temp / 100f).roundToInt() / 10f}k",
+                    fullFormatter = { "${it.roundToInt()} K" },
+                    totalTicks = 80,
                     gradientColors = TempGradient,
-                    onValueChange = { onChange(settings.copy(wb = settings.wb.copy(mode = "custom", temp = it)), false) },
-                    onValueChangeFinished = onCommit,
-                )
-                ExpressiveStudioSlider(
+                ),
+                DialParameterItem(
+                    id = "tint",
                     label = "Tint",
+                    icon = Icons.Rounded.Colorize,
                     value = settings.wb.tint,
                     min = -150f,
                     max = 150f,
                     defaultValue = 0f,
-                    valueFormatter = ::fmtSigned,
+                    shortValue = fmtSigned(settings.wb.tint),
+                    fullFormatter = ::fmtSigned,
+                    totalTicks = 60,
                     gradientColors = TintGradient,
-                    onValueChange = { onChange(settings.copy(wb = settings.wb.copy(mode = "custom", tint = it)), false) },
-                    onValueChangeFinished = onCommit,
-                )
-                ExpressiveStudioSlider(
+                ),
+                DialParameterItem(
+                    id = "vibrance",
                     label = "Vibrance",
+                    icon = Icons.Rounded.FilterVintage,
                     value = settings.color.vibrance,
                     min = -100f,
                     max = 100f,
                     defaultValue = 0f,
-                    valueFormatter = ::fmtSigned,
-                    onValueChange = { onChange(settings.copy(color = settings.color.copy(vibrance = it)), false) },
-                    onValueChangeFinished = onCommit,
-                )
-                ExpressiveStudioSlider(
+                    shortValue = fmtSigned(settings.color.vibrance),
+                    fullFormatter = ::fmtSigned,
+                    totalTicks = 60,
+                    gradientColors = SaturationGradient,
+                ),
+                DialParameterItem(
+                    id = "saturation",
                     label = "Saturation",
+                    icon = Icons.Rounded.WaterDrop,
                     value = settings.color.saturation,
                     min = -100f,
                     max = 100f,
                     defaultValue = 0f,
-                    valueFormatter = ::fmtSigned,
+                    shortValue = fmtSigned(settings.color.saturation),
+                    fullFormatter = ::fmtSigned,
+                    totalTicks = 60,
                     gradientColors = SaturationGradient,
-                    onValueChange = { onChange(settings.copy(color = settings.color.copy(saturation = it)), false) },
-                    onValueChangeFinished = onCommit,
-                )
-            }
+                ),
+            )
+            val activeItem = toneItems.firstOrNull { it.id == selectedParamId } ?: toneItems.first()
+
+            DialParameterCarousel(
+                items = toneItems,
+                selectedId = activeItem.id,
+                tokens = tokens,
+                onSelect = { onSelectParam(it.id) },
+            )
+
+            TactileHorizontalDial(
+                label = activeItem.label,
+                value = activeItem.value,
+                min = activeItem.min,
+                max = activeItem.max,
+                defaultValue = activeItem.defaultValue,
+                totalTicks = activeItem.totalTicks,
+                majorTickEvery = activeItem.majorTickEvery,
+                valueFormatter = activeItem.fullFormatter,
+                gradientColors = activeItem.gradientColors,
+                tokens = tokens,
+                onValueChange = { v ->
+                    val next = when (activeItem.id) {
+                        "exposure" -> settings.copy(light = settings.light.copy(exposure = v))
+                        "contrast" -> settings.copy(light = settings.light.copy(contrast = v))
+                        "highlights" -> settings.copy(light = settings.light.copy(highlights = v))
+                        "shadows" -> settings.copy(light = settings.light.copy(shadows = v))
+                        "whites" -> settings.copy(light = settings.light.copy(whites = v))
+                        "blacks" -> settings.copy(light = settings.light.copy(blacks = v))
+                        "temp" -> settings.copy(wb = settings.wb.copy(mode = "custom", temp = v))
+                        "tint" -> settings.copy(wb = settings.wb.copy(mode = "custom", tint = v))
+                        "vibrance" -> settings.copy(color = settings.color.copy(vibrance = v))
+                        else -> settings.copy(color = settings.color.copy(saturation = v))
+                    }
+                    onChange(next, false)
+                },
+                onValueChangeFinished = onCommit,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
         } else {
-            val channelColors = listOf(Color.White, Color(0xFFFF6B6B), Color(0xFF5AD882), Color(0xFF66A6FF))
+            val channelColors = listOf(
+                if (tokens.isDark) Color.White else Color(0xFF1F2430),
+                Color(0xFFFF5E5E),
+                Color(0xFF4ADE80),
+                Color(0xFF60A5FA),
+            )
+            val channelLabels = listOf("RGB", "Red", "Green", "Blue")
             val activePoints = when (curveChannel) {
-                0 -> settings.curve.master
                 1 -> settings.curve.red
                 2 -> settings.curve.green
-                else -> settings.curve.blue
+                3 -> settings.curve.blue
+                else -> settings.curve.master
             }
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(bottom = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(bottom = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                        .padding(horizontal = 18.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("RGB", "Red", "Green", "Blue").forEachIndexed { idx, label ->
+                        channelLabels.forEachIndexed { idx, lbl ->
                             StudioMiniChip(
-                                label = label,
+                                label = lbl,
                                 selected = curveChannel == idx,
                                 activeColor = channelColors[idx],
+                                tokens = tokens,
                                 onClick = { onCurveChannelChange(idx) },
                             )
                         }
                     }
-                    TextButton(
-                        onClick = {
-                            val reset = DevCurve.DEFAULT_CURVE_POINTS
-                            val nextCurve = when (curveChannel) {
-                                0 -> settings.curve.copy(master = reset)
-                                1 -> settings.curve.copy(red = reset)
-                                2 -> settings.curve.copy(green = reset)
-                                else -> settings.curve.copy(blue = reset)
+                    Text(
+                        text = "Reset",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = tokens.accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                val def = DevCurve.DEFAULT_CURVE_POINTS
+                                val nextCurve = when (curveChannel) {
+                                    1 -> settings.curve.copy(red = def)
+                                    2 -> settings.curve.copy(green = def)
+                                    3 -> settings.curve.copy(blue = def)
+                                    else -> settings.curve.copy(master = def)
+                                }
+                                onChange(settings.copy(curve = nextCurve), true)
                             }
-                            onChange(settings.copy(curve = nextCurve), true)
-                        },
-                    ) {
-                        Text("Reset", style = MaterialTheme.typography.labelMedium, color = DarkroomTokens.accent)
-                    }
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                    )
                 }
+
                 TouchToneCurveEditor(
                     points = activePoints,
                     accentColor = channelColors[curveChannel],
+                    tokens = tokens,
                     onPointsChange = { pts ->
                         val nextCurve = when (curveChannel) {
-                            0 -> settings.curve.copy(master = pts)
                             1 -> settings.curve.copy(red = pts)
                             2 -> settings.curve.copy(green = pts)
-                            else -> settings.curve.copy(blue = pts)
+                            3 -> settings.curve.copy(blue = pts)
+                            else -> settings.curve.copy(master = pts)
                         }
                         onChange(settings.copy(curve = nextCurve), false)
                     },
                     onCommit = onCommit,
-                )
-                Text(
-                    text = "Tap curve to add points · Double-tap any interior point to remove",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = DarkroomTokens.textTertiary,
-                    modifier = Modifier.padding(horizontal = 20.dp),
+                    modifier = Modifier.height(132.dp),
                 )
             }
         }
@@ -1314,640 +1540,866 @@ private fun TonePanel(
 }
 
 // =========================================================================
-// TAB 3: COLOR (8-Band HSL with ALL 3 Sliders Visible + 4-Way Color Grading)
+// TAB 3: COLOR (HSL Band Dots + Tactile Dial / Grading Wheels + Luma Dial)
 // =========================================================================
 
 @Composable
-private fun ColorPanel(
+private fun ColorDialPanel(
     settings: DevelopSettings,
     subMode: Int,
     hslBandIndex: Int,
+    hslChannelMode: Int,
     gradeZone: Int,
+    tokens: GalleriaTokens,
     onSubModeChange: (Int) -> Unit,
     onHslBandChange: (Int) -> Unit,
+    onHslChannelModeChange: (Int) -> Unit,
     onGradeZoneChange: (Int) -> Unit,
     onChange: (DevelopSettings, Boolean) -> Unit,
     onCommit: () -> Unit,
 ) {
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
+                .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             SegmentedPillBar(
                 options = listOf("Color Mixer (HSL)", "Grading Wheels"),
                 selectedIndex = subMode,
+                tokens = tokens,
                 onSelect = onSubModeChange,
             )
+            if (subMode == 0) {
+                val (bandName, _) = HslBandMeta[hslBandIndex.coerceIn(0, HslBandMeta.lastIndex)]
+                val bandKey = bandName.lowercase(Locale.US)
+                val hsl = settings.mixer[bandKey] ?: DevHsl()
+                val bandModified = abs(hsl.hue) > 0.5f || abs(hsl.sat) > 0.5f || abs(hsl.lum) > 0.5f
+                if (bandModified) {
+                    Text(
+                        text = "Reset $bandName",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = tokens.accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                val nextMap = settings.mixer.toMutableMap().apply { put(bandKey, DevHsl()) }
+                                onChange(settings.copy(mixer = nextMap), true)
+                            }
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                    )
+                }
+            }
         }
 
         if (subMode == 0) {
-            val bandKey = DevelopSettings.MIXER_BANDS[hslBandIndex]
-            val band = settings.mixer[bandKey] ?: DevHsl()
-            val (bandName, bandColor) = HslBandMeta[hslBandIndex]
+            val (bandName, bandColor) = HslBandMeta[hslBandIndex.coerceIn(0, HslBandMeta.lastIndex)]
+            val bandKey = bandName.lowercase(Locale.US)
+            val hsl = settings.mixer[bandKey] ?: DevHsl()
 
-            fun updateBand(nextBand: DevHsl, commit: Boolean = false) {
-                val nextMixer = settings.mixer.toMutableMap().apply { put(bandKey, nextBand) }
-                onChange(settings.copy(mixer = nextMixer), commit)
-            }
-
-            Column(
+            // 8 vivid color channel dots
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(bottom = 14.dp),
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    HslBandMeta.forEachIndexed { idx, (_, color) ->
-                        val selected = idx == hslBandIndex
-                        val b = settings.mixer[DevelopSettings.MIXER_BANDS[idx]] ?: DevHsl()
-                        val modified = abs(b.hue) > 0.5f || abs(b.sat) > 0.5f || abs(b.lum) > 0.5f
+                HslBandMeta.forEachIndexed { idx, (name, color) ->
+                    val selected = idx == hslBandIndex
+                    val bandVal = settings.mixer[name.lowercase(Locale.US)] ?: DevHsl()
+                    val modified = abs(bandVal.hue) > 0.5f || abs(bandVal.sat) > 0.5f || abs(bandVal.lum) > 0.5f
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(if (selected) color.copy(alpha = 0.22f) else Color.Transparent)
+                            .border(
+                                width = if (selected) 2.dp else if (modified) 1.2.dp else 0.dp,
+                                color = if (selected) color else if (modified) color.copy(alpha = 0.7f) else Color.Transparent,
+                                shape = CircleShape,
+                            )
+                            .clickable { onHslBandChange(idx) },
+                        contentAlignment = Alignment.Center,
+                    ) {
                         Box(
                             modifier = Modifier
-                                .size(if (selected) 34.dp else 28.dp)
+                                .size(if (selected) 20.dp else 17.dp)
                                 .clip(CircleShape)
-                                .background(color)
-                                .border(
-                                    width = if (selected) 2.5.dp else if (modified) 1.5.dp else 0.dp,
-                                    color = if (selected) Color.White else Color.White.copy(alpha = 0.55f),
-                                    shape = CircleShape,
-                                )
-                                .clickable { onHslBandChange(idx) },
+                                .background(color),
                         )
                     }
                 }
-
-                StudioSectionHeader(
-                    title = "$bandName Channel",
-                    actionLabel = if (abs(band.hue) > 0.5f || abs(band.sat) > 0.5f || abs(band.lum) > 0.5f) "Reset" else null,
-                    onAction = { updateBand(DevHsl(), commit = true) },
-                )
-
-                // All 3 HSL sliders visible together — zero tab switching!
-                ExpressiveStudioSlider(
-                    label = "Hue",
-                    value = band.hue,
-                    min = -100f,
-                    max = 100f,
-                    defaultValue = 0f,
-                    valueFormatter = ::fmtSigned,
-                    onValueChange = { updateBand(band.copy(hue = it)) },
-                    onValueChangeFinished = onCommit,
-                )
-                ExpressiveStudioSlider(
-                    label = "Saturation",
-                    value = band.sat,
-                    min = -100f,
-                    max = 100f,
-                    defaultValue = 0f,
-                    valueFormatter = ::fmtSigned,
-                    gradientColors = listOf(Color(0xFF555A66), bandColor.copy(alpha = 0.65f), bandColor),
-                    onValueChange = { updateBand(band.copy(sat = it)) },
-                    onValueChangeFinished = onCommit,
-                )
-                ExpressiveStudioSlider(
-                    label = "Luminance",
-                    value = band.lum,
-                    min = -100f,
-                    max = 100f,
-                    defaultValue = 0f,
-                    valueFormatter = ::fmtSigned,
-                    onValueChange = { updateBand(band.copy(lum = it)) },
-                    onValueChangeFinished = onCommit,
-                )
             }
+
+            // Hue / Saturation / Luminance mode selector pills
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val modes = listOf(
+                    Triple(0, "Hue", fmtSigned(hsl.hue)),
+                    Triple(1, "Saturation", fmtSigned(hsl.sat)),
+                    Triple(2, "Luminance", fmtSigned(hsl.lum)),
+                )
+                modes.forEach { (idx, label, readout) ->
+                    val sel = hslChannelMode == idx
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (sel) bandColor.copy(alpha = 0.18f) else tokens.bgSurface)
+                            .border(
+                                width = 1.dp,
+                                color = if (sel) bandColor else tokens.borderSubtle,
+                                shape = RoundedCornerShape(12.dp),
+                            )
+                            .clickable { onHslChannelModeChange(idx) }
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                            ),
+                            color = if (sel) tokens.textPrimary else tokens.textSecondary,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = readout,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = GalleriaMonoFont,
+                                fontSize = 10.sp,
+                            ),
+                            color = if (sel) bandColor else tokens.textTertiary,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+
+            val activeHslVal = when (hslChannelMode) {
+                0 -> hsl.hue
+                1 -> hsl.sat
+                else -> hsl.lum
+            }
+            val activeHslLabel = when (hslChannelMode) {
+                0 -> "$bandName Hue"
+                1 -> "$bandName Saturation"
+                else -> "$bandName Luminance"
+            }
+            val activeGradient = when (hslChannelMode) {
+                0 -> listOf(
+                    HslBandMeta[(hslBandIndex + 7) % 8].second,
+                    bandColor,
+                    HslBandMeta[(hslBandIndex + 1) % 8].second,
+                )
+                1 -> listOf(Color(0xFF7B8090), bandColor)
+                else -> listOf(Color(0xFF20242C), bandColor, Color(0xFFF2F4F8))
+            }
+
+            TactileHorizontalDial(
+                label = activeHslLabel,
+                value = activeHslVal,
+                min = -100f,
+                max = 100f,
+                defaultValue = 0f,
+                totalTicks = 60,
+                valueFormatter = ::fmtSigned,
+                gradientColors = activeGradient,
+                tokens = tokens,
+                onValueChange = { v ->
+                    val updatedHsl = when (hslChannelMode) {
+                        0 -> hsl.copy(hue = v)
+                        1 -> hsl.copy(sat = v)
+                        else -> hsl.copy(lum = v)
+                    }
+                    val nextMap = settings.mixer.toMutableMap().apply { put(bandKey, updatedHsl) }
+                    onChange(settings.copy(mixer = nextMap), false)
+                },
+                onValueChangeFinished = onCommit,
+                compactHeader = true,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
         } else {
             val zones = listOf("Shadows", "Midtones", "Highlights", "Global")
-            val activeWheel = when (gradeZone) {
+            val wheel = when (gradeZone) {
                 0 -> settings.grading.shadows
                 1 -> settings.grading.midtones
                 2 -> settings.grading.highlights
                 else -> settings.grading.global
             }
-            Column(
+
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(bottom = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    zones.forEachIndexed { idx, label ->
-                        StudioMiniChip(label = label, selected = gradeZone == idx, onClick = { onGradeZoneChange(idx) })
-                    }
+                zones.forEachIndexed { idx, lbl ->
+                    StudioMiniChip(
+                        label = lbl,
+                        selected = gradeZone == idx,
+                        tokens = tokens,
+                        onClick = { onGradeZoneChange(idx) },
+                    )
                 }
-                ColorGradingWheelControl(
-                    label = "${zones[gradeZone]} Tint",
-                    wheel = activeWheel,
-                    onWheelChange = { w ->
-                        val nextGrading = when (gradeZone) {
-                            0 -> settings.grading.copy(shadows = w)
-                            1 -> settings.grading.copy(midtones = w)
-                            2 -> settings.grading.copy(highlights = w)
-                            else -> settings.grading.copy(global = w)
-                        }
-                        onChange(settings.copy(grading = nextGrading), false)
-                    },
-                    onCommit = onCommit,
-                )
-                ExpressiveStudioSlider(
-                    label = "${zones[gradeZone]} Luminance",
-                    value = activeWheel.lum,
-                    min = -100f,
-                    max = 100f,
-                    defaultValue = 0f,
-                    valueFormatter = ::fmtSigned,
-                    onValueChange = { lum ->
-                        val w = activeWheel.copy(lum = lum)
-                        val nextGrading = when (gradeZone) {
-                            0 -> settings.grading.copy(shadows = w)
-                            1 -> settings.grading.copy(midtones = w)
-                            2 -> settings.grading.copy(highlights = w)
-                            else -> settings.grading.copy(global = w)
-                        }
-                        onChange(settings.copy(grading = nextGrading), false)
-                    },
-                    onValueChangeFinished = onCommit,
-                )
             }
+
+            ColorGradingWheelControl(
+                label = "${zones[gradeZone]} Tint",
+                wheel = wheel,
+                tokens = tokens,
+                wheelSize = 84.dp,
+                onWheelChange = { w ->
+                    val nextG = when (gradeZone) {
+                        0 -> settings.grading.copy(shadows = w)
+                        1 -> settings.grading.copy(midtones = w)
+                        2 -> settings.grading.copy(highlights = w)
+                        else -> settings.grading.copy(global = w)
+                    }
+                    onChange(settings.copy(grading = nextG), false)
+                },
+                onCommit = onCommit,
+            )
+
+            TactileHorizontalDial(
+                label = "${zones[gradeZone]} Luminance",
+                value = wheel.lum,
+                min = -100f,
+                max = 100f,
+                defaultValue = 0f,
+                totalTicks = 60,
+                valueFormatter = ::fmtSigned,
+                tokens = tokens,
+                compactHeader = true,
+                onValueChange = { lv ->
+                    val nextG = when (gradeZone) {
+                        0 -> settings.grading.copy(shadows = wheel.copy(lum = lv))
+                        1 -> settings.grading.copy(midtones = wheel.copy(lum = lv))
+                        2 -> settings.grading.copy(highlights = wheel.copy(lum = lv))
+                        else -> settings.grading.copy(global = wheel.copy(lum = lv))
+                    }
+                    onChange(settings.copy(grading = nextG), false)
+                },
+                onValueChangeFinished = onCommit,
+                modifier = Modifier.padding(bottom = 6.dp),
+            )
         }
     }
 }
 
 // =========================================================================
-// TAB 4: DETAIL & EFFECTS (All 11 Sliders in One Smooth Scrollable Column)
+// TAB 4: DETAIL & EFFECTS (Circular Parameter Carousel + Tactile Dial)
 // =========================================================================
 
 @Composable
-private fun DetailEffectsPanel(
+private fun DetailDialPanel(
     settings: DevelopSettings,
+    selectedParamId: String,
+    tokens: GalleriaTokens,
+    onSelectParam: (String) -> Unit,
     onChange: (DevelopSettings, Boolean) -> Unit,
     onCommit: () -> Unit,
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(bottom = 14.dp),
-    ) {
-        StudioSectionHeader("Presence & Sharpness")
-        ExpressiveStudioSlider(
+    val detailItems = listOf(
+        DialParameterItem(
+            id = "texture",
             label = "Texture",
+            icon = Icons.Rounded.Texture,
             value = settings.effects.texture,
             min = -100f,
             max = 100f,
             defaultValue = 0f,
-            valueFormatter = ::fmtSigned,
-            onValueChange = { onChange(settings.copy(effects = settings.effects.copy(texture = it)), false) },
-            onValueChangeFinished = onCommit,
-        )
-        ExpressiveStudioSlider(
+            shortValue = fmtSigned(settings.effects.texture),
+            fullFormatter = ::fmtSigned,
+        ),
+        DialParameterItem(
+            id = "clarity",
             label = "Clarity",
+            icon = Icons.Rounded.LensBlur,
             value = settings.effects.clarity,
             min = -100f,
             max = 100f,
             defaultValue = 0f,
-            valueFormatter = ::fmtSigned,
-            onValueChange = { onChange(settings.copy(effects = settings.effects.copy(clarity = it)), false) },
-            onValueChangeFinished = onCommit,
-        )
-        ExpressiveStudioSlider(
+            shortValue = fmtSigned(settings.effects.clarity),
+            fullFormatter = ::fmtSigned,
+        ),
+        DialParameterItem(
+            id = "dehaze",
             label = "Dehaze",
+            icon = Icons.Rounded.CloudQueue,
             value = settings.effects.dehaze,
             min = -100f,
             max = 100f,
             defaultValue = 0f,
-            valueFormatter = ::fmtSigned,
-            onValueChange = { onChange(settings.copy(effects = settings.effects.copy(dehaze = it)), false) },
-            onValueChangeFinished = onCommit,
-        )
-        ExpressiveStudioSlider(
+            shortValue = fmtSigned(settings.effects.dehaze),
+            fullFormatter = ::fmtSigned,
+        ),
+        DialParameterItem(
+            id = "sharpen",
             label = "Sharpen",
+            icon = Icons.Rounded.Details,
             value = settings.detail.sharpenAmount,
             min = 0f,
             max = 150f,
             defaultValue = 0f,
-            valueFormatter = { "${it.roundToInt()}" },
-            onValueChange = { onChange(settings.copy(detail = settings.detail.copy(sharpenAmount = it)), false) },
-            onValueChangeFinished = onCommit,
-        )
-        ExpressiveStudioSlider(
-            label = "Luminance Denoise",
+            shortValue = "${settings.detail.sharpenAmount.roundToInt()}",
+            fullFormatter = { "${it.roundToInt()}" },
+        ),
+        DialParameterItem(
+            id = "luma_nr",
+            label = "Luma NR",
+            icon = Icons.Rounded.BlurOn,
             value = settings.detail.nrLuminance,
             min = 0f,
             max = 100f,
             defaultValue = 0f,
-            valueFormatter = { "${it.roundToInt()}" },
-            onValueChange = { onChange(settings.copy(detail = settings.detail.copy(nrLuminance = it)), false) },
-            onValueChangeFinished = onCommit,
-        )
-        ExpressiveStudioSlider(
-            label = "Color Denoise",
+            shortValue = "${settings.detail.nrLuminance.roundToInt()}",
+            fullFormatter = { "${it.roundToInt()}" },
+        ),
+        DialParameterItem(
+            id = "color_nr",
+            label = "Color NR",
+            icon = Icons.Rounded.BlurCircular,
             value = settings.detail.nrColor,
             min = 0f,
             max = 100f,
             defaultValue = 0f,
-            valueFormatter = { "${it.roundToInt()}" },
-            onValueChange = { onChange(settings.copy(detail = settings.detail.copy(nrColor = it)), false) },
-            onValueChangeFinished = onCommit,
-        )
-
-        StudioSectionHeader("Optics & Analog Film")
-        ExpressiveStudioSlider(
+            shortValue = "${settings.detail.nrColor.roundToInt()}",
+            fullFormatter = { "${it.roundToInt()}" },
+        ),
+        DialParameterItem(
+            id = "vignette",
             label = "Vignette",
+            icon = Icons.Rounded.Vignette,
             value = settings.vignette.amount,
             min = -100f,
             max = 100f,
             defaultValue = 0f,
-            valueFormatter = ::fmtSigned,
-            onValueChange = { onChange(settings.copy(vignette = settings.vignette.copy(amount = it)), false) },
-            onValueChangeFinished = onCommit,
-        )
-        ExpressiveStudioSlider(
-            label = "Vignette Midpoint",
+            shortValue = fmtSigned(settings.vignette.amount),
+            fullFormatter = ::fmtSigned,
+        ),
+        DialParameterItem(
+            id = "midpoint",
+            label = "Midpoint",
+            icon = Icons.Rounded.RadioButtonUnchecked,
             value = settings.vignette.midpoint,
             min = 0f,
             max = 100f,
             defaultValue = 50f,
-            valueFormatter = { "${it.roundToInt()}" },
-            onValueChange = { onChange(settings.copy(vignette = settings.vignette.copy(midpoint = it)), false) },
-            onValueChangeFinished = onCommit,
-        )
-        ExpressiveStudioSlider(
-            label = "Vignette Feather",
+            shortValue = "${settings.vignette.midpoint.roundToInt()}",
+            fullFormatter = { "${it.roundToInt()}" },
+        ),
+        DialParameterItem(
+            id = "feather",
+            label = "Feather",
+            icon = Icons.Rounded.BlurCircular,
             value = settings.vignette.feather,
             min = 0f,
             max = 100f,
             defaultValue = 50f,
-            valueFormatter = { "${it.roundToInt()}" },
-            onValueChange = { onChange(settings.copy(vignette = settings.vignette.copy(feather = it)), false) },
-            onValueChangeFinished = onCommit,
-        )
-        ExpressiveStudioSlider(
-            label = "Film Grain",
+            shortValue = "${settings.vignette.feather.roundToInt()}",
+            fullFormatter = { "${it.roundToInt()}" },
+        ),
+        DialParameterItem(
+            id = "grain",
+            label = "Grain",
+            icon = Icons.Rounded.Grain,
             value = settings.grain.amount,
             min = 0f,
             max = 100f,
             defaultValue = 0f,
-            valueFormatter = { "${it.roundToInt()}" },
-            onValueChange = { onChange(settings.copy(grain = settings.grain.copy(amount = it)), false) },
-            onValueChangeFinished = onCommit,
-        )
-        ExpressiveStudioSlider(
+            shortValue = "${settings.grain.amount.roundToInt()}",
+            fullFormatter = { "${it.roundToInt()}" },
+        ),
+        DialParameterItem(
+            id = "grain_size",
             label = "Grain Size",
+            icon = Icons.Rounded.ScatterPlot,
             value = settings.grain.size,
             min = 0f,
             max = 100f,
             defaultValue = 25f,
-            valueFormatter = { "${it.roundToInt()}" },
-            onValueChange = { onChange(settings.copy(grain = settings.grain.copy(size = it)), false) },
+            shortValue = "${settings.grain.size.roundToInt()}",
+            fullFormatter = { "${it.roundToInt()}" },
+        ),
+    )
+
+    val activeItem = detailItems.firstOrNull { it.id == selectedParamId } ?: detailItems.first()
+
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "PRESENCE · OPTICS · FILM GRAIN",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    letterSpacing = 1.05.sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = tokens.textTertiary,
+            )
+        }
+
+        DialParameterCarousel(
+            items = detailItems,
+            selectedId = activeItem.id,
+            tokens = tokens,
+            onSelect = { onSelectParam(it.id) },
+        )
+
+        TactileHorizontalDial(
+            label = activeItem.label,
+            value = activeItem.value,
+            min = activeItem.min,
+            max = activeItem.max,
+            defaultValue = activeItem.defaultValue,
+            totalTicks = activeItem.totalTicks,
+            majorTickEvery = activeItem.majorTickEvery,
+            valueFormatter = activeItem.fullFormatter,
+            tokens = tokens,
+            onValueChange = { v ->
+                val next = when (activeItem.id) {
+                    "texture" -> settings.copy(effects = settings.effects.copy(texture = v))
+                    "clarity" -> settings.copy(effects = settings.effects.copy(clarity = v))
+                    "dehaze" -> settings.copy(effects = settings.effects.copy(dehaze = v))
+                    "sharpen" -> settings.copy(detail = settings.detail.copy(sharpenAmount = v))
+                    "luma_nr" -> settings.copy(detail = settings.detail.copy(nrLuminance = v))
+                    "color_nr" -> settings.copy(detail = settings.detail.copy(nrColor = v))
+                    "vignette" -> settings.copy(vignette = settings.vignette.copy(amount = v))
+                    "midpoint" -> settings.copy(vignette = settings.vignette.copy(midpoint = v))
+                    "feather" -> settings.copy(vignette = settings.vignette.copy(feather = v))
+                    "grain" -> settings.copy(grain = settings.grain.copy(amount = v))
+                    else -> settings.copy(grain = settings.grain.copy(size = v))
+                }
+                onChange(next, false)
+            },
             onValueChangeFinished = onCommit,
+            modifier = Modifier.padding(bottom = 8.dp),
         )
     }
 }
 
 // =========================================================================
-// TAB 5: CROP & LOCAL MASKS
+// TAB 5: CROP, STRAIGHTEN & LOCAL MASKS
 // =========================================================================
 
 @Composable
-private fun CropAndMasksPanel(
+private fun CropAndMasksDialPanel(
     settings: DevelopSettings,
     subMode: Int,
     activeAspect: String,
+    aspectPortrait: Boolean,
     activeMaskId: Long?,
+    selectedMaskParam: String,
+    tokens: GalleriaTokens,
     onSubModeChange: (Int) -> Unit,
     onAspectSelected: (String) -> Unit,
+    onToggleAspectOrientation: () -> Unit,
+    onRotate90: () -> Unit,
+    onStraightenChange: (Float) -> Unit,
+    onStraightenDraggingChange: (Boolean) -> Unit,
+    onStraightenFinished: () -> Unit,
+    onResetCrop: () -> Unit,
     onSelectMask: (Long?) -> Unit,
+    onSelectMaskParam: (String) -> Unit,
     onChange: (DevelopSettings, Boolean) -> Unit,
     onCommit: () -> Unit,
 ) {
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
+                .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             SegmentedPillBar(
                 options = listOf("Crop & Rotate", "Local Masks"),
                 selectedIndex = subMode,
+                tokens = tokens,
                 onSelect = onSubModeChange,
             )
+
             if (subMode == 0) {
-                TextButton(
-                    onClick = {
-                        onAspectSelected("free")
-                        onChange(settings.copy(crop = DevCrop(), orientation = "Normal"), true)
-                    },
-                ) {
-                    Text("Reset", style = MaterialTheme.typography.labelSmall, color = DarkroomTokens.accent)
+                val cropModified = settings.crop != DevCrop() || settings.orientation != "Normal"
+                if (cropModified) {
+                    Text(
+                        text = "Reset",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = tokens.accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onResetCrop)
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
                 }
             }
         }
 
         if (subMode == 0) {
-            Column(
+            // Aspect ratio chips + Portrait/Landscape swap button for non-square locked presets
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(bottom = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    listOf("free" to "Free", "1:1" to "1:1", "4:5" to "4:5", "3:2" to "3:2", "16:9" to "16:9")
-                        .forEach { (key, label) ->
-                            StudioMiniChip(
-                                label = label,
-                                selected = activeAspect == key,
-                                onClick = { onAspectSelected(key) },
-                            )
-                        }
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    GeometryButton(
-                        icon = Icons.Rounded.RotateRight,
-                        label = "Rotate 90°",
-                        active = settings.orientation != "Normal",
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            val idx = OrientationSteps.indexOf(settings.orientation).coerceAtLeast(0)
-                            val nextOri = OrientationSteps[(idx + 1) % OrientationSteps.size]
-                            onChange(settings.copy(orientation = nextOri), true)
-                        },
-                    )
-                    GeometryButton(
-                        icon = Icons.Rounded.Flip,
-                        label = "Flip H",
-                        active = settings.crop.flipH,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            onChange(settings.copy(crop = settings.crop.copy(flipH = !settings.crop.flipH)), true)
-                        },
-                    )
-                    GeometryButton(
-                        icon = Icons.Rounded.Flip,
-                        label = "Flip V",
-                        active = settings.crop.flipV,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            onChange(settings.copy(crop = settings.crop.copy(flipV = !settings.crop.flipV)), true)
-                        },
+                val aspects = listOf(
+                    "free" to "Free",
+                    "original" to "Original",
+                    "1:1" to "1:1",
+                    "4:5" to if (aspectPortrait) "4:5" else "5:4",
+                    "3:2" to if (aspectPortrait) "2:3" else "3:2",
+                    "16:9" to if (aspectPortrait) "9:16" else "16:9",
+                )
+                aspects.forEach { (key, label) ->
+                    StudioMiniChip(
+                        label = label,
+                        selected = activeAspect == key,
+                        tokens = tokens,
+                        onClick = { onAspectSelected(key) },
                     )
                 }
-
-                ExpressiveStudioSlider(
-                    label = "Straighten",
-                    value = settings.crop.geometry.angle,
-                    min = -45f,
-                    max = 45f,
-                    defaultValue = 0f,
-                    valueFormatter = { String.format(Locale.US, "%+.1f°", it) },
-                    onValueChange = { angle ->
-                        onChange(
-                            settings.copy(
-                                crop = settings.crop.copy(
-                                    geometry = settings.crop.geometry.copy(angle = angle),
-                                ),
-                            ),
-                            false,
+                if (activeAspect in setOf("4:5", "3:2", "16:9")) {
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(tokens.accentSubtle)
+                            .border(1.dp, tokens.accent.copy(alpha = 0.45f), CircleShape)
+                            .clickable(onClick = onToggleAspectOrientation),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Rounded.SwapHoriz,
+                            contentDescription = "Flip aspect orientation",
+                            tint = tokens.accent,
+                            modifier = Modifier.size(16.dp),
                         )
+                    }
+                }
+            }
+
+            // Geometry quick actions: Rotate 90° / Flip H / Flip V
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                GeometryButton(
+                    icon = Icons.Rounded.RotateRight,
+                    label = "Rotate 90°",
+                    tokens = tokens,
+                    modifier = Modifier.weight(1f),
+                    onClick = onRotate90,
+                )
+                GeometryButton(
+                    icon = Icons.Rounded.Flip,
+                    label = "Flip H",
+                    active = settings.crop.flipH,
+                    tokens = tokens,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        onChange(settings.copy(crop = settings.crop.copy(flipH = !settings.crop.flipH)), true)
                     },
-                    onValueChangeFinished = onCommit,
+                )
+                GeometryButton(
+                    icon = Icons.Rounded.Flip,
+                    label = "Flip V",
+                    active = settings.crop.flipV,
+                    tokens = tokens,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        onChange(settings.copy(crop = settings.crop.copy(flipV = !settings.crop.flipV)), true)
+                    },
                 )
             }
+
+            // Precision Straighten Mechanical Dial (-45° to +45°, 90 ticks = 1° per tick!)
+            TactileHorizontalDial(
+                label = "Straighten",
+                value = settings.crop.geometry.angle,
+                min = -45f,
+                max = 45f,
+                defaultValue = 0f,
+                totalTicks = 90,
+                majorTickEvery = 5,
+                valueFormatter = { String.format(Locale.US, "%+.1f°", it) },
+                onValueChange = onStraightenChange,
+                onValueChangeFinished = onStraightenFinished,
+                onDraggingChange = onStraightenDraggingChange,
+                tokens = tokens,
+                compactHeader = true,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
         } else {
+            // Local Masks Sub-mode
             val active = settings.masks.firstOrNull { it.id == activeMaskId } ?: settings.masks.firstOrNull()
-            Column(
+
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(bottom = 14.dp),
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    StudioMiniChip(
-                        label = "+ Radial",
-                        selected = false,
-                        onClick = {
-                            if (settings.masks.size < 8) {
-                                val next = DevMask(
-                                    id = System.currentTimeMillis(),
-                                    name = "Radial ${settings.masks.size + 1}",
-                                    components = listOf(
-                                        DevMaskComponent(
-                                            shape = DevMaskShape(
-                                                kind = "radial",
-                                                center = DevPoint(0.5f, 0.5f),
-                                                rx = 0.30f,
-                                                ry = 0.25f,
-                                                feather = 50f,
-                                            ),
+                StudioMiniChip(
+                    label = "+ Radial",
+                    selected = false,
+                    tokens = tokens,
+                    onClick = {
+                        if (settings.masks.size < 8) {
+                            val nextId = (settings.masks.maxOfOrNull { it.id } ?: 0L) + 1L
+                            val next = DevMask(
+                                id = nextId,
+                                name = "Radial $nextId",
+                                components = listOf(
+                                    DevMaskComponent(
+                                        shape = DevMaskShape(
+                                            kind = "radial",
+                                            center = DevPoint(0.5f, 0.5f),
+                                            rx = 0.28f,
+                                            ry = 0.24f,
+                                            feather = 50f,
                                         ),
                                     ),
-                                    adjust = mapOf("exposure" to 0.4f),
-                                )
-                                onSelectMask(next.id)
-                                onChange(settings.copy(masks = settings.masks + next), true)
-                            }
-                        },
-                    )
-                    StudioMiniChip(
-                        label = "+ Linear",
-                        selected = false,
-                        onClick = {
-                            if (settings.masks.size < 8) {
-                                val next = DevMask(
-                                    id = System.currentTimeMillis(),
-                                    name = "Linear ${settings.masks.size + 1}",
-                                    components = listOf(
-                                        DevMaskComponent(
-                                            shape = DevMaskShape(
-                                                kind = "linear",
-                                                start = DevPoint(0.5f, 0.15f),
-                                                end = DevPoint(0.5f, 0.55f),
-                                                feather = 50f,
-                                            ),
-                                        ),
-                                    ),
-                                    adjust = mapOf("exposure" to -0.5f),
-                                )
-                                onSelectMask(next.id)
-                                onChange(settings.copy(masks = settings.masks + next), true)
-                            }
-                        },
-                    )
-                    settings.masks.forEachIndexed { idx, mask ->
-                        val kind = mask.components.firstOrNull()?.shape?.kind ?: "radial"
-                        StudioMiniChip(
-                            label = "${if (kind == "linear") "Lin" else "Rad"} ${idx + 1}",
-                            selected = mask.id == active?.id,
-                            onClick = { onSelectMask(mask.id) },
-                        )
-                    }
-                    if (active != null) {
-                        StudioMiniChip(
-                            label = if (active.invert) "Inverted" else "Invert",
-                            selected = active.invert,
-                            onClick = {
-                                val nextMasks = settings.masks.map { if (it.id == active.id) it.copy(invert = !it.invert) else it }
-                                onChange(settings.copy(masks = nextMasks), true)
-                            },
-                        )
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .background(DarkroomTokens.bgSurface)
-                                .clickable {
-                                    val remaining = settings.masks.filterNot { it.id == active.id }
-                                    onSelectMask(remaining.firstOrNull()?.id)
-                                    onChange(settings.copy(masks = remaining), true)
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Rounded.DeleteOutline, "Delete mask", tint = DarkroomTokens.danger, modifier = Modifier.size(16.dp))
+                                ),
+                                adjust = mapOf("exposure" to 0.35f),
+                            )
+                            onSelectMask(next.id)
+                            onChange(settings.copy(masks = settings.masks + next), true)
                         }
+                    },
+                )
+                StudioMiniChip(
+                    label = "+ Linear",
+                    selected = false,
+                    tokens = tokens,
+                    onClick = {
+                        if (settings.masks.size < 8) {
+                            val nextId = (settings.masks.maxOfOrNull { it.id } ?: 0L) + 1L
+                            val next = DevMask(
+                                id = nextId,
+                                name = "Linear $nextId",
+                                components = listOf(
+                                    DevMaskComponent(
+                                        shape = DevMaskShape(
+                                            kind = "linear",
+                                            start = DevPoint(0.5f, 0.15f),
+                                            end = DevPoint(0.5f, 0.55f),
+                                            feather = 50f,
+                                        ),
+                                    ),
+                                ),
+                                adjust = mapOf("exposure" to -0.5f),
+                            )
+                            onSelectMask(next.id)
+                            onChange(settings.copy(masks = settings.masks + next), true)
+                        }
+                    },
+                )
+                settings.masks.forEachIndexed { idx, mask ->
+                    val kind = mask.components.firstOrNull()?.shape?.kind ?: "radial"
+                    StudioMiniChip(
+                        label = "${if (kind == "linear") "Lin" else "Rad"} ${idx + 1}",
+                        selected = mask.id == active?.id,
+                        tokens = tokens,
+                        onClick = { onSelectMask(mask.id) },
+                    )
+                }
+                if (active != null) {
+                    StudioMiniChip(
+                        label = if (active.invert) "Inverted" else "Invert",
+                        selected = active.invert,
+                        tokens = tokens,
+                        onClick = {
+                            val nextMasks = settings.masks.map {
+                                if (it.id == active.id) it.copy(invert = !it.invert) else it
+                            }
+                            onChange(settings.copy(masks = nextMasks), true)
+                        },
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(tokens.bgSurface)
+                            .border(1.dp, tokens.borderSubtle, CircleShape)
+                            .clickable {
+                                val remaining = settings.masks.filterNot { it.id == active.id }
+                                onSelectMask(remaining.firstOrNull()?.id)
+                                onChange(settings.copy(masks = remaining), true)
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Rounded.DeleteOutline,
+                            contentDescription = "Delete mask",
+                            tint = tokens.danger,
+                            modifier = Modifier.size(16.dp),
+                        )
                     }
                 }
+            }
 
-                if (active == null) {
+            if (active == null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(130.dp)
+                        .padding(horizontal = 24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Text(
-                        text = "Add a Radial or Linear mask above, then drag its handle directly on the photograph.",
+                        text = "Add a Radial or Linear mask above, then drag its pins directly on the photograph.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = DarkroomTokens.textTertiary,
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                        color = tokens.textTertiary,
                     )
-                } else {
-                    fun updateAdjust(key: String, value: Float) {
-                        val nextMasks = settings.masks.map { m ->
-                            if (m.id == active.id) {
-                                m.copy(adjust = m.adjust.toMutableMap().apply { put(key, value) })
-                            } else m
-                        }
-                        onChange(settings.copy(masks = nextMasks), false)
-                    }
-                    fun updateFeather(feather: Float) {
-                        val nextMasks = settings.masks.map { m ->
-                            if (m.id == active.id && m.components.isNotEmpty()) {
-                                val first = m.components.first()
-                                m.copy(
-                                    components = listOf(first.copy(shape = first.shape.copy(feather = feather))) +
-                                        m.components.drop(1),
-                                )
-                            } else m
-                        }
-                        onChange(settings.copy(masks = nextMasks), false)
-                    }
-                    val currentFeather = active.components.firstOrNull()?.shape?.feather ?: 50f
-
-                    ExpressiveStudioSlider(
-                        label = "Mask Exposure",
+                }
+            } else {
+                val currentFeather = active.components.firstOrNull()?.shape?.feather ?: 50f
+                val maskItems = listOf(
+                    DialParameterItem(
+                        id = "exposure",
+                        label = "Exposure",
+                        icon = Icons.Rounded.WbSunny,
                         value = active.adjust["exposure"] ?: 0f,
                         min = -3f,
                         max = 3f,
                         defaultValue = 0f,
-                        valueFormatter = { String.format(Locale.US, "%+.2f EV", it) },
-                        onValueChange = { updateAdjust("exposure", it) },
-                        onValueChangeFinished = onCommit,
-                    )
-                    ExpressiveStudioSlider(
-                        label = "Mask Contrast",
+                        shortValue = String.format(Locale.US, "%+.1f", active.adjust["exposure"] ?: 0f),
+                        fullFormatter = { String.format(Locale.US, "%+.2f EV", it) },
+                    ),
+                    DialParameterItem(
+                        id = "contrast",
+                        label = "Contrast",
+                        icon = Icons.Rounded.Contrast,
                         value = active.adjust["contrast"] ?: 0f,
                         min = -100f,
                         max = 100f,
                         defaultValue = 0f,
-                        valueFormatter = ::fmtSigned,
-                        onValueChange = { updateAdjust("contrast", it) },
-                        onValueChangeFinished = onCommit,
-                    )
-                    ExpressiveStudioSlider(
-                        label = "Mask Shadows",
+                        shortValue = fmtSigned(active.adjust["contrast"] ?: 0f),
+                        fullFormatter = ::fmtSigned,
+                    ),
+                    DialParameterItem(
+                        id = "shadows",
+                        label = "Shadows",
+                        icon = Icons.Rounded.BrightnessLow,
                         value = active.adjust["shadows"] ?: 0f,
                         min = -100f,
                         max = 100f,
                         defaultValue = 0f,
-                        valueFormatter = ::fmtSigned,
-                        onValueChange = { updateAdjust("shadows", it) },
-                        onValueChangeFinished = onCommit,
-                    )
-                    ExpressiveStudioSlider(
-                        label = "Mask Temperature",
+                        shortValue = fmtSigned(active.adjust["shadows"] ?: 0f),
+                        fullFormatter = ::fmtSigned,
+                    ),
+                    DialParameterItem(
+                        id = "temp",
+                        label = "Temp",
+                        icon = Icons.Rounded.Thermostat,
                         value = active.adjust["temp"] ?: 0f,
                         min = -100f,
                         max = 100f,
                         defaultValue = 0f,
-                        valueFormatter = ::fmtSigned,
+                        shortValue = fmtSigned(active.adjust["temp"] ?: 0f),
+                        fullFormatter = ::fmtSigned,
                         gradientColors = TempGradient,
-                        onValueChange = { updateAdjust("temp", it) },
-                        onValueChangeFinished = onCommit,
-                    )
-                    ExpressiveStudioSlider(
-                        label = "Mask Saturation",
+                    ),
+                    DialParameterItem(
+                        id = "saturation",
+                        label = "Saturation",
+                        icon = Icons.Rounded.WaterDrop,
                         value = active.adjust["saturation"] ?: 0f,
                         min = -100f,
                         max = 100f,
                         defaultValue = 0f,
-                        valueFormatter = ::fmtSigned,
+                        shortValue = fmtSigned(active.adjust["saturation"] ?: 0f),
+                        fullFormatter = ::fmtSigned,
                         gradientColors = SaturationGradient,
-                        onValueChange = { updateAdjust("saturation", it) },
-                        onValueChangeFinished = onCommit,
-                    )
-                    ExpressiveStudioSlider(
-                        label = "Mask Feather",
+                    ),
+                    DialParameterItem(
+                        id = "feather",
+                        label = "Feather",
+                        icon = Icons.Rounded.BlurCircular,
                         value = currentFeather,
                         min = 0f,
                         max = 100f,
                         defaultValue = 50f,
-                        valueFormatter = { "${it.roundToInt()}%" },
-                        onValueChange = { updateFeather(it) },
-                        onValueChangeFinished = onCommit,
-                    )
-                }
+                        shortValue = "${currentFeather.roundToInt()}%",
+                        fullFormatter = { "${it.roundToInt()}%" },
+                    ),
+                )
+                val activeParam = maskItems.firstOrNull { it.id == selectedMaskParam } ?: maskItems.first()
+
+                DialParameterCarousel(
+                    items = maskItems,
+                    selectedId = activeParam.id,
+                    tokens = tokens,
+                    onSelect = { onSelectMaskParam(it.id) },
+                )
+
+                TactileHorizontalDial(
+                    label = "Mask ${activeParam.label}",
+                    value = activeParam.value,
+                    min = activeParam.min,
+                    max = activeParam.max,
+                    defaultValue = activeParam.defaultValue,
+                    valueFormatter = activeParam.fullFormatter,
+                    gradientColors = activeParam.gradientColors,
+                    tokens = tokens,
+                    onValueChange = { v ->
+                        val nextMasks = settings.masks.map { m ->
+                            if (m.id != active.id) {
+                                m
+                            } else if (activeParam.id == "feather" && m.components.isNotEmpty()) {
+                                val first = m.components.first()
+                                m.copy(
+                                    components = listOf(first.copy(shape = first.shape.copy(feather = v))) +
+                                        m.components.drop(1),
+                                )
+                            } else {
+                                m.copy(adjust = m.adjust.toMutableMap().apply { put(activeParam.id, v) })
+                            }
+                        }
+                        onChange(settings.copy(masks = nextMasks), false)
+                    },
+                    onValueChangeFinished = onCommit,
+                    compactHeader = true,
+                    modifier = Modifier.padding(bottom = 8.dp),
+                )
             }
         }
     }
 }
 
 // =========================================================================
-// REUSABLE DARKROOM CONTROLS & OVERLAYS
+// REUSABLE THEME-ADAPTIVE STUDIO CONTROLS
 // =========================================================================
 
 @Composable
@@ -1955,6 +2407,7 @@ private fun StudioIconPill(
     icon: ImageVector,
     contentDescription: String,
     tint: Color,
+    tokens: GalleriaTokens,
     active: Boolean = false,
     onClick: () -> Unit,
 ) {
@@ -1962,10 +2415,10 @@ private fun StudioIconPill(
         modifier = Modifier
             .size(36.dp)
             .clip(CircleShape)
-            .background(if (active) DarkroomTokens.accentSubtle else DarkroomTokens.bgElevated)
+            .background(if (active) tokens.accentSubtle else tokens.bgElevated)
             .border(
                 1.dp,
-                if (active) DarkroomTokens.accent.copy(alpha = 0.5f) else DarkroomTokens.borderSubtle,
+                if (active) tokens.accent.copy(alpha = 0.5f) else tokens.borderSubtle,
                 CircleShape,
             )
             .clickable(onClick = onClick),
@@ -1979,13 +2432,14 @@ private fun StudioIconPill(
 private fun SegmentedPillBar(
     options: List<String>,
     selectedIndex: Int,
+    tokens: GalleriaTokens,
     onSelect: (Int) -> Unit,
 ) {
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(16.dp))
-            .background(DarkroomTokens.bgSurface)
-            .border(1.dp, DarkroomTokens.borderSubtle, RoundedCornerShape(16.dp))
+            .background(tokens.bgSurface)
+            .border(1.dp, tokens.borderSubtle, RoundedCornerShape(16.dp))
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
@@ -1994,7 +2448,7 @@ private fun SegmentedPillBar(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(13.dp))
-                    .background(if (selected) DarkroomTokens.accentSubtle else Color.Transparent)
+                    .background(if (selected) tokens.accentSubtle else Color.Transparent)
                     .clickable { onSelect(idx) }
                     .padding(horizontal = 12.dp, vertical = 5.dp),
             ) {
@@ -2003,7 +2457,9 @@ private fun SegmentedPillBar(
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                     ),
-                    color = if (selected) DarkroomTokens.accent else DarkroomTokens.textSecondary,
+                    color = if (selected) tokens.accent else tokens.textSecondary,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
         }
@@ -2014,25 +2470,30 @@ private fun SegmentedPillBar(
 private fun StudioMiniChip(
     label: String,
     selected: Boolean,
-    activeColor: Color = DarkroomTokens.accent,
+    tokens: GalleriaTokens,
+    activeColor: Color = tokens.accent,
     onClick: () -> Unit,
 ) {
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(14.dp))
-            .background(if (selected) activeColor.copy(alpha = 0.18f) else DarkroomTokens.bgSurface)
+            .background(if (selected) activeColor.copy(alpha = 0.16f) else tokens.bgSurface)
             .border(
                 width = 1.dp,
-                color = if (selected) activeColor else DarkroomTokens.borderSubtle,
+                color = if (selected) activeColor else tokens.borderSubtle,
                 shape = RoundedCornerShape(14.dp),
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = 11.dp, vertical = 5.dp),
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (selected) activeColor else DarkroomTokens.textSecondary,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            ),
+            color = if (selected) activeColor else tokens.textSecondary,
+            maxLines = 1,
+            softWrap = false,
         )
     }
 }
@@ -2041,18 +2502,19 @@ private fun StudioMiniChip(
 private fun GeometryButton(
     icon: ImageVector,
     label: String,
+    tokens: GalleriaTokens,
     active: Boolean = false,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     Row(
         modifier = modifier
-            .height(38.dp)
+            .height(34.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(if (active) DarkroomTokens.accentSubtle else DarkroomTokens.bgSurface)
+            .background(if (active) tokens.accentSubtle else tokens.bgSurface)
             .border(
                 1.dp,
-                if (active) DarkroomTokens.accent else DarkroomTokens.borderSubtle,
+                if (active) tokens.accent else tokens.borderSubtle,
                 RoundedCornerShape(12.dp),
             )
             .clickable(onClick = onClick),
@@ -2062,157 +2524,17 @@ private fun GeometryButton(
         Icon(
             icon,
             contentDescription = label,
-            tint = if (active) DarkroomTokens.accent else DarkroomTokens.textPrimary,
-            modifier = Modifier.size(16.dp),
+            tint = if (active) tokens.accent else tokens.textPrimary,
+            modifier = Modifier.size(15.dp),
         )
         Spacer(Modifier.width(5.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = if (active) DarkroomTokens.accent else DarkroomTokens.textPrimary,
+            color = if (active) tokens.accent else tokens.textPrimary,
+            maxLines = 1,
+            softWrap = false,
         )
-    }
-}
-
-@Composable
-private fun CropInteractiveOverlay(
-    rect: DevCropRect,
-    onRectChange: (DevCropRect) -> Unit,
-    onCommit: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .pointerInput(rect) {
-                detectDragGestures(
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        val w = size.width.coerceAtLeast(1).toFloat()
-                        val h = size.height.coerceAtLeast(1).toFloat()
-                        val dx = dragAmount.x / w
-                        val dy = dragAmount.y / h
-                        val px = change.position.x / w
-                        val py = change.position.y / h
-                        val next = when {
-                            abs(px - rect.x0) < 0.14f -> rect.copy(x0 = (rect.x0 + dx).coerceIn(0f, rect.x1 - 0.15f))
-                            abs(px - rect.x1) < 0.14f -> rect.copy(x1 = (rect.x1 + dx).coerceIn(rect.x0 + 0.15f, 1f))
-                            abs(py - rect.y0) < 0.14f -> rect.copy(y0 = (rect.y0 + dy).coerceIn(0f, rect.y1 - 0.15f))
-                            abs(py - rect.y1) < 0.14f -> rect.copy(y1 = (rect.y1 + dy).coerceIn(rect.y0 + 0.15f, 1f))
-                            else -> {
-                                val rw = rect.x1 - rect.x0
-                                val rh = rect.y1 - rect.y0
-                                val nx0 = (rect.x0 + dx).coerceIn(0f, 1f - rw)
-                                val ny0 = (rect.y0 + dy).coerceIn(0f, 1f - rh)
-                                DevCropRect(nx0, ny0, nx0 + rw, ny0 + rh)
-                            }
-                        }
-                        onRectChange(next)
-                    },
-                    onDragEnd = onCommit,
-                    onDragCancel = onCommit,
-                )
-            },
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val left = rect.x0 * size.width
-            val top = rect.y0 * size.height
-            val cw = (rect.x1 - rect.x0) * size.width
-            val ch = (rect.y1 - rect.y0) * size.height
-            val scrim = Color.Black.copy(alpha = 0.56f)
-            drawRect(scrim, Offset.Zero, Size(size.width, top))
-            drawRect(scrim, Offset(0f, top + ch), Size(size.width, (size.height - top - ch).coerceAtLeast(0f)))
-            drawRect(scrim, Offset(0f, top), Size(left, ch))
-            drawRect(scrim, Offset(left + cw, top), Size((size.width - left - cw).coerceAtLeast(0f), ch))
-
-            drawRect(
-                color = Color.White,
-                topLeft = Offset(left, top),
-                size = Size(cw, ch),
-                style = Stroke(width = 1.6.dp.toPx()),
-            )
-            for (i in 1..2) {
-                val gx = left + cw * (i / 3f)
-                val gy = top + ch * (i / 3f)
-                drawLine(Color.White.copy(alpha = 0.4f), Offset(gx, top), Offset(gx, top + ch), 0.9.dp.toPx())
-                drawLine(Color.White.copy(alpha = 0.4f), Offset(left, gy), Offset(left + cw, gy), 0.9.dp.toPx())
-            }
-        }
-    }
-}
-
-@Composable
-private fun MaskInteractiveOverlay(
-    mask: DevMask,
-    onMaskMove: (DevMask) -> Unit,
-    onCommit: () -> Unit,
-) {
-    val firstComp = mask.components.firstOrNull() ?: return
-    val shape = firstComp.shape
-    val isLinear = shape.kind == "linear"
-    val anchorX = if (isLinear) {
-        ((shape.start?.x ?: 0.5f) + (shape.end?.x ?: 0.5f)) / 2f
-    } else {
-        shape.center?.x ?: 0.5f
-    }
-    val anchorY = if (isLinear) {
-        ((shape.start?.y ?: 0.2f) + (shape.end?.y ?: 0.6f)) / 2f
-    } else {
-        shape.center?.y ?: 0.5f
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .pointerInput(mask) {
-                detectDragGestures(
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        val dx = dragAmount.x / size.width.coerceAtLeast(1)
-                        val dy = dragAmount.y / size.height.coerceAtLeast(1)
-                        val nextShape = if (isLinear) {
-                            val s = shape.start ?: DevPoint(0.5f, 0.2f)
-                            val e = shape.end ?: DevPoint(0.5f, 0.6f)
-                            shape.copy(
-                                start = DevPoint((s.x + dx).coerceIn(0f, 1f), (s.y + dy).coerceIn(0f, 1f)),
-                                end = DevPoint((e.x + dx).coerceIn(0f, 1f), (e.y + dy).coerceIn(0f, 1f)),
-                            )
-                        } else {
-                            val c = shape.center ?: DevPoint(0.5f, 0.5f)
-                            shape.copy(
-                                center = DevPoint((c.x + dx).coerceIn(0.05f, 0.95f), (c.y + dy).coerceIn(0.05f, 0.95f)),
-                            )
-                        }
-                        val nextComps = listOf(firstComp.copy(shape = nextShape)) + mask.components.drop(1)
-                        onMaskMove(mask.copy(components = nextComps))
-                    },
-                    onDragEnd = onCommit,
-                    onDragCancel = onCommit,
-                )
-            },
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val cx = anchorX * size.width
-            val cy = anchorY * size.height
-            if (isLinear) {
-                drawLine(
-                    color = DarkroomTokens.accent,
-                    start = Offset(0f, cy),
-                    end = Offset(size.width, cy),
-                    strokeWidth = 2.dp.toPx(),
-                )
-            } else {
-                val rx = (shape.rx ?: 0.30f) * size.width
-                val ry = (shape.ry ?: 0.25f) * size.height
-                drawOval(
-                    color = DarkroomTokens.accent.copy(alpha = 0.85f),
-                    topLeft = Offset(cx - rx, cy - ry),
-                    size = Size(rx * 2f, ry * 2f),
-                    style = Stroke(width = 1.8.dp.toPx()),
-                )
-            }
-            drawCircle(Color.White, radius = 9.dp.toPx(), center = Offset(cx, cy))
-            drawCircle(DarkroomTokens.accent, radius = 4.5.dp.toPx(), center = Offset(cx, cy))
-        }
     }
 }
 
@@ -2221,6 +2543,7 @@ private fun MaskInteractiveOverlay(
 private fun DarkroomExportSheet(
     engineLabel: String,
     isExporting: Boolean,
+    tokens: GalleriaTokens,
     onDismiss: () -> Unit,
     onExport: (format: String, quality: Int, maxEdge: Int, share: Boolean) -> Unit,
 ) {
@@ -2231,8 +2554,8 @@ private fun DarkroomExportSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = DarkroomTokens.bgElevated,
-        contentColor = DarkroomTokens.textPrimary,
+        containerColor = tokens.bgElevated,
+        contentColor = tokens.textPrimary,
     ) {
         Column(
             modifier = Modifier
@@ -2250,26 +2573,26 @@ private fun DarkroomExportSheet(
                 Text(
                     engineLabel,
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = GalleriaMonoFont),
-                    color = DarkroomTokens.accent,
+                    color = tokens.accent,
                 )
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StudioMiniChip("JPEG", format == "jpeg") { format = "jpeg" }
-                StudioMiniChip("PNG (Lossless)", format == "png") { format = "png" }
+                StudioMiniChip("JPEG", format == "jpeg", tokens) { format = "jpeg" }
+                StudioMiniChip("PNG (Lossless)", format == "png", tokens) { format = "png" }
             }
 
             if (format == "jpeg") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(85 to "Web 85%", 92 to "Studio 92%", 98 to "Archival 98%").forEach { (q, lbl) ->
-                        StudioMiniChip(lbl, quality == q) { quality = q }
+                        StudioMiniChip(lbl, quality == q, tokens) { quality = q }
                     }
                 }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(0 to "Full Res", 2400 to "2400px", 1600 to "1600px").forEach { (edge, lbl) ->
-                    StudioMiniChip(lbl, maxEdge == edge) { maxEdge = edge }
+                    StudioMiniChip(lbl, maxEdge == edge, tokens) { maxEdge = edge }
                 }
             }
 
@@ -2281,58 +2604,41 @@ private fun DarkroomExportSheet(
                     enabled = !isExporting,
                     onClick = { onExport(format, quality, maxEdge, true) },
                     shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.weight(1f).height(48.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp),
                 ) {
                     Icon(Icons.Rounded.Share, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Share")
+                    Text("Share", maxLines = 1, softWrap = false)
                 }
                 Button(
                     enabled = !isExporting,
                     onClick = { onExport(format, quality, maxEdge, false) },
                     shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = DarkroomTokens.accent,
-                        contentColor = DarkroomTokens.accentOn,
+                        containerColor = tokens.accent,
+                        contentColor = tokens.accentOn,
                     ),
-                    modifier = Modifier.weight(1.3f).height(48.dp),
+                    modifier = Modifier
+                        .weight(1.3f)
+                        .height(48.dp),
                 ) {
                     if (isExporting) {
                         CircularProgressIndicator(
-                            color = DarkroomTokens.accentOn,
+                            color = tokens.accentOn,
                             strokeWidth = 2.dp,
                             modifier = Modifier.size(18.dp),
                         )
                     } else {
                         Icon(Icons.Rounded.SaveAlt, null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Save to Gallery")
+                        Text("Save to Gallery", maxLines = 1, softWrap = false)
                     }
                 }
             }
             Spacer(Modifier.height(10.dp))
         }
-    }
-}
-
-private fun aspectRectFor(aspect: String, bmp: Bitmap?): DevCropRect {
-    if (aspect == "free") return DevCropRect(0f, 0f, 1f, 1f)
-    val imgRatio = if (bmp != null && bmp.height > 0) bmp.width.toFloat() / bmp.height.toFloat() else 1f
-    val targetRatio = when (aspect) {
-        "1:1" -> 1f
-        "4:5" -> 0.8f
-        "3:2" -> 1.5f
-        "16:9" -> 16f / 9f
-        else -> return DevCropRect(0f, 0f, 1f, 1f)
-    }
-    return if (targetRatio > imgRatio) {
-        val normH = (imgRatio / targetRatio).coerceIn(0.15f, 1f)
-        val margin = (1f - normH) / 2f
-        DevCropRect(0f, margin, 1f, 1f - margin)
-    } else {
-        val normW = (targetRatio / imgRatio).coerceIn(0.15f, 1f)
-        val margin = (1f - normW) / 2f
-        DevCropRect(margin, 0f, 1f - margin, 1f)
     }
 }
 

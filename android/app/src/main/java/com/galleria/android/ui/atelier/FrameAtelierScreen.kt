@@ -64,11 +64,15 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.galleria.android.ui.darkroom.DialHapticEvent
+import com.galleria.android.ui.darkroom.performDialHaptic
 import coil.compose.AsyncImage
 import com.galleria.android.data.mediastore.MediaStoreRepository
 import com.galleria.android.data.model.ExifInfo
@@ -101,7 +105,7 @@ fun FrameAtelierScreen(
     onShareIntent: (Intent) -> Unit,
 ) {
     val tokens = LocalGalleriaTokens.current
-    val haptic = LocalHapticFeedback.current
+    val view = LocalView.current
     val scope = rememberCoroutineScope()
 
     var selectedUri by remember(initialPhotoUri, photos) {
@@ -147,26 +151,42 @@ fun FrameAtelierScreen(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Frame Atelier",
                     style = MaterialTheme.typography.headlineSmall.copy(fontFamily = GalleriaSerifFont),
                     color = tokens.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = config.template.label,
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = GalleriaMonoFont),
                     color = tokens.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { showPhotoPicker = true }) {
-                    Text("Photo", color = tokens.accent)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(
+                    onClick = { showPhotoPicker = true },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = "Photo",
+                        color = tokens.accent,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
                 }
                 IconButton(
                     enabled = sourceBitmap != null,
+                    modifier = Modifier.size(38.dp),
                     onClick = {
                         scope.launch {
                             val bmp = selectedUri?.let { mediaRepo.decodeSampledBitmap(it, 2600) } ?: sourceBitmap ?: return@launch
@@ -199,28 +219,40 @@ fun FrameAtelierScreen(
                                 onStatusMessage(if (saved != null) "Framed print saved to Pictures/Galleria" else "Save failed")
                             }
                         }
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                        .padding(horizontal = 13.dp, vertical = 8.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Icon(Icons.Rounded.SaveAlt, contentDescription = null, tint = tokens.accentOn, modifier = Modifier.size(16.dp))
-                        Text("Save", style = MaterialTheme.typography.labelMedium, color = tokens.accentOn)
+                        Text(
+                            text = "Save",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = tokens.accentOn,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
             }
         }
 
         // Photo-first live framed print stage with direct touch watermark dragging/pinch/rotate
+        val latestConfig by rememberUpdatedState(config)
+        val latestActiveWatermarkId by rememberUpdatedState(activeWatermarkId)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
                 .padding(horizontal = 16.dp, vertical = 8.dp)
-                .pointerInput(config.watermarks, activeWatermarkId) {
-                    val activeId = activeWatermarkId ?: config.watermarks.lastOrNull()?.id ?: return@pointerInput
+                .pointerInput(Unit) {
                     detectTransformGestures { _, pan, zoom, rotation ->
+                        val curConfig = latestConfig
+                        val activeId = latestActiveWatermarkId ?: curConfig.watermarks.lastOrNull()?.id
+                            ?: return@detectTransformGestures
                         val w = size.width.coerceAtLeast(1).toFloat()
                         val h = size.height.coerceAtLeast(1).toFloat()
-                        val updated = config.watermarks.map { layer ->
+                        val prevSnapX = showSnapX
+                        val prevSnapY = showSnapY
+                        val updated = curConfig.watermarks.map { layer ->
                             if (layer.id != activeId) layer
                             else {
                                 val snapped = FrameLayoutMath.snapWatermarkPosition(
@@ -229,6 +261,9 @@ fun FrameAtelierScreen(
                                 )
                                 showSnapX = snapped.snappedCenterX
                                 showSnapY = snapped.snappedCenterY
+                                if ((snapped.snappedCenterX && !prevSnapX) || (snapped.snappedCenterY && !prevSnapY)) {
+                                    performDialHaptic(view, DialHapticEvent.TICK)
+                                }
                                 layer.copy(
                                     x = snapped.x,
                                     y = snapped.y,
@@ -237,7 +272,7 @@ fun FrameAtelierScreen(
                                 )
                             }
                         }
-                        config = config.copy(watermarks = updated)
+                        config = curConfig.copy(watermarks = updated)
                     }
                 },
             contentAlignment = Alignment.Center,
@@ -294,16 +329,15 @@ fun FrameAtelierScreen(
                             .height(36.dp)
                             .clip(RoundedCornerShape(18.dp))
                             .background(if (selected) tokens.accentSubtle else tokens.bgSurface)
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                activeDeckTab = idx
-                            },
+                            .clickable { activeDeckTab = idx },
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = label,
                             style = MaterialTheme.typography.labelMedium,
                             color = if (selected) tokens.accent else tokens.textSecondary,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }
@@ -322,7 +356,7 @@ fun FrameAtelierScreen(
                             val selected = config.template == tpl
                             Column(
                                 modifier = Modifier
-                                    .width(104.dp)
+                                    .width(116.dp)
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(if (selected) tokens.accentSubtle else tokens.bgSurface)
                                     .border(
@@ -330,15 +364,24 @@ fun FrameAtelierScreen(
                                         color = if (selected) tokens.accent else tokens.borderSubtle,
                                         shape = RoundedCornerShape(14.dp),
                                     )
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        config = config.copy(template = tpl)
-                                    }
+                                    .clickable { config = config.copy(template = tpl) }
                                     .padding(10.dp),
                             ) {
-                                Text(tpl.label, style = MaterialTheme.typography.labelMedium, color = tokens.textPrimary, maxLines = 1)
+                                Text(
+                                    text = tpl.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (selected) tokens.accent else tokens.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                                 Spacer(Modifier.height(2.dp))
-                                Text(tpl.subtitle, style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary, maxLines = 2)
+                                Text(
+                                    text = tpl.subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.textSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                     }

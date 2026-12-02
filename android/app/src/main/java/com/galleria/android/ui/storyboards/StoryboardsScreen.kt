@@ -46,6 +46,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.galleria.android.data.mediastore.MediaStoreRepository
@@ -114,18 +115,22 @@ fun StoryboardsScreen(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Storyboards",
                     style = MaterialTheme.typography.headlineSmall.copy(fontFamily = GalleriaSerifFont),
                     color = tokens.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = template.label,
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = GalleriaMonoFont),
                     color = tokens.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -187,6 +192,8 @@ fun StoryboardsScreen(
                             text = if (template.carouselSlices > 1) "Slice 3×" else "Export",
                             style = MaterialTheme.typography.labelMedium,
                             color = tokens.accentOn,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }

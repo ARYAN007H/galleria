@@ -17,14 +17,14 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 enum class FrameTemplate(val label: String, val subtitle: String) {
-    LEICA_MINIMAL("Leica M", "Clean optical border & badge"),
-    FUJI_RECIPE("Fujifilm", "Recipe tag & exposure strip"),
-    HASSELBLAD_6X6("Hasselblad", "Medium format square mat"),
-    POLAROID_SX70("Polaroid", "Classic instant chin"),
-    MUSEUM_MAT("Museum Mat", "Deep archival double mat"),
-    FILM_STRIP_35MM("35mm Strip", "Sprocket holes & frame code"),
-    GALLERY_FLOATING("Floating", "Shadow-box wall print"),
-    BORDERLESS("Borderless", "Full-bleed with watermark"),
+    LEICA_MINIMAL("Leica M", "Optical border & badge"),
+    FUJI_RECIPE("Fujifilm", "Recipe tag & strip"),
+    HASSELBLAD_6X6("Hasselblad", "6×6 square mat"),
+    POLAROID_SX70("Polaroid", "Instant chin print"),
+    MUSEUM_MAT("Museum Mat", "Archival double mat"),
+    FILM_STRIP_35MM("35mm Strip", "Sprockets & code"),
+    GALLERY_FLOATING("Floating", "Shadow-box print"),
+    BORDERLESS("Borderless", "Full-bleed signature"),
 }
 
 enum class FrameAspect(val label: String, val ratio: Float?) {

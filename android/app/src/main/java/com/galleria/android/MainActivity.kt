@@ -44,8 +44,10 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import android.app.Activity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,8 +56,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.galleria.android.data.model.PhotoItem
 import com.galleria.android.security.SecuritySanitizer
@@ -184,15 +188,37 @@ private fun GalleriaRoot(
     val exifCache by viewModel.exifCache.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
 
+    val view = LocalView.current
     var showAlbumsSheet by remember { mutableStateOf(false) }
     var showAddToAlbumSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var exhibitionChromeVisible by remember { mutableStateOf(true) }
+    var exhibitionWallIsDark by remember { mutableStateOf(tokens.isDark) }
+    var detailImmersive by remember { mutableStateOf(false) }
     var lastDetailUri by remember { mutableStateOf<String?>(null) }
     var lastDarkroomUri by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(detailUri) { if (detailUri != null) lastDetailUri = detailUri }
+    LaunchedEffect(detailUri) {
+        if (detailUri != null) {
+            lastDetailUri = detailUri
+        } else {
+            detailImmersive = false
+        }
+    }
     LaunchedEffect(darkroomUri) { if (darkroomUri != null) lastDarkroomUri = darkroomUri }
+
+    val useDarkSystemIcons = when {
+        darkroomUri != null -> !tokens.isDark
+        detailUri != null -> !tokens.isDark && !detailImmersive
+        activeTab == TopTab.EXHIBIT -> !exhibitionWallIsDark
+        else -> !tokens.isDark
+    }
+    SideEffect {
+        val window = (view.context as? Activity)?.window ?: return@SideEffect
+        val controller = WindowCompat.getInsetsController(window, view)
+        controller.isAppearanceLightStatusBars = useDarkSystemIcons
+        controller.isAppearanceLightNavigationBars = useDarkSystemIcons
+    }
 
     androidx.activity.compose.BackHandler(
         enabled = darkroomUri != null || detailUri != null || selectedUris.isNotEmpty() || activeTab != TopTab.PHOTOS,
@@ -286,6 +312,7 @@ private fun GalleriaRoot(
                         autoWalkSeconds = appearance.exhibitionAutoWalkSec,
                         onRequestExif = viewModel::loadExifIfNeeded,
                         onChromeVisibilityChange = { exhibitionChromeVisible = it },
+                        onWallDarknessChange = { exhibitionWallIsDark = it },
                     )
                 }
             }
@@ -308,9 +335,9 @@ private fun GalleriaRoot(
             )
         }
 
-        // Fullscreen Gesture Detail Viewer overlay with smooth Apple-Photos scale + fade transition
+        // Fullscreen Gesture Detail Viewer overlay (stays mounted underneath Darkroom so there is zero grid flash!)
         AnimatedVisibility(
-            visible = detailUri != null && darkroomUri == null,
+            visible = detailUri != null,
             enter = fadeIn(tween(200)) + scaleIn(initialScale = 0.96f, animationSpec = tween(220)),
             exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.97f, animationSpec = tween(150)),
         ) {
@@ -348,6 +375,7 @@ private fun GalleriaRoot(
                     },
                     onToggleFavorite = viewModel::toggleFavorite,
                     onSetRating = viewModel::setRating,
+                    onImmersiveChange = { detailImmersive = it },
                 )
             }
         }

@@ -512,6 +512,7 @@ private fun PhotoGridTile(
         ImageRequest.Builder(context)
             .data(photo.uriString)
             .size(Size(decodePx, decodePx))
+            .scale(coil.size.Scale.FILL)
             .crossfade(140)
             .build()
     }

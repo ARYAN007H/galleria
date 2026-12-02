@@ -82,6 +82,11 @@ class DevelopSessionController {
     private var nativeLoaded: Boolean = false
     private var fallbackProxy: Bitmap? = null
 
+    // Ping-pong reusable bitmaps eliminate multi-MB per-frame GC allocation during 60fps dial scrubbing
+    private val bitmapPoolLock = Any()
+    private val previewPool = arrayOfNulls<Bitmap>(2)
+    private var poolCursor = 0
+
     val isUsingNativeEngine: Boolean
         get() = NativeLightCraftBridge.isNativeAvailable && nativeLoaded
 
@@ -119,6 +124,10 @@ class DevelopSessionController {
         nativeLoaded = false
         loadedSourceKey = null
         fallbackProxy = null
+        synchronized(bitmapPoolLock) {
+            previewPool[0] = null
+            previewPool[1] = null
+        }
     }
 
     suspend fun renderPreview(
@@ -135,7 +144,7 @@ class DevelopSessionController {
                     ticket = ticket,
                     settingsJson = clean.toJson(),
                     draft = draft,
-                    maxPreviewEdge = if (draft) min(maxEdge, 680) else maxEdge,
+                    maxPreviewEdge = if (draft) min(maxEdge, 480) else maxEdge,
                     applyCrop = applyCrop,
                 )
                 decodeGlrfPacket(packet)
@@ -148,7 +157,7 @@ class DevelopSessionController {
             source = src,
             settings = clean,
             draft = draft,
-            maxEdge = if (draft) min(maxEdge, 640) else maxEdge,
+            maxEdge = if (draft) min(maxEdge, 420) else maxEdge,
             applyCrop = applyCrop,
         )
     }
@@ -223,6 +232,19 @@ class DevelopSessionController {
         out.toByteArray()
     }
 
+    private fun acquireReusableBitmap(w: Int, h: Int): Bitmap = synchronized(bitmapPoolLock) {
+        val slot = poolCursor and 1
+        poolCursor = (poolCursor + 1) and 1
+        val existing = previewPool[slot]
+        if (existing != null && !existing.isRecycled && existing.isMutable && existing.width == w && existing.height == h) {
+            existing
+        } else {
+            val fresh = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            previewPool[slot] = fresh
+            fresh
+        }
+    }
+
     private fun decodeGlrfPacket(packet: ByteArray): RenderedFrame? {
         if (packet.size < 16) return null
         if (packet[0] != 'G'.code.toByte() || packet[1] != 'L'.code.toByte() ||
@@ -255,7 +277,7 @@ class DevelopSessionController {
             HistogramData()
         }
 
-        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val bitmap = acquireReusableBitmap(w, h)
         bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(packet, pixelOffset, expectedPixels.toInt()))
         return RenderedFrame(bitmap = bitmap, histogram = hist, engineName = "LightCraft v0.21 Rust")
     }
@@ -530,11 +552,24 @@ object KotlinFallbackDevelopEngine {
         maxEdge: Int,
         applyCrop: Boolean,
     ): Bitmap {
+        val oriented = when (settings.orientation) {
+            "Rotate90", "Rotate180", "Rotate270" -> {
+                val deg = when (settings.orientation) {
+                    "Rotate90" -> 90f
+                    "Rotate180" -> 180f
+                    else -> 270f
+                }
+                val m = Matrix().apply { postRotate(deg) }
+                Bitmap.createBitmap(source, 0, 0, source.width, source.height, m, true)
+            }
+            else -> source
+        }
+
         val rect = settings.crop.geometry.rect
-        val x0 = if (applyCrop) (rect.x0 * source.width).roundToInt().coerceIn(0, source.width - 1) else 0
-        val y0 = if (applyCrop) (rect.y0 * source.height).roundToInt().coerceIn(0, source.height - 1) else 0
-        val cw = if (applyCrop) ((rect.x1 - rect.x0) * source.width).roundToInt().coerceIn(1, source.width - x0) else source.width
-        val ch = if (applyCrop) ((rect.y1 - rect.y0) * source.height).roundToInt().coerceIn(1, source.height - y0) else source.height
+        val x0 = if (applyCrop) (rect.x0 * oriented.width).roundToInt().coerceIn(0, oriented.width - 1) else 0
+        val y0 = if (applyCrop) (rect.y0 * oriented.height).roundToInt().coerceIn(0, oriented.height - 1) else 0
+        val cw = if (applyCrop) ((rect.x1 - rect.x0) * oriented.width).roundToInt().coerceIn(1, oriented.width - x0) else oriented.width
+        val ch = if (applyCrop) ((rect.y1 - rect.y0) * oriented.height).roundToInt().coerceIn(1, oriented.height - y0) else oriented.height
 
         val longest = max(cw, ch).coerceAtLeast(1)
         val scale = min(1f, maxEdge.toFloat() / longest.toFloat())
@@ -547,6 +582,12 @@ object KotlinFallbackDevelopEngine {
             postTranslate(-x0.toFloat(), -y0.toFloat())
             postScale(scale, scale)
             if (applyCrop && abs(settings.crop.geometry.angle) > 0.05f) {
+                val rad = Math.toRadians(abs(settings.crop.geometry.angle).toDouble())
+                val a = (outW.toFloat() / outH.toFloat().coerceAtLeast(1f)).coerceIn(0.2f, 5f)
+                val c = abs(cos(rad)).toFloat()
+                val s = abs(kotlin.math.sin(rad)).toFloat()
+                val rotScale = max(c + s / a, c + s * a).coerceIn(1f, 2.5f)
+                postScale(rotScale, rotScale, outW / 2f, outH / 2f)
                 postRotate(settings.crop.geometry.angle, outW / 2f, outH / 2f)
             }
             if (settings.crop.flipH || settings.crop.flipV) {
@@ -558,7 +599,8 @@ object KotlinFallbackDevelopEngine {
                 )
             }
         }
-        canvas.drawBitmap(source, matrix, Paint(Paint.FILTER_BITMAP_FLAG))
+        canvas.drawBitmap(oriented, matrix, Paint(Paint.FILTER_BITMAP_FLAG))
+        if (oriented !== source) oriented.recycle()
         return out
     }
 

@@ -42,8 +42,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -54,12 +55,15 @@ import com.galleria.android.data.model.ExifInfo
 import com.galleria.android.data.model.PhotoItem
 import com.galleria.android.ui.theme.GalleriaMonoFont
 import com.galleria.android.ui.theme.GalleriaSerifFont
+import com.galleria.android.ui.theme.LocalGalleriaTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 
 enum class ExhibitionMood(
     val label: String,
+    val isDarkWall: Boolean,
     val wallColor: Color,
     val matColor: Color,
     val placardBg: Color,
@@ -68,7 +72,8 @@ enum class ExhibitionMood(
 ) {
     DAYLIGHT(
         label = "Daylight",
-        wallColor = Color(0xFFF1EEE8),
+        isDarkWall = false,
+        wallColor = Color(0xFFF3F0EA),
         matColor = Color(0xFFFCFBF8),
         placardBg = Color(0xFFE7E2D8),
         inkPrimary = Color(0xFF1B1916),
@@ -76,6 +81,7 @@ enum class ExhibitionMood(
     ),
     WARM_SPOT(
         label = "Warm Spot",
+        isDarkWall = true,
         wallColor = Color(0xFF1A1612),
         matColor = Color(0xFFF6F2E9),
         placardBg = Color(0xFF26201A),
@@ -84,6 +90,7 @@ enum class ExhibitionMood(
     ),
     OBSIDIAN(
         label = "Obsidian",
+        isDarkWall = true,
         wallColor = Color(0xFF0A0B0E),
         matColor = Color(0xFF15171D),
         placardBg = Color(0xFF14161D),
@@ -100,11 +107,27 @@ fun ExhibitionScreen(
     autoWalkSeconds: Int,
     onRequestExif: (String) -> Unit,
     onChromeVisibilityChange: (Boolean) -> Unit = {},
+    onWallDarknessChange: (Boolean) -> Unit = {},
 ) {
-    var mood by remember { mutableStateOf(ExhibitionMood.WARM_SPOT) }
+    val tokens = LocalGalleriaTokens.current
+    var userOverrodeMood by remember { mutableStateOf(false) }
+    var mood by remember {
+        mutableStateOf(if (tokens.isDark) ExhibitionMood.WARM_SPOT else ExhibitionMood.DAYLIGHT)
+    }
     var chromeVisible by remember { mutableStateOf(true) }
     var autoWalk by remember { mutableStateOf(false) }
     var ambientTint by remember { mutableStateOf(Color.Transparent) }
+
+    // Follow app Light/Dark mode automatically unless the user explicitly picked a wall mood
+    LaunchedEffect(tokens.isDark) {
+        if (!userOverrodeMood) {
+            mood = if (tokens.isDark) ExhibitionMood.WARM_SPOT else ExhibitionMood.DAYLIGHT
+        }
+    }
+
+    LaunchedEffect(mood) {
+        onWallDarknessChange(mood.isDarkWall)
+    }
 
     LaunchedEffect(chromeVisible) {
         onChromeVisibilityChange(chromeVisible)
@@ -130,7 +153,6 @@ fun ExhibitionScreen(
 
     val pagerState = rememberPagerState(pageCount = { photos.size })
     val activePhoto = photos.getOrElse(pagerState.currentPage) { photos.first() }
-    val activeExif = exifCache[activePhoto.uriString]
 
     LaunchedEffect(activePhoto.uriString) {
         onRequestExif(activePhoto.uriString)
@@ -139,7 +161,11 @@ fun ExhibitionScreen(
             val palette = Palette.from(sample).generate()
             sample.recycle()
             val rgb = palette.getMutedColor(palette.getDominantColor(0))
-            if (rgb == 0) Color.Transparent else Color(rgb).copy(alpha = 0.22f)
+            if (rgb == 0) {
+                Color.Transparent
+            } else {
+                Color(rgb).copy(alpha = if (mood.isDarkWall) 0.22f else 0.10f)
+            }
         }
         ambientTint = tint
     }
@@ -152,8 +178,8 @@ fun ExhibitionScreen(
         }
     }
 
-    val wallBg by animateColorAsState(mood.wallColor, tween(450), label = "wallBg")
-    val tintBg by animateColorAsState(ambientTint, tween(700), label = "ambientTint")
+    val wallBg by animateColorAsState(mood.wallColor, tween(420), label = "wallBg")
+    val tintBg by animateColorAsState(ambientTint, tween(650), label = "ambientTint")
 
     Box(
         modifier = Modifier
@@ -176,10 +202,18 @@ fun ExhibitionScreen(
         ) { page ->
             val photo = photos[page]
             val exif = exifCache[photo.uriString]
+            val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
+            val absOffset = abs(pageOffset).coerceIn(0f, 1f)
 
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .graphicsLayer {
+                        val s = 1f - absOffset * 0.055f
+                        scaleX = s
+                        scaleY = s
+                        alpha = 1f - absOffset * 0.28f
+                    }
                     .padding(horizontal = 26.dp)
                     .padding(top = 92.dp, bottom = 112.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -190,12 +224,17 @@ fun ExhibitionScreen(
                     modifier = Modifier
                         .weight(1f, fill = false)
                         .shadow(
-                            elevation = 24.dp,
+                            elevation = if (mood.isDarkWall) 24.dp else 18.dp,
                             shape = RoundedCornerShape(4.dp),
-                            ambientColor = Color.Black.copy(alpha = 0.45f),
-                            spotColor = Color.Black.copy(alpha = 0.55f),
+                            ambientColor = Color.Black.copy(alpha = if (mood.isDarkWall) 0.48f else 0.16f),
+                            spotColor = Color.Black.copy(alpha = if (mood.isDarkWall) 0.56f else 0.22f),
                         )
                         .background(mood.matColor)
+                        .border(
+                            width = 0.75.dp,
+                            color = mood.inkPrimary.copy(alpha = if (mood.isDarkWall) 0.08f else 0.10f),
+                            shape = RoundedCornerShape(4.dp),
+                        )
                         .padding(18.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -212,8 +251,13 @@ fun ExhibitionScreen(
                 // Authentic museum wall placard
                 Column(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(mood.placardBg.copy(alpha = 0.85f))
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(mood.placardBg.copy(alpha = 0.88f))
+                        .border(
+                            width = 0.75.dp,
+                            color = mood.inkSecondary.copy(alpha = 0.18f),
+                            shape = RoundedCornerShape(10.dp),
+                        )
                         .padding(horizontal = 18.dp, vertical = 10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
@@ -244,8 +288,8 @@ fun ExhibitionScreen(
         // Top floating curatorial controls (tap wall to hide for pure fullscreen exhibition)
         AnimatedVisibility(
             visible = chromeVisible,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(160)),
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
@@ -259,7 +303,7 @@ fun ExhibitionScreen(
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(20.dp))
-                        .background(mood.placardBg.copy(alpha = 0.88f))
+                        .background(mood.placardBg.copy(alpha = 0.90f))
                         .border(1.dp, mood.inkSecondary.copy(alpha = 0.2f), RoundedCornerShape(20.dp))
                         .padding(horizontal = 4.dp, vertical = 3.dp),
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -270,13 +314,20 @@ fun ExhibitionScreen(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(if (selected) mood.inkPrimary.copy(alpha = 0.14f) else Color.Transparent)
-                                .clickable { mood = m }
+                                .clickable {
+                                    userOverrodeMood = true
+                                    mood = m
+                                }
                                 .padding(horizontal = 11.dp, vertical = 6.dp),
                         ) {
                             Text(
                                 text = m.label,
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                ),
                                 color = if (selected) mood.inkPrimary else mood.inkSecondary,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
                     }
@@ -287,7 +338,8 @@ fun ExhibitionScreen(
                     modifier = Modifier
                         .size(40.dp)
                         .clip(RoundedCornerShape(20.dp))
-                        .background(mood.placardBg.copy(alpha = 0.88f)),
+                        .background(mood.placardBg.copy(alpha = 0.90f))
+                        .border(1.dp, mood.inkSecondary.copy(alpha = 0.2f), RoundedCornerShape(20.dp)),
                 ) {
                     Icon(
                         imageVector = if (autoWalk) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,

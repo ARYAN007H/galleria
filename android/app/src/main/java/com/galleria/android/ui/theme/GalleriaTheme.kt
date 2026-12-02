@@ -60,7 +60,7 @@ data class GalleriaTokens(
     val success: Color,
 )
 
-/** Dedicated color-neutral studio palette so Darkroom color grading is never biased by UI tint. */
+/** Dedicated color-neutral dark studio palette fallback. */
 val DarkroomTokens = GalleriaTokens(
     isDark = true,
     bgBase = Color(0xFF0E0F12),
@@ -82,6 +82,46 @@ val DarkroomTokens = GalleriaTokens(
     danger = Color(0xFFF0685F),
     success = Color(0xFF52C48A),
 )
+
+/**
+ * Adaptive color-neutral Darkroom studio palette:
+ * Follows the active Light or Dark theme and Material You / palette accent while keeping
+ * editing surfaces optically neutral so color grading stays accurate in both modes.
+ */
+fun studioTokensFor(appTokens: GalleriaTokens): GalleriaTokens {
+    val accent = appTokens.accent
+    val accentOn = appTokens.accentOn
+    return if (appTokens.isDark) {
+        DarkroomTokens.copy(
+            accent = accent,
+            accentSubtle = accent.copy(alpha = 0.19f),
+            accentOn = accentOn,
+            pillActive = accent.copy(alpha = 0.24f),
+        )
+    } else {
+        GalleriaTokens(
+            isDark = false,
+            bgBase = Color(0xFFF3F4F7),
+            bgElevated = Color(0xFFFFFFFF),
+            bgSurface = Color(0xFFE9ECF2),
+            bgSurfaceHover = Color(0xFFDDE2EB),
+            bgGlass = Color(0xE0FFFFFF),
+            bgGlassStrong = Color(0xF5FFFFFF),
+            textPrimary = Color(0xFF14171F),
+            textSecondary = Color(0xFF515868),
+            textTertiary = Color(0xFF838B9C),
+            borderSubtle = Color(0x1214171F),
+            borderDefault = Color(0x2214171F),
+            accent = accent,
+            accentSubtle = accent.copy(alpha = 0.13f),
+            accentOn = accentOn,
+            pillBg = Color(0xEBFFFFFF),
+            pillActive = accent.copy(alpha = 0.16f),
+            danger = Color(0xFFD9382E),
+            success = Color(0xFF1E8E5A),
+        )
+    }
+}
 
 fun tokensFor(palette: SurfacePalette, dark: Boolean, customAccent: Color? = null): GalleriaTokens {
     val accent = customAccent ?: if (dark) Color(0xFF7EB2FF) else Color(0xFF0A66FF)
