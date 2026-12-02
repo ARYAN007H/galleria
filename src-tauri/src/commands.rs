@@ -266,6 +266,11 @@ pub async fn get_thumbnail_path(source_path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
+pub async fn get_thumbnail_paths_batch(source_paths: Vec<String>) -> Result<Vec<(String, String)>, String> {
+    Ok(thumb::get_or_create_thumbnails_batch(source_paths).await)
+}
+
+#[tauri::command]
 pub async fn get_index_progress() -> Result<Option<IndexProgress>, String> {
     Ok(None)
 }
