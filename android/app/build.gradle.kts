@@ -14,8 +14,8 @@ android {
         applicationId = "com.galleria.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2701
-        versionName = "0.27.1"
+        versionCode = 2705
+        versionName = "0.27.5"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
