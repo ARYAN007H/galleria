@@ -1,0 +1,401 @@
+package com.galleria.android.viewmodel
+
+import android.app.Application
+import android.content.Intent
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.galleria.android.data.db.AlbumEntity
+import com.galleria.android.data.db.AlbumPhotoCrossRef
+import com.galleria.android.data.db.CustomPresetEntity
+import com.galleria.android.data.db.GalleriaDatabase
+import com.galleria.android.data.db.PhotoMetaEntity
+import com.galleria.android.data.mediastore.MediaStoreRepository
+import com.galleria.android.data.model.BuiltInRecipes
+import com.galleria.android.data.model.DevelopSettings
+import com.galleria.android.data.model.ExifInfo
+import com.galleria.android.data.model.PhotoFlag
+import com.galleria.android.data.model.PhotoItem
+import com.galleria.android.data.model.PhotoMeta
+import com.galleria.android.data.model.SyncCategory
+import com.galleria.android.data.prefs.AppearancePreferences
+import com.galleria.android.data.prefs.AppearanceState
+import com.galleria.android.ui.theme.SurfacePalette
+import com.galleria.android.ui.theme.ThemeMode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+enum class TopTab(val label: String) {
+    PHOTOS("Photos"),
+    FRAME("Frame"),
+    BOARDS("Boards"),
+    EXHIBIT("Exhibit"),
+}
+
+sealed interface LibraryFilter {
+    data object All : LibraryFilter
+    data object Favorites : LibraryFilter
+    data object Edited : LibraryFilter
+    data class Bucket(val name: String) : LibraryFilter
+    data class CustomAlbum(val albumId: Long, val name: String) : LibraryFilter
+}
+
+class GalleriaViewModel(application: Application) : AndroidViewModel(application) {
+    val mediaRepo = MediaStoreRepository(application)
+    val db = GalleriaDatabase.getInstance(application)
+    val prefs = AppearancePreferences(application)
+
+    private val _hasPermission = MutableStateFlow(false)
+    val hasPermission: StateFlow<Boolean> = _hasPermission.asStateFlow()
+
+    private val _activeTab = MutableStateFlow(TopTab.PHOTOS)
+    val activeTab: StateFlow<TopTab> = _activeTab.asStateFlow()
+
+    private val _filter = MutableStateFlow<LibraryFilter>(LibraryFilter.All)
+    val filter: StateFlow<LibraryFilter> = _filter.asStateFlow()
+
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _selectedUris = MutableStateFlow<Set<String>>(emptySet())
+    val selectedUris: StateFlow<Set<String>> = _selectedUris.asStateFlow()
+
+    private val _detailPhotoUri = MutableStateFlow<String?>(null)
+    val detailPhotoUri: StateFlow<String?> = _detailPhotoUri.asStateFlow()
+
+    private val _darkroomPhotoUri = MutableStateFlow<String?>(null)
+    val darkroomPhotoUri: StateFlow<String?> = _darkroomPhotoUri.asStateFlow()
+
+    private val _atelierPhotoUri = MutableStateFlow<String?>(null)
+    val atelierPhotoUri: StateFlow<String?> = _atelierPhotoUri.asStateFlow()
+
+    private val _copiedSettings = MutableStateFlow<DevelopSettings?>(null)
+    val copiedSettings: StateFlow<DevelopSettings?> = _copiedSettings.asStateFlow()
+
+    private val _statusBanner = MutableStateFlow<String?>(null)
+    val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+
+    private val _exifCache = MutableStateFlow<Map<String, ExifInfo>>(emptyMap())
+    val exifCache: StateFlow<Map<String, ExifInfo>> = _exifCache.asStateFlow()
+
+    private val _libraryLoaded = MutableStateFlow(false)
+    val libraryLoaded: StateFlow<Boolean> = _libraryLoaded.asStateFlow()
+
+    val appearance: StateFlow<AppearanceState> = prefs.state.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5_000),
+        AppearanceState(),
+    )
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val allPhotos: StateFlow<List<PhotoItem>> = _hasPermission.flatMapLatest { granted ->
+        if (granted) {
+            mediaRepo.observeDevicePhotos().map { list ->
+                _libraryLoaded.value = true
+                list
+            }
+        } else {
+            _libraryLoaded.value = false
+            flowOf(emptyList())
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val photoMetaMap: StateFlow<Map<String, PhotoMeta>> = db.photoMetaDao().observeAll()
+        .map { list ->
+            list.associate { entity ->
+                entity.uri to PhotoMeta(
+                    uri = entity.uri,
+                    rating = entity.rating,
+                    flag = PhotoFlag.fromRaw(entity.flag),
+                    isFavorite = entity.isFavorite,
+                    developSettingsJson = entity.developSettingsJson,
+                    updatedAt = entity.updatedAt,
+                )
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
+    val albums: StateFlow<List<AlbumEntity>> = db.albumDao().observeAlbums()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val albumLinks: StateFlow<Map<Long, Set<String>>> = db.albumDao().observeAllLinks()
+        .map { links -> links.groupBy({ it.albumId }, { it.photoUri }).mapValues { it.value.toSet() } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
+    val customPresets: StateFlow<List<CustomPresetEntity>> = db.customPresetDao().observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val deviceBuckets: StateFlow<List<Pair<String, Int>>> = allPhotos
+        .map { photos ->
+            photos.groupingBy { it.bucketName }
+                .eachCount()
+                .entries
+                .sortedByDescending { it.value }
+                .map { it.key to it.value }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val filteredPhotos: StateFlow<List<PhotoItem>> = combine(
+        allPhotos,
+        photoMetaMap,
+        albumLinks,
+        _filter,
+        _searchQuery,
+    ) { photos, metaMap, links, activeFilter, query ->
+        val byFilter = when (activeFilter) {
+            LibraryFilter.All -> photos
+            LibraryFilter.Favorites -> photos.filter { metaMap[it.uriString]?.isFavorite == true }
+            LibraryFilter.Edited -> photos.filter { metaMap[it.uriString]?.hasEdits == true }
+            is LibraryFilter.Bucket -> photos.filter { it.bucketName == activeFilter.name }
+            is LibraryFilter.CustomAlbum -> {
+                val uris = links[activeFilter.albumId].orEmpty()
+                photos.filter { it.uriString in uris }
+            }
+        }
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            byFilter
+        } else {
+            byFilter.filter {
+                it.displayName.contains(trimmed, ignoreCase = true) ||
+                    it.bucketName.contains(trimmed, ignoreCase = true) ||
+                    it.monthYearLabel.contains(trimmed, ignoreCase = true)
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun setPermissionGranted(granted: Boolean) {
+        _hasPermission.value = granted
+    }
+
+    fun selectTab(tab: TopTab) {
+        _activeTab.value = tab
+    }
+
+    fun setFilter(filter: LibraryFilter) {
+        _filter.value = filter
+    }
+
+    fun setSearchQuery(query: String) {
+        _searchQuery.value = query
+    }
+
+    fun openDetail(uriString: String) {
+        _detailPhotoUri.value = uriString
+        loadExifIfNeeded(uriString)
+    }
+
+    fun closeDetail() {
+        _detailPhotoUri.value = null
+    }
+
+    fun openDarkroom(uriString: String) {
+        _darkroomPhotoUri.value = uriString
+        loadExifIfNeeded(uriString)
+    }
+
+    fun closeDarkroom() {
+        _darkroomPhotoUri.value = null
+    }
+
+    fun openInFrameAtelier(uriString: String) {
+        _atelierPhotoUri.value = uriString
+        _detailPhotoUri.value = null
+        _activeTab.value = TopTab.FRAME
+        loadExifIfNeeded(uriString)
+    }
+
+    fun toggleSelectPhoto(uriString: String) {
+        _selectedUris.update { set ->
+            if (uriString in set) set - uriString else set + uriString
+        }
+    }
+
+    fun clearSelection() {
+        _selectedUris.value = emptySet()
+    }
+
+    fun selectAllFiltered() {
+        _selectedUris.value = filteredPhotos.value.map { it.uriString }.toSet()
+    }
+
+    fun loadExifIfNeeded(uriString: String) {
+        if (_exifCache.value.containsKey(uriString)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val info = mediaRepo.readExif(uriString)
+            _exifCache.update { it + (uriString to info) }
+        }
+    }
+
+    fun toggleFavorite(uriString: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val current = db.photoMetaDao().getByUri(uriString) ?: PhotoMetaEntity(uri = uriString)
+            db.photoMetaDao().upsert(
+                current.copy(isFavorite = !current.isFavorite, updatedAt = System.currentTimeMillis()),
+            )
+        }
+    }
+
+    fun setFavoriteBatch(uris: Set<String>, favorite: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            val updated = uris.map { uri ->
+                val cur = db.photoMetaDao().getByUri(uri) ?: PhotoMetaEntity(uri = uri)
+                cur.copy(isFavorite = favorite, updatedAt = now)
+            }
+            db.photoMetaDao().upsertAll(updated)
+            showBanner(if (favorite) "Added ${uris.size} to Favorites" else "Removed from Favorites")
+        }
+    }
+
+    fun setRating(uriString: String, rating: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val current = db.photoMetaDao().getByUri(uriString) ?: PhotoMetaEntity(uri = uriString)
+            db.photoMetaDao().upsert(
+                current.copy(rating = rating.coerceIn(0, 5), updatedAt = System.currentTimeMillis()),
+            )
+        }
+    }
+
+    fun setFlag(uriString: String, flag: PhotoFlag) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val current = db.photoMetaDao().getByUri(uriString) ?: PhotoMetaEntity(uri = uriString)
+            db.photoMetaDao().upsert(
+                current.copy(flag = flag.raw, updatedAt = System.currentTimeMillis()),
+            )
+        }
+    }
+
+    fun saveDevelopSettings(uriString: String, settings: DevelopSettings) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val current = db.photoMetaDao().getByUri(uriString) ?: PhotoMetaEntity(uri = uriString)
+            val json = if (settings.isModified) settings.sanitized().toJson() else null
+            db.photoMetaDao().upsert(
+                current.copy(developSettingsJson = json, updatedAt = System.currentTimeMillis()),
+            )
+        }
+    }
+
+    fun getDevelopSettingsFor(uriString: String): DevelopSettings {
+        val raw = photoMetaMap.value[uriString]?.developSettingsJson
+        return if (!raw.isNullOrBlank()) DevelopSettings.fromJson(raw) ?: DevelopSettings.DEFAULT
+        else DevelopSettings.DEFAULT
+    }
+
+    fun copySettings(settings: DevelopSettings) {
+        _copiedSettings.value = settings.sanitized()
+        showBanner("Develop recipe copied")
+    }
+
+    fun pasteSettingsToSelection(categories: Set<SyncCategory> = SyncCategory.entries.toSet()) {
+        val src = _copiedSettings.value ?: return
+        val targets = _selectedUris.value
+        if (targets.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            val entities = targets.map { uri ->
+                val cur = db.photoMetaDao().getByUri(uri) ?: PhotoMetaEntity(uri = uri)
+                val existing = cur.developSettingsJson?.let { DevelopSettings.fromJson(it) } ?: DevelopSettings.DEFAULT
+                val merged = BuiltInRecipes.mergeCategories(existing, src, categories)
+                cur.copy(developSettingsJson = merged.toJson(), updatedAt = now)
+            }
+            db.photoMetaDao().upsertAll(entities)
+            showBanner("Synced recipe to ${targets.size} photos")
+        }
+    }
+
+    fun createAlbum(name: String, initialUris: Set<String> = emptySet()) {
+        val trimmed = com.galleria.android.security.SecuritySanitizer.sanitizeDisplayLabel(name, 60, "")
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val albumId = db.albumDao().insertAlbum(
+                AlbumEntity(name = trimmed, coverUri = initialUris.firstOrNull()),
+            )
+            if (initialUris.isNotEmpty()) {
+                db.albumDao().addPhotosToAlbum(
+                    initialUris.map { AlbumPhotoCrossRef(albumId = albumId, photoUri = it) },
+                )
+            }
+            showBanner("Created album \"$trimmed\"")
+        }
+    }
+
+    fun addPhotosToAlbum(albumId: Long, uris: Set<String>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            db.albumDao().addPhotosToAlbum(
+                uris.map { AlbumPhotoCrossRef(albumId = albumId, photoUri = it) },
+            )
+            showBanner("Added ${uris.size} photo(s) to album")
+        }
+    }
+
+    fun deleteAlbum(albumId: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            db.albumDao().clearAlbumLinks(albumId)
+            db.albumDao().deleteAlbum(albumId)
+            if ((_filter.value as? LibraryFilter.CustomAlbum)?.albumId == albumId) {
+                _filter.value = LibraryFilter.All
+            }
+        }
+    }
+
+    fun saveCustomPreset(name: String, settings: DevelopSettings) {
+        val trimmed = com.galleria.android.security.SecuritySanitizer.sanitizeDisplayLabel(name, 48, "")
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            db.customPresetDao().upsert(
+                CustomPresetEntity(
+                    id = "custom_${UUID.randomUUID()}",
+                    name = trimmed,
+                    settingsJson = settings.sanitized().toJson(),
+                ),
+            )
+            showBanner("Saved recipe \"$trimmed\"")
+        }
+    }
+
+    fun deleteCustomPreset(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            db.customPresetDao().delete(id)
+        }
+    }
+
+    fun setThemeMode(mode: ThemeMode) = viewModelScope.launch { prefs.setThemeMode(mode) }
+    fun setPalette(palette: SurfacePalette) = viewModelScope.launch { prefs.setPalette(palette) }
+    fun setDynamicMonet(enabled: Boolean) = viewModelScope.launch { prefs.setUseDynamicMonet(enabled) }
+    fun setDynamicPhotoAccent(enabled: Boolean) = viewModelScope.launch { prefs.setDynamicPhotoAccent(enabled) }
+    fun setGridColumns(cols: Int) = viewModelScope.launch { prefs.setGridColumns(cols) }
+    fun setShowHistogram(show: Boolean) = viewModelScope.launch { prefs.setShowHistogram(show) }
+
+    fun sharePhotoUri(uriString: String, onIntentReady: (Intent) -> Unit) {
+        val uri = runCatching { android.net.Uri.parse(uriString) }.getOrNull()
+        if (!com.galleria.android.security.SecuritySanitizer.isAllowedMediaUri(uri)) return
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "image/*"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = android.content.ClipData.newRawUri("photograph", uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        onIntentReady(Intent.createChooser(intent, "Share photograph"))
+    }
+
+    fun showBanner(message: String) {
+        _statusBanner.value = message
+    }
+
+    fun clearBanner() {
+        _statusBanner.value = null
+    }
+}

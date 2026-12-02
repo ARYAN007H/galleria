@@ -1,0 +1,29 @@
+# Keep JNI bridge methods called from/into libgalleria_android.so
+-keep class com.galleria.android.engine.NativeLightCraftBridge {
+    native <methods>;
+    public static *;
+}
+
+# Keep kotlinx.serialization generated serializers & LightCraft JSON models
+-keepattributes *Annotation*, InnerClasses
+-dontnote kotlinx.serialization.AnnotationsKt
+-keepclassmembers class kotlinx.serialization.json.** {
+    *** Companion;
+}
+-keepclasseswithmembers class kotlinx.serialization.json.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep,includedescriptorclasses class com.galleria.android.data.model.**$$serializer { *; }
+-keepclassmembers class com.galleria.android.data.model.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.galleria.android.data.model.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+
+# Strip verbose debug logs in release builds
+-assumenosideeffects class android.util.Log {
+    public static int d(...);
+    public static int v(...);
+    public static int i(...);
+}

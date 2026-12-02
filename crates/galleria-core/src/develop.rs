@@ -30,6 +30,15 @@ pub const PIXELS_INLINE_LIMIT: usize = 2_400_000;
 /// Magic header (`GLRF`) for zero-base64 binary RGBA preview frames over Tauri IPC.
 pub const BINARY_FRAME_MAGIC: [u8; 4] = *b"GLRF";
 
+/// Mobile proxy long edge (px) balanced for 120fps Android darkroom editing & memory safety.
+pub const MOBILE_PROXY_EDGE: usize = 2048;
+
+/// Hard upper bound on input image payloads accepted via in-memory mobile APIs (150 MiB).
+pub const MAX_INPUT_IMAGE_BYTES: usize = 150 * 1024 * 1024;
+
+/// Hard upper bound on XMP sidecar string payloads (512 KiB).
+pub const MAX_XMP_BYTES: usize = 512 * 1024;
+
 pub struct DevelopSession {
     loaded: Mutex<Option<Arc<LoadedPhoto>>>,
     counter: AtomicU64,
@@ -476,5 +485,210 @@ impl DevelopSession {
         lightcraft_engine::sidecar::merge_into(&mut photo, &sc, "");
         let settings = serde_json::to_value(&*photo.develop).map_err(|e| e.to_string())?;
         Ok(Some(settings))
+    }
+
+    // ── Mobile / Scoped-Storage In-Memory APIs (additive; desktop unchanged) ──
+
+    /// Decode an image from raw bytes (e.g. Android `ContentResolver` `content://` stream)
+    /// into the active develop proxy without touching the local filesystem.
+    pub fn load_source_bytes(
+        &self,
+        source_key: &str,
+        bytes: &[u8],
+        max_edge: usize,
+    ) -> Result<LoadedMeta, String> {
+        if bytes.is_empty() || bytes.len() > MAX_INPUT_IMAGE_BYTES {
+            return Err(format!(
+                "Image payload size {} outside allowed bounds (1..={MAX_INPUT_IMAGE_BYTES})",
+                bytes.len()
+            ));
+        }
+        let edge = max_edge.clamp(256, 4096);
+        let (img, mut info) = lightcraft_engine::files::load_vec(bytes.to_vec(), edge)?;
+        let native = native_long_edge(bytes, &img);
+        info.native_long = Some(native);
+        let src = Arc::new(img);
+        let loaded = Arc::new(LoadedPhoto {
+            path: source_key.to_string(),
+            src,
+            info,
+            cache: Arc::new(StageCache::default()),
+        });
+        {
+            let mut guard = self.loaded.lock().map_err(|e| e.to_string())?;
+            *guard = Some(loaded.clone());
+        }
+        lightcraft_gpu::warm_up();
+
+        let native_f = native.max(1) as f64;
+        let long = loaded.src.width.max(loaded.src.height).max(1) as f64;
+        let (w, h) = (loaded.src.width, loaded.src.height);
+        let (nw, nh) = if w >= h {
+            (native_f, native_f * h as f64 / long)
+        } else {
+            (native_f * w as f64 / long, native_f)
+        };
+        Ok(LoadedMeta {
+            width: w,
+            height: h,
+            native_width: nw.round() as usize,
+            native_height: nh.round() as usize,
+            raw: loaded.info.raw,
+            engine_version: "lightcraft-0.21",
+        })
+    }
+
+    /// Render raw RGBA8 preview pixels + live RGB/Luma histogram from the currently loaded proxy.
+    pub fn render_preview_rgba_for_loaded(
+        &self,
+        ticket: u64,
+        settings: &serde_json::Value,
+        draft: bool,
+        max_preview_edge: usize,
+        apply_crop: bool,
+    ) -> Result<(usize, usize, Vec<u8>, HistogramSnapshot), String> {
+        if !self.is_latest(ticket) {
+            return Ok((
+                0,
+                0,
+                Vec::new(),
+                HistogramSnapshot {
+                    r: Vec::new(),
+                    g: Vec::new(),
+                    b: Vec::new(),
+                    l: Vec::new(),
+                    hdr_clipped_pct: 0.0,
+                },
+            ));
+        }
+        let loaded = {
+            let guard = self.loaded.lock().map_err(|e| e.to_string())?;
+            guard
+                .clone()
+                .ok_or_else(|| "No photograph loaded in develop session".to_string())?
+        };
+        let s = parse_settings(settings)?;
+        let edge = max_preview_edge.clamp(64, 4096);
+        let mut req = RenderRequest::fit(edge, edge);
+        req.quality = if draft { Quality::Draft } else { Quality::Full };
+        req.apply_crop = apply_crop;
+
+        let rendered = lightcraft_engine::media::develop(
+            &loaded.src,
+            &loaded.info,
+            &s,
+            &req,
+            Some(&loaded.cache),
+            true,
+        );
+        let img = rendered.image;
+        let histogram = histogram_of(&rendered.histogram);
+        let pixels: &[u8] = bytemuck::cast_slice(&img.data);
+        Ok((img.width, img.height, pixels.to_vec(), histogram))
+    }
+
+    /// Run LightCraft auto tone + auto white balance on the currently loaded mobile proxy.
+    pub fn auto_enhance_loaded(
+        &self,
+        settings: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let loaded = {
+            let guard = self.loaded.lock().map_err(|e| e.to_string())?;
+            guard
+                .clone()
+                .ok_or_else(|| "No photograph loaded in develop session".to_string())?
+        };
+        let s = parse_settings(settings)?;
+        let tone = lightcraft_pipeline::auto::auto_tone(&loaded.src, &loaded.info, &s);
+        let (temp, tint) = lightcraft_pipeline::auto::auto_wb(&loaded.src, &loaded.info);
+        Ok(serde_json::json!({
+            "light": {
+                "exposure": tone.exposure,
+                "contrast": tone.contrast,
+                "highlights": tone.highlights,
+                "shadows": tone.shadows,
+                "whites": tone.whites,
+                "blacks": tone.blacks
+            },
+            "color": { "vibrance": tone.vibrance, "saturation": tone.saturation },
+            "wb": { "mode": "custom", "temp": temp, "tint": tint }
+        }))
+    }
+
+    /// Full-resolution in-memory export for mobile Scoped Storage (`MediaStore` / SAF).
+    pub fn export_bytes(
+        &self,
+        source_bytes: &[u8],
+        settings: &serde_json::Value,
+        options: &ExportFormatOptions,
+    ) -> Result<Vec<u8>, String> {
+        if source_bytes.is_empty() || source_bytes.len() > MAX_INPUT_IMAGE_BYTES {
+            return Err("Export input exceeds allowed size bounds".to_string());
+        }
+        let fmt = options.format.to_ascii_lowercase();
+        let (src, mut info) = lightcraft_engine::files::load_vec(source_bytes.to_vec(), usize::MAX)?;
+        let native = native_long_edge(source_bytes, &src);
+        info.native_long = Some(native);
+
+        let s = parse_settings(settings)?;
+        let req = if options.max_long_edge > 0 {
+            let edge = (options.max_long_edge as usize).clamp(64, 16384);
+            RenderRequest::fit(edge, edge)
+        } else {
+            let (nw, nh) = lightcraft_pipeline::native_output_size(src.width, src.height, &s);
+            RenderRequest::fit(nw.round().max(1.0) as usize, nh.round().max(1.0) as usize)
+        };
+
+        let img = render(&src, &info, &s, &req).image;
+        let enc = EncodeImage::rgba8(&img);
+        let meta = EncodeMeta::default();
+        let quality = options.quality.clamp(1, 100);
+        let subsampling = if quality >= 90 {
+            ChromaSubsampling::S444
+        } else {
+            ChromaSubsampling::S422
+        };
+
+        match fmt.as_str() {
+            "jpeg" | "jpg" => encode::encode_jpeg(&enc, quality, subsampling, &meta),
+            "png" => encode::encode_png(&enc, &meta),
+            "webp" => encode::encode_webp_lossless(&enc, &meta),
+            "tiff" | "tif" => encode::encode_tiff(&enc, TiffCompression::Deflate, &meta),
+            "avif" => encode::encode_avif(&enc, quality, 6, &meta),
+            other => return Err(format!("Unsupported export format: {other}")),
+        }
+        .map_err(|e| format!("Encode error: {e}"))
+    }
+
+    /// Serialize LightCraft v0.21 DevelopSettings into an XMP sidecar string for SAF/Share export.
+    pub fn serialize_xmp_sidecar(&self, settings: &serde_json::Value) -> Result<String, String> {
+        let s = parse_settings(settings)?;
+        let meta = lightcraft_meta::Metadata::default();
+        let settings_json = serde_json::to_string(&s).unwrap_or_default();
+        let lc = vec![("settings", settings_json.as_str()), ("flag", "none")];
+        Ok(lightcraft_meta::write_xmp_lc(&meta, &lc))
+    }
+
+    /// Parse a LightCraft or Adobe Camera Raw XMP sidecar string into DevelopSettings JSON.
+    pub fn parse_xmp_sidecar(&self, xmp: &str) -> Result<serde_json::Value, String> {
+        use lightcraft_engine::crs::Target;
+        if xmp.is_empty() || xmp.len() > MAX_XMP_BYTES {
+            return Err("XMP sidecar size outside allowed bounds".to_string());
+        }
+        let sc = lightcraft_engine::sidecar::parse_sidecar(xmp, Target::Any)
+            .map_err(|e| format!("Bad sidecar: {e}"))?;
+        let mut photo: lightcraft_catalog::Photo = serde_json::from_value(serde_json::json!({
+            "id": 0,
+            "source": { "type": "file", "path": "" },
+            "file_name": "",
+            "format": "",
+            "develop": {},
+            "width": 0,
+            "height": 0,
+            "imported": ""
+        }))
+        .map_err(|e| format!("Sidecar merge failed: {e}"))?;
+        lightcraft_engine::sidecar::merge_into(&mut photo, &sc, "");
+        serde_json::to_value(&*photo.develop).map_err(|e| e.to_string())
     }
 }

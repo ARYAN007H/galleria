@@ -1,0 +1,156 @@
+package com.galleria.android.data.sync
+
+import android.content.Context
+import android.net.Uri
+import com.galleria.android.data.model.DevelopSettings
+import com.galleria.android.engine.NativeLightCraftBridge
+import com.galleria.android.security.SecuritySanitizer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import java.io.ByteArrayOutputStream
+
+@Serializable
+data class RecipeBundleItem(
+    val name: String,
+    val settings: DevelopSettings,
+)
+
+@Serializable
+data class RecipeBundle(
+    val app: String = "galleria-expressive",
+    val formatVersion: Int = 2,
+    val recipes: List<RecipeBundleItem> = emptyList(),
+)
+
+/**
+ * Bidirectional Desktop <-> Android recipe & XMP sidecar sync via Android Storage Access Framework.
+ * Every imported file is strictly bounded (<= 512 KiB), checked against XXE/entity expansion,
+ * and clamped via [DevelopSettings.sanitized].
+ */
+object RecipeSyncManager {
+    private const val LC_TAG_OPEN = "<lightcraft:settings>"
+    private const val LC_TAG_CLOSE = "</lightcraft:settings>"
+
+    fun serializeToXmp(settings: DevelopSettings): String {
+        val clean = settings.sanitized()
+        val json = clean.toJson()
+        if (NativeLightCraftBridge.isNativeAvailable) {
+            runCatching { NativeLightCraftBridge.nativeSerializeXmp(json) }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?.let { return it }
+        }
+        val escaped = escapeXml(json)
+        return buildString {
+            appendLine("""<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>""")
+            appendLine("""<x:xmpmeta xmlns:x="adobe:ns:meta/">""")
+            appendLine("""  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">""")
+            appendLine("""    <rdf:Description rdf:about="" xmlns:lightcraft="https://galleria.app/ns/lightcraft/1.0/">""")
+            appendLine("""      $LC_TAG_OPEN$escaped$LC_TAG_CLOSE""")
+            appendLine("""    </rdf:Description>""")
+            appendLine("""  </rdf:RDF>""")
+            appendLine("""</x:xmpmeta>""")
+            appendLine("""<?xpacket end="w"?>""")
+        }
+    }
+
+    fun parseImportedPayload(raw: String, fallbackName: String = "Imported Recipe"): List<RecipeBundleItem> {
+        if (raw.isBlank() || raw.toByteArray(Charsets.UTF_8).size > SecuritySanitizer.MAX_RECIPE_IMPORT_BYTES) {
+            return emptyList()
+        }
+        val trimmed = raw.trim()
+
+        val safeFallback = SecuritySanitizer.sanitizeDisplayLabel(fallbackName, 48, "Imported Recipe")
+
+        // 1. Galleria JSON Recipe Bundle or raw LightCraft DevelopSettings JSON
+        if (trimmed.startsWith("{")) {
+            runCatching {
+                val bundle = DevelopSettings.JSON.decodeFromString<RecipeBundle>(trimmed)
+                if (bundle.recipes.isNotEmpty()) {
+                    return bundle.recipes.take(64).map {
+                        RecipeBundleItem(
+                            name = SecuritySanitizer.sanitizeDisplayLabel(it.name, 48, safeFallback),
+                            settings = it.settings.sanitized(),
+                        )
+                    }
+                }
+            }
+            DevelopSettings.fromJson(trimmed)?.let { single ->
+                return listOf(RecipeBundleItem(name = safeFallback, settings = single))
+            }
+            return emptyList()
+        }
+
+        // 2. XMP Sidecar (strict XXE & size validation)
+        if (!SecuritySanitizer.isSafeXmpPayload(trimmed)) return emptyList()
+
+        if (NativeLightCraftBridge.isNativeAvailable) {
+            val parsedNative = runCatching {
+                val json = NativeLightCraftBridge.nativeParseXmp(trimmed)
+                DevelopSettings.fromJson(json)
+            }.getOrNull()
+            if (parsedNative != null) {
+                return listOf(RecipeBundleItem(name = safeFallback, settings = parsedNative))
+            }
+        }
+
+        // Fallback extraction of embedded <lightcraft:settings> JSON block
+        val start = trimmed.indexOf(LC_TAG_OPEN)
+        val end = trimmed.indexOf(LC_TAG_CLOSE)
+        if (start >= 0 && end > start) {
+            val inner = unescapeXml(trimmed.substring(start + LC_TAG_OPEN.length, end))
+            DevelopSettings.fromJson(inner)?.let { parsed ->
+                return listOf(RecipeBundleItem(name = safeFallback, settings = parsed))
+            }
+        }
+        return emptyList()
+    }
+
+    suspend fun readBoundedTextFromUri(context: Context, uri: Uri): String? = withContext(Dispatchers.IO) {
+        if (!SecuritySanitizer.isAllowedMediaUri(uri)) return@withContext null
+        runCatching {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(8 * 1024)
+                var total = 0
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > SecuritySanitizer.MAX_RECIPE_IMPORT_BYTES) return@withContext null
+                    out.write(buf, 0, read)
+                }
+                out.toString(Charsets.UTF_8.name())
+            }
+        }.getOrNull()
+    }
+
+    suspend fun writeBundleToUri(context: Context, uri: Uri, items: List<RecipeBundleItem>): Boolean =
+        withContext(Dispatchers.IO) {
+            if (!SecuritySanitizer.isAllowedMediaUri(uri)) return@withContext false
+            runCatching {
+                val json = DevelopSettings.JSON.encodeToString(RecipeBundle(recipes = items))
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(json.toByteArray(Charsets.UTF_8))
+                    out.flush()
+                } ?: return@withContext false
+                true
+            }.getOrDefault(false)
+        }
+
+    private fun escapeXml(input: String): String = input
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+        .replace("'", "&apos;")
+
+    private fun unescapeXml(input: String): String = input
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
