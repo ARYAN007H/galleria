@@ -1,338 +1,369 @@
 <!doctype html>
-<html lang="en" data-palette="ocean">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=1280">
-  <title>Galleria Expressive — a Material 3 gallery &amp; RAW darkroom for the desktop</title>
-  <meta name="description" content="A fast, offline-first photo gallery and RAW darkroom for Linux, macOS & Windows. Scene-referred, GPU-rendered edits via the LightCraft engine — wrapped in Material 3 Expressive design. No cloud. No subscription.">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Galleria Expressive — a gallery, darkroom and print atelier for your photographs</title>
+  <meta name="description" content="An offline-first photo gallery, GPU darkroom, print atelier and exhibition space for desktop and Android. Built with Tauri, Rust, Svelte and Material 3 Expressive. No cloud, no account, no subscription.">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="Galleria Expressive — put your photos in a gallery">
-  <meta property="og:description" content="A Material 3 Expressive desktop gallery with a Lightroom-class, GPU-rendered RAW darkroom. Offline-first. Open source.">
+  <meta property="og:title" content="Galleria Expressive — keep your photographs like art">
+  <meta property="og:description" content="A gallery, darkroom, print atelier and exhibition space in one quiet, offline-first app. Desktop and Android.">
   <meta property="og:image" content="https://aryan007h.github.io/galleria/assets/img/og.jpg">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="theme-color" content="#08080b">
+  <meta name="theme-color" content="#f4ebe6">
   <link rel="icon" type="image/png" sizes="32x32" href="./assets/img/favicon-32.png">
   <link rel="apple-touch-icon" href="./assets/img/apple-touch-icon.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,300..900;1,9..144,300..900&family=Space+Grotesk:wght@400;500;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
-  <noscript><link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,300..900;1,9..144,300..900&family=Space+Grotesk:wght@400;500;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet"></noscript>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,300..700;1,9..144,300..700&family=Outfit:wght@300..700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="./assets/css/style.css">
   <script>document.documentElement.classList.add('js')</script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
 
-  <div id="loader" aria-hidden="true">
-    <div class="loader-inner">
-      <span class="loader-word">GALLERIA&nbsp;EXPRESSIVE</span>
-      <span class="loader-count" data-loader-count>00</span>
-    </div>
-    <div class="loader-wipe"></div>
-  </div>
+  <svg class="sprite" aria-hidden="true">
+    <symbol id="i-photos" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="4"/><circle cx="9" cy="10" r="1.6"/><path d="m3.5 17 4.4-4.3a2 2 0 0 1 2.8 0l2.2 2.2 2.4-2.3a2 2 0 0 1 2.8 0l2.4 2.3"/></symbol>
+    <symbol id="i-darkroom" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 12h4M12 12h8M4 17h12M20 17h0"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="17" r="2"/></symbol>
+    <symbol id="i-frame" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><rect x="7" y="7" width="10" height="10" rx="1"/></symbol>
+    <symbol id="i-boards" viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="7" rx="2"/><rect x="13" y="4" width="8" height="7" rx="2"/><rect x="3" y="13" width="8" height="7" rx="2"/><rect x="13" y="13" width="8" height="7" rx="2"/></symbol>
+    <symbol id="i-exhibit" viewBox="0 0 24 24"><path d="M3 10h18M5 10v10M9.5 10v10M14.5 10v10M19 10v10M2 20h20M12 3l9 7H3l9-7Z"/></symbol>
+    <symbol id="i-android" viewBox="0 0 24 24"><path d="M6 9h12v8a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V9Z"/><path d="M8 9 6.5 5.5M16 9l1.5-3.5M3 11v4M21 11v4"/><circle cx="9.5" cy="13" r=".8" fill="currentColor" stroke="none"/><circle cx="14.5" cy="13" r=".8" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-desktop" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 20h16"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M7 17 17 7M9 7h8v8"/></symbol>
+    <symbol id="i-github" viewBox="0 0 24 24"><path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.9a3.4 3.4 0 0 0-1-2.7c3.2-.4 6.5-1.6 6.5-7.4a5.6 5.6 0 0 0-1.5-3.9 5.1 5.1 0 0 0-.1-3.9s-1.2-.4-3.9 1.4a13.4 13.4 0 0 0-7 0C5.3-.9 4.1-.5 4.1-.5a5.1 5.1 0 0 0-.1 3.9A5.6 5.6 0 0 0 2.5 7.3c0 5.8 3.3 7 6.5 7.4a3.4 3.4 0 0 0-1 2.7V21"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5Z"/></symbol>
+    <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M12 3c.6 4.3 2.7 6.4 7 7-4.3.6-6.4 2.7-7 7-.6-4.3-2.7-6.4-7-7 4.3-.6 6.4-2.7 7-7Z"/></symbol>
+    <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5L13 2Z"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 5 6v5.5c0 4.2 2.9 7.9 7 9.5 4.1-1.6 7-5.3 7-9.5V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></symbol>
+  </svg>
 
-  <div class="cursor" aria-hidden="true">
-    <div class="cursor-dot"></div>
-    <div class="cursor-label"><span>View</span></div>
-  </div>
-
-  <div class="progress" aria-hidden="true"><i></i></div>
   <div class="grain" aria-hidden="true"></div>
+  <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
 
-  <header class="nav" data-nav>
-    <a class="nav-brand" href="#top" aria-label="Galleria Expressive — back to top">
-      <img src="./assets/img/apple-touch-icon.png" alt="" width="26" height="26">
-      <span>GALLERIA<em>·</em>EXPRESSIVE</span>
-    </a>
-    <nav class="nav-links" aria-label="Sections">
-      <a href="#gallery">Gallery</a>
-      <a href="#engine">Engine</a>
-      <a href="#palettes">Palettes</a>
-      <a href="#story">Story</a>
+  <header class="site-head">
+    <nav class="nav glass" aria-label="Primary">
+      <a class="brand" href="#top" aria-label="Galleria Expressive — back to top">
+        <span class="brand-mark" aria-hidden="true">
+          <span></span><span></span><span></span>
+        </span>
+        <span class="brand-word">Galleria<em>Expressive</em></span>
+      </a>
+      <div class="nav-links">
+        <a href="#photos">Photos</a>
+        <a href="#darkroom">Darkroom</a>
+        <a href="#frame">Frame</a>
+        <a href="#boards">Boards</a>
+        <a href="#exhibition">Exhibit</a>
+        <a href="#android">Android</a>
+      </div>
+      <div class="nav-actions">
+        <button class="icon-btn" data-theme-toggle aria-label="Toggle dark mode" title="Toggle dark mode">
+          <svg class="ic i-sun"><use href="#i-sun"/></svg>
+          <svg class="ic i-moon"><use href="#i-moon"/></svg>
+        </button>
+        <a class="icon-btn" href="https://github.com/ARYAN007H/galleria" target="_blank" rel="noopener" aria-label="Galleria on GitHub">
+          <svg class="ic"><use href="#i-github"/></svg>
+        </a>
+        <a class="btn btn-primary btn-sm" href="https://github.com/ARYAN007H/galleria/releases/latest" target="_blank" rel="noopener">
+          <span>Download</span><svg class="ic"><use href="#i-download"/></svg>
+        </a>
+      </div>
     </nav>
-    <div class="nav-cta">
-      <span class="nav-ver">v0.16.0</span>
-      <a class="btn btn-ghost btn-sm" href="https://github.com/ARYAN007H/Galleria-Expressive" target="_blank" rel="noopener">★ GitHub</a>
-      <button class="burger" data-burger aria-label="Open menu" aria-expanded="false"><i></i><i></i></button>
-    </div>
   </header>
 
-  <div class="menu" data-menu aria-hidden="true">
-    <nav aria-label="Mobile">
-      <a href="#gallery" style="--i:0">Gallery</a>
-      <a href="#engine" style="--i:1">Engine</a>
-      <a href="#palettes" style="--i:2">Palettes</a>
-      <a href="#story" style="--i:3">Story</a>
-      <a href="#download" style="--i:4">Download</a>
-      <a href="https://github.com/ARYAN007H/Galleria-Expressive" target="_blank" rel="noopener" style="--i:5">GitHub ↗</a>
-    </nav>
-    <span class="menu-foot">OFFLINE-FIRST · OPEN SOURCE · M3 EXPRESSIVE</span>
-  </div>
-
   <main id="main">
-
-    <!-- ══════════════════ HERO ══════════════════ -->
+    <!-- ── HERO ─────────────────────────────────────────────── -->
     <section class="hero" id="top">
-      <div class="hero-glow" aria-hidden="true"></div>
-      <div class="wrap hero-grid">
-        <div class="hero-copy">
-          <p class="kicker reveal">MATERIAL 3 EXPRESSIVE · RUST + SVELTE · OFFLINE-FIRST</p>
-          <h1 class="hero-title">
-            <span class="ht-line"><span class="ht-solid">GALLERIA</span></span>
-            <span class="ht-line"><span class="ht-ghost">Expressive</span></span>
-          </h1>
-          <p class="hero-lede reveal" style="--d:.55s">A desktop gallery that treats your photographs like an exhibition — and edits them like a darkroom. Scene-referred, GPU-rendered, and relentlessly offline.</p>
-          <div class="hero-actions reveal" style="--d:.7s">
-            <a class="btn btn-accent" data-magnet href="https://github.com/ARYAN007H/Galleria-Expressive/releases/latest" target="_blank" rel="noopener">Download v0.16.0<svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M7 1v12M2.5 8.5 7 13l4.5-4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
-            <a class="btn btn-ghost" data-magnet href="#story">Read the story</a>
-          </div>
-          <p class="hero-meta mono reveal" style="--d:.85s">LINUX · MACOS · WINDOWS — FREE &amp; OPEN SOURCE, APACHE-2.0</p>
-        </div>
-
-        <div class="hero-stage reveal" style="--d:.4s" aria-hidden="true">
-          <figure class="hcard" style="--x:2%;  --y:6%;  --r:-7deg; --s:1;    --fd:9s"  data-cursor><img src="./assets/img/p-coast.webp"  alt="" loading="eager" width="236" height="230"></figure>
-          <figure class="hcard" style="--x:58%; --y:0%;  --r:6deg;  --s:.92;  --fd:11s" data-cursor><img src="./assets/img/p-deer.webp"   alt="" loading="eager" width="236" height="230"></figure>
-          <figure class="hcard" style="--x:-4%; --y:44%; --r:5deg;  --s:.96;  --fd:10s" data-cursor><img src="./assets/img/p-coffee.webp" alt="" loading="eager" width="236" height="230"></figure>
-          <figure class="hcard" style="--x:62%; --y:40%; --r:-5deg; --s:1.02; --fd:12s" data-cursor><img src="./assets/img/p-cactus.webp" alt="" loading="lazy" width="236" height="230"></figure>
-          <figure class="hcard hcard-front" style="--x:22%; --y:58%; --r:-2deg; --s:1.1; --fd:13s" data-cursor><img src="./assets/img/p-fox.webp" alt="" loading="eager" width="236" height="230"></figure>
-          <div class="hcard hcard-ui" style="--x:40%; --y:20%; --r:3deg; --s:.9; --fd:8s">
-            <img src="./assets/img/histogram.webp" alt="" loading="eager" width="300" height="112">
-            <span class="hcard-ui-cap mono">LIVE RGB HISTOGRAM</span>
-          </div>
-          <div class="hcard hcard-pal" style="--x:78%; --y:70%; --r:8deg; --s:.9; --fd:10.5s">
-            <span class="dots" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
-            <span class="mono">M3 · TONAL</span>
-          </div>
-        </div>
-      </div>
-      <div class="hero-foot wrap">
-        <span class="mono scroll-cue" aria-hidden="true">SCROLL<i></i></span>
-        <span class="mono hero-foot-note">A GALLERY FOR THE PHOTOGRAPHS YOU ACTUALLY KEEP</span>
-      </div>
-    </section>
-
-    <!-- ══════════════════ MARQUEE ══════════════════ -->
-    <div class="marquee" aria-hidden="true">
-      <div class="marquee-track">
-        <span>OFFLINE-FIRST <i>✦</i> SCENE-REFERRED <i>✦</i> 32-BIT FLOAT <i>✦</i> WGPU-RENDERED <i>✦</i> RAW NATIVE <i>✦</i> M3 EXPRESSIVE <i>✦</i> NO CLOUD <i>✦</i> XMP SIDECARS <i>✦</i> </span>
-        <span>OFFLINE-FIRST <i>✦</i> SCENE-REFERRED <i>✦</i> 32-BIT FLOAT <i>✦</i> WGPU-RENDERED <i>✦</i> RAW NATIVE <i>✦</i> M3 EXPRESSIVE <i>✦</i> NO CLOUD <i>✦</i> XMP SIDECARS <i>✦</i> </span>
-      </div>
-    </div>
-
-    <!-- ══════════════════ 01 PHILOSOPHY ══════════════════ -->
-    <section class="paper manifesto" id="philosophy">
-      <div class="wrap">
-        <p class="kicker reveal"><b>( 01 )</b> PHILOSOPHY</p>
-        <h2 class="manifesto-line" data-words>Your photographs deserve a <em>gallery</em> — not a folder of thumbnails.</h2>
-        <div class="manifesto-cols reveal">
-          <p>Galleria sweeps through your folders, reads every EXIF heartbeat and lays your archive out like an exhibition — a Tetris mosaic where every aspect ratio belongs, grouped by month, searchable by anything.</p>
-          <p class="mono manifesto-sign">NO CLOUD · NO ACCOUNTS · NO SUBSCRIPTION — IT INDEXES EVERYTHING AND PHONES NO ONE.</p>
-        </div>
-      </div>
-    </section>
-
-    <!-- ══════════════════ 02 GALLERY (horizontal) ══════════════════ -->
-    <section class="paper gallery-h" id="gallery">
-      <div class="wrap gallery-head">
-        <p class="kicker reveal"><b>( 02 )</b> THE GALLERY</p>
-        <h2 class="reveal">Your archive, <em>hung on a wall.</em></h2>
-      </div>
-      <div class="g-sticky" data-horizontal>
-        <div class="g-viewport">
-          <div class="g-track">
-            <article class="frame" data-cursor>
-              <div class="frame-img"><img src="./assets/img/gallery.webp" alt="Galleria's collection view: a light-themed photo grid grouped by month" loading="lazy" width="1600" height="1000"></div>
-              <figcaption><b class="mono">01 / THE COLLECTION VIEW</b><p>Sixty photos on screen at once — grouped by month, filtered by anything, real thumbnails for RAW and video alike.</p></figcaption>
-            </article>
-            <article class="frame" data-cursor>
-              <div class="frame-img mosaic" aria-label="The Tetris mosaic grid demo">
-                <i class="m m1"><img src="./assets/img/p-deer.webp"   alt="" loading="lazy"></i>
-                <i class="m m2"><img src="./assets/img/p-coffee.webp" alt="" loading="lazy"></i>
-                <i class="m m3"><img src="./assets/img/p-wall.webp"   alt="" loading="lazy"></i>
-                <i class="m m4"><img src="./assets/img/p-coast.webp"  alt="" loading="lazy"></i>
-                <i class="m m5"><img src="./assets/img/p-cactus.webp" alt="" loading="lazy"></i>
-                <i class="m m6"><img src="./assets/img/p-fox.webp"    alt="" loading="lazy"></i>
-              </div>
-              <figcaption><b class="mono">02 / THE TETRIS MOSAIC</b><p>Every aspect ratio tessellates like puzzle pieces. Hover — it's cinematic.</p></figcaption>
-            </article>
-            <article class="frame frame-slim">
-              <div class="frame-img frame-filters">
-                <b class="ff-count mono">11 <span>PHOTOS</span></b>
-                <div class="ff-chips">
-                  <span class="chip on">September 2026</span>
-                  <span class="chip">Favourites ♥</span>
-                  <span class="chip">Videos ▶</span>
-                  <span class="chip">RAW</span>
-                  <span class="chip">Albums</span>
-                  <span class="chip">This Month</span>
-                </div>
-                <p class="ff-note">Find exactly what you need — by year, month, folder or media type. The keyboard is a first-class citizen.</p>
-              </div>
-              <figcaption><b class="mono">03 / SMART FILTERING</b><p>Search that reads EXIF, not the cloud.</p></figcaption>
-            </article>
-            <article class="frame" data-cursor>
-              <div class="frame-img duo">
-                <img src="./assets/img/p-wall.webp" alt="" loading="lazy">
-                <img src="./assets/img/p-deer.webp" alt="" loading="lazy">
-              </div>
-              <figcaption><b class="mono">04 / ALBUMS &amp; FAVOURITES</b><p>Group the keepers, heart the best ones, find them forever.</p></figcaption>
-            </article>
-          </div>
-          <div class="g-ui">
-            <span class="mono g-count"><b data-g-now>01</b> / 04</span>
-            <span class="g-bar" aria-hidden="true"><i data-g-bar></i></span>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- ══════════════════ 03 THE DEVELOP ENGINE ══════════════════ -->
-    <section class="ink darkroom" id="engine">
-      <div class="wrap">
-        <p class="kicker reveal"><b>( 03 )</b> THE DEVELOP ENGINE</p>
-        <h2 class="reveal">A Lightroom-class darkroom, <em>rendered on your GPU.</em></h2>
-        <p class="section-sub reveal">As of v0.15, edits run on <a href="https://github.com/storytold/lightcraft" target="_blank" rel="noopener">LightCraft</a> — an open-source, scene-referred develop engine. Every slider is 32-bit float maths in wide-gamut colour, pushed through <b>wgpu</b> and saved as settings. Your pixels stay yours.</p>
-
-        <div class="dr-grid">
-          <figure class="ba reveal" data-ba data-cursor style="--cut:55%">
-            <div class="ba-after"><img src="./assets/img/editor.webp" alt="Galleria's develop module showing a developed mountain landscape with the editing rail" loading="lazy" width="1600" height="1000"></div>
-            <div class="ba-before"><img src="./assets/img/editor.webp" alt="" aria-hidden="true" loading="lazy" width="1600" height="1000"></div>
-            <span class="ba-tag ba-tag-l mono">STRAIGHT OUT OF CAMERA</span>
-            <span class="ba-tag ba-tag-r mono">DEVELOPED IN GALLERIA</span>
-            <span class="ba-handle" aria-hidden="true"><i></i></span>
-            <input class="ba-range" type="range" min="0" max="100" value="55" step="0.5" aria-label="Compare before and after edit">
-            <figcaption class="mono">INTERACTIVE — DRAG TO COMPARE <i>·</i> ILLUSTRATIVE DEMO</figcaption>
-          </figure>
-
-          <ol class="features reveal">
-            <li><b class="mono">01</b><div><h3>Non-destructive by heart</h3><p>Every edit is metadata — exposure, tone curves, the 8-band colour mixer, grading wheels, grain. Undo forever, snapshot anywhere, originals untouched.</p></div></li>
-            <li><b class="mono">02</b><div><h3>RAW, natively</h3><p>DNG, CR2/CR3, NEF, ARW, RAF, ORF, RW2 and friends — demosaiced decodes, not JPEG stand-ins, with real RAW thumbnails in the gallery.</p></div></li>
-            <li><b class="mono">03</b><div><h3>Colour, properly</h3><p>A linear Rec.2020 → OkLCh pipeline: Kelvin white balance, point &amp; parametric curves, one-click auto tone from scene analysis.</p></div></li>
-            <li><b class="mono">04</b><div><h3>Local light</h3><p>Paint masks where they matter — lift a face, warm a skyline — without touching the rest of the frame.</p></div></li>
-            <li><b class="mono">05</b><div><h3>XMP that travels</h3><p>Ratings, flags and develop settings live in XMP sidecars, so your edits ride along with the file — even outside Galleria.</p></div></li>
-            <li><b class="mono">06</b><div><h3>One engine out</h3><p>Export JPEG, PNG, WebP or TIFF at full resolution through the same pipeline — written beside the original, never over it.</p></div></li>
-          </ol>
-        </div>
-
-        <div class="dr-low">
-          <figure class="grading-card reveal" data-cursor>
-            <img src="./assets/img/grading.webp" alt="Galleria's colour grading panel with shadows, midtones, highlights and global colour wheels" loading="lazy" width="1600" height="1000">
-            <figcaption class="mono">THREE-WAY COLOUR GRADING — SHADOWS · MIDTONES · HIGHLIGHTS · GLOBAL</figcaption>
-          </figure>
-          <ul class="chips-row reveal" aria-label="Engine facts">
-            <li class="chip">wgpu — VULKAN · METAL · DX12</li>
-            <li class="chip">32-BIT FLOAT · SCENE-REFERRED</li>
-            <li class="chip">LINEAR REC.2020 → OKLCH</li>
-            <li class="chip">CPU FALLBACK INCLUDED</li>
-          </ul>
-        </div>
-      </div>
-    </section>
-
-    <!-- ══════════════════ 04 PALETTES ══════════════════ -->
-    <section class="ink palettes" id="palettes">
-      <div class="wrap">
-        <p class="kicker reveal"><b>( 04 )</b> MATERIAL 3 EXPRESSIVE</p>
-        <h2 class="reveal">Five moods. Pick one — <em>the page re-paints.</em></h2>
-        <p class="section-sub reveal">The app ships five tonal palettes across true dark and light modes. So does this site: tap a swatch and watch the whole page re-theme itself, exactly like the app does.</p>
-
-        <div class="pal-row reveal" role="group" aria-label="Choose a palette">
-          <button class="pal" data-pal="ocean"    aria-pressed="true"><i style="--c:#8ab4ff"></i><span>Ocean</span><em class="mono">DEFAULT</em></button>
-          <button class="pal" data-pal="lavender" aria-pressed="false"><i style="--c:#cfc0ff"></i><span>Lavender</span><em class="mono">SOFT</em></button>
-          <button class="pal" data-pal="mauve"    aria-pressed="false"><i style="--c:#f2b8d5"></i><span>Mauve</span><em class="mono">DUSK</em></button>
-          <button class="pal" data-pal="sage"     aria-pressed="false"><i style="--c:#bcd9b4"></i><span>Sage</span><em class="mono">CALM</em></button>
-          <button class="pal" data-pal="coral"    aria-pressed="false"><i style="--c:#ffb59e"></i><span>Coral</span><em class="mono">WARM</em></button>
-        </div>
-
-        <div class="ramp reveal" data-ramp aria-hidden="true">
-          <i style="--mix:color-mix(in oklab, var(--accent) 92%, white)"><span>T90</span></i>
-          <i style="--mix:color-mix(in oklab, var(--accent) 70%, white)"><span>T70</span></i>
-          <i style="--mix:var(--accent)"><span>T50</span></i>
-          <i style="--mix:color-mix(in oklab, var(--accent-2) 72%, black)"><span>T30</span></i>
-          <i style="--mix:color-mix(in oklab, var(--accent-2) 45%, black)"><span>T15</span></i>
-        </div>
-        <p class="mono ramp-note reveal">DYNAMIC TONAL PALETTES — BUILT ON M3 COLOUR ROLES · TRUE DARK &amp; LIGHT IN THE APP</p>
-      </div>
-    </section>
-
-    <!-- ══════════════════ STATS ══════════════════ -->
-    <section class="ink stats-band">
-      <div class="wrap stats" data-stats>
-        <div class="stat reveal"><b data-count="0">0</b><span>cloud requests, ever</span></div>
-        <div class="stat reveal"><b data-count="32" data-suffix="-bit">0</b><span>float pipeline, scene-referred</span></div>
-        <div class="stat reveal"><b data-count="5">0</b><span>tonal palettes</span></div>
-        <div class="stat reveal"><b data-count="8" data-suffix="+">0</b><span>RAW formats demosaiced</span></div>
-      </div>
-    </section>
-
-    <!-- ══════════════════ 05 STORY ══════════════════ -->
-    <section class="paper story" id="story">
-      <div class="wrap">
-        <p class="kicker reveal"><b>( 05 )</b> THE STORY</p>
-        <blockquote class="pull reveal">
-          <p>“The main focus of this project was to <em>learn</em>.”</p>
-          <cite class="mono">— THE ARCHITECT, ON WHY GALLERIA EXISTS</cite>
-        </blockquote>
-        <div class="story-cols reveal">
-          <p>Galleria began as a student's question: can a local Linux app feel as fluid and cinematic as the modern web? The answer became a playground — Svelte 4's fine-grained reactivity (migrated from React, cutting the bundle by 83%), Rust's memory-safe systems programming behind a Tauri shell, and Material 3 Expressive as a design thesis.</p>
-          <p>AI drafts the code. A human reads every line, architects the system and ships the release — the education is the point. The latest milestone: XMP sidecar interop, a domain-store refactor and an accessibility baseline of zero warnings.</p>
-        </div>
-        <ul class="chips-row chips-dark reveal" aria-label="Project facts">
-          <li class="chip">REACT → SVELTE</li>
-          <li class="chip">−83% BUNDLE</li>
-          <li class="chip">0 A11Y WARNINGS</li>
-          <li class="chip">APACHE-2.0</li>
-        </ul>
-      </div>
-    </section>
-
-    <!-- ══════════════════ DOWNLOAD ══════════════════ -->
-    <section class="ink cta" id="download">
-      <div class="hero-glow" aria-hidden="true"></div>
-      <div class="wrap">
-        <p class="kicker reveal">FREE &amp; OPEN SOURCE</p>
-        <h2 class="cta-title reveal">Put your photos<br><em>in a gallery.</em></h2>
+      <div class="wrap hero-copy">
+        <p class="eyebrow reveal"><span class="dot"></span> Material 3 Expressive · Offline-first · v0.27.5</p>
+        <h1 class="reveal">
+          Your photographs,<br>
+          <em>kept like art.</em>
+        </h1>
+        <p class="lede reveal">A gallery that actually looks at your archive. A GPU darkroom that respects the negative. A print atelier and an exhibition room — one quiet app, on desktop and Android.</p>
         <div class="hero-actions reveal">
-          <a class="btn btn-accent btn-big" data-magnet href="https://github.com/ARYAN007H/Galleria-Expressive/releases/latest" target="_blank" rel="noopener">Download v0.16.0<svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M7 1v12M2.5 8.5 7 13l4.5-4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
-          <a class="btn btn-ghost btn-big" data-magnet href="https://github.com/ARYAN007H/Galleria-Expressive" target="_blank" rel="noopener">★ Star on GitHub</a>
+          <a class="btn btn-primary btn-lg" href="https://github.com/ARYAN007H/galleria/releases/latest" target="_blank" rel="noopener">
+            <svg class="ic"><use href="#i-download"/></svg><span>Download v0.27.5</span>
+          </a>
+          <a class="btn btn-ghost btn-lg" href="https://github.com/ARYAN007H/galleria" target="_blank" rel="noopener">
+            <svg class="ic"><use href="#i-github"/></svg><span>View source</span>
+          </a>
         </div>
-        <p class="mono cta-meta reveal">LINUX · MACOS (INTEL &amp; APPLE SILICON) · WINDOWS — NO ACCOUNT REQUIRED</p>
+        <p class="platforms reveal">
+          <span>macOS</span><span>Windows</span><span>Linux</span><span>Android</span>
+          <b>Free · Open source · No account</b>
+        </p>
+      </div>
+
+      <div class="wrap hero-stage reveal">
+        <figure class="hero-shot glass">
+          <img src="./assets/img/photos.webp" alt="Galleria's Photos view: a two-column mosaic of full-bleed photographs with floating pill navigation" width="1210" height="810" fetchpriority="high">
+        </figure>
+        <figure class="float float-dark glass" aria-hidden="true">
+          <img src="./assets/img/darkroom.webp" alt="" width="1210" height="810" loading="lazy">
+          <figcaption><svg class="ic"><use href="#i-bolt"/></svg> LightCraft darkroom</figcaption>
+        </figure>
+        <figure class="float float-exhibit glass" aria-hidden="true">
+          <img src="./assets/img/exhibition.webp" alt="" width="1210" height="810" loading="lazy">
+          <figcaption><svg class="ic"><use href="#i-sparkle"/></svg> Exhibition · Daylight</figcaption>
+        </figure>
+        <div class="float float-chip glass" aria-hidden="true">
+          <span class="chip-dot"></span> 2,009 photographs · indexed locally
+        </div>
+      </div>
+    </section>
+
+    <!-- ── STUDIOS ──────────────────────────────────────────── -->
+    <section class="studios wrap" aria-labelledby="studios-title">
+      <div class="section-head reveal">
+        <p class="kicker">( 01 ) · Five rooms</p>
+        <h2 id="studios-title">One archive, <em>five ways to see it.</em></h2>
+      </div>
+      <div class="studio-grid">
+        <a class="studio glass reveal" href="#photos">
+          <span class="studio-ic"><svg class="ic"><use href="#i-photos"/></svg></span>
+          <h3>Photos</h3>
+          <p>Mosaic, museum wall, contact sheet and list. Albums, flags, ratings and EXIF search — a decade of work, in reach.</p>
+          <span class="studio-more">Explore <svg class="ic"><use href="#i-arrow"/></svg></span>
+        </a>
+        <a class="studio glass reveal" href="#darkroom" style="--d:.06s">
+          <span class="studio-ic"><svg class="ic"><use href="#i-darkroom"/></svg></span>
+          <h3>Darkroom</h3>
+          <p>LightCraft's scene-referred engine, rendered on your GPU. Tone, colour, masks, grain and film recipes — non-destructive to the end.</p>
+          <span class="studio-more">Explore <svg class="ic"><use href="#i-arrow"/></svg></span>
+        </a>
+        <a class="studio glass reveal" href="#frame" style="--d:.12s">
+          <span class="studio-ic"><svg class="ic"><use href="#i-frame"/></svg></span>
+          <h3>Frame</h3>
+          <p>Eight archival mats, paper stocks and inks, typographic colophons and a bottom chin. Finish an edit like a print.</p>
+          <span class="studio-more">Explore <svg class="ic"><use href="#i-arrow"/></svg></span>
+        </a>
+        <a class="studio glass reveal" href="#boards" style="--d:.18s">
+          <span class="studio-ic"><svg class="ic"><use href="#i-boards"/></svg></span>
+          <h3>Boards</h3>
+          <p>Diptychs, asymmetric hero triptychs, zine spreads and analog contact sheets. Compose a story from the photographs you kept.</p>
+          <span class="studio-more">Explore <svg class="ic"><use href="#i-arrow"/></svg></span>
+        </a>
+        <a class="studio glass reveal" href="#exhibition" style="--d:.24s">
+          <span class="studio-ic"><svg class="ic"><use href="#i-exhibit"/></svg></span>
+          <h3>Exhibit</h3>
+          <p>Hang the portfolio in an ambient-lit room. Three light temperatures, curatorial placards and an unhurried Auto Walk.</p>
+          <span class="studio-more">Explore <svg class="ic"><use href="#i-arrow"/></svg></span>
+        </a>
+      </div>
+    </section>
+
+    <!-- ── PHOTOS ───────────────────────────────────────────── -->
+    <section class="feature wrap" id="photos">
+      <div class="feature-copy reveal">
+        <p class="kicker">( 02 ) · Photos</p>
+        <h2>The archive, <em>finally worth browsing.</em></h2>
+        <p class="feature-lede">Galleria reads every folder you point it at, pulls the EXIF out of each frame and lays the whole library out with rhythm — aspect ratios tessellating instead of cropping into a uniform grid.</p>
+        <ul class="ticks">
+          <li><b>Four layouts</b> — Mosaic, Museum Wall, Contact Sheet and List, switchable in a tap.</li>
+          <li><b>Real structure</b> — albums, favourites, star ratings, colour flags and a timeline that makes sense.</li>
+          <li><b>Find anything</b> — search across filenames, cameras, lenses and dates, without a server.</li>
+          <li><b>RAW and video</b> — genuine thumbnails, not grey placeholders.</li>
+        </ul>
+        <div class="chips">
+          <span class="chip">M3 tonal palettes</span>
+          <span class="chip">Light &amp; dark</span>
+          <span class="chip">SQLite catalogue</span>
+        </div>
+      </div>
+      <figure class="feature-shot glass reveal">
+        <img src="./assets/img/photos.webp" alt="Photos view showing a two-column mosaic with per-photo Edit and Frame actions" width="1210" height="810" loading="lazy">
+        <figcaption><span class="tag">Photos</span> Full-bleed mosaic · Edit and Frame within reach</figcaption>
+      </figure>
+    </section>
+
+    <!-- ── DARKROOM (dark band) ─────────────────────────────── -->
+    <section class="dark-band" id="darkroom">
+      <div class="wrap feature feature-flip">
+        <figure class="feature-shot glass reveal">
+          <img src="./assets/img/darkroom.webp" alt="Darkroom with live RGB histogram, Light &amp; Color panel and a developed mountain landscape" width="1210" height="810" loading="lazy">
+          <figcaption><span class="tag">Darkroom</span> Live histogram · Light &amp; Color · one-click Auto</figcaption>
+        </figure>
+        <div class="feature-copy reveal">
+          <p class="kicker">( 03 ) · Darkroom</p>
+          <h2>A true darkroom, <em>rendered on the GPU.</em></h2>
+          <p class="feature-lede">Every slider is 32-bit float maths on a scene-referred pipeline, pushed through <b>wgpu</b> on Vulkan, Metal or DX12. The original file is never touched — the edit is metadata you can undo forever.</p>
+          <ul class="ticks">
+            <li><b>Light &amp; colour</b> — Kelvin white balance, tone, curves, HSL, three-way grading, point colour.</li>
+            <li><b>Local light</b> — brush, radial, linear and range masks; heal and clone.</li>
+            <li><b>Optics</b> — lens blur with five aperture shapes, upright geometry, process-v4 grain.</li>
+            <li><b>Recipes that travel</b> — twelve film looks, custom presets and XMP sidecars.</li>
+          </ul>
+          <div class="chips chips-dark">
+            <span class="chip">wgpu</span><span class="chip">32-bit float</span><span class="chip">Rec.2020 → OkLCh</span><span class="chip">XMP</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── FRAME ────────────────────────────────────────────── -->
+    <section class="feature wrap feature-flip" id="frame">
+      <figure class="feature-shot glass reveal">
+        <img src="./assets/img/frame-atelier.webp" alt="Frame Atelier showing an archival Leica M Minimal frame with paper stock, ink and border controls" width="1210" height="810" loading="lazy">
+        <figcaption><span class="tag">Frame</span> Archival mats · paper stock · border width and bottom chin</figcaption>
+      </figure>
+      <div class="feature-copy reveal">
+        <p class="kicker">( 04 ) · Frame Atelier</p>
+        <h2>Finish it like a <em>print, not a post.</em></h2>
+        <p class="feature-lede">A finished photograph deserves an edge. Frame adds a considered mat, a paper surface and a typographic colophon — the small ceremony that turns a file into an object.</p>
+        <ul class="ticks">
+          <li><b>Eight archival frames</b> — Leica M Minimal, Fujifilm Recipe, Hasselblad 6×6, Polaroid SX-70 and more.</li>
+          <li><b>Physical materials</b> — Warm Ivory, Museum Cotton, Linen Sand, Obsidian Slate and Darkroom Black.</li>
+          <li><b>Composition controls</b> — border width, bottom chin, print-drop shadow and aspect ratio.</li>
+          <li><b>Your mark</b> — EXIF colophon, signature or PNG logo, then HiDPI PNG and JPG export.</li>
+        </ul>
+        <div class="chips">
+          <span class="chip">8 frames</span><span class="chip">Print presets</span><span class="chip">HiDPI export</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── BOARDS ───────────────────────────────────────────── -->
+    <section class="feature wrap" id="boards">
+      <div class="feature-copy reveal">
+        <p class="kicker">( 05 ) · Editorial Boards</p>
+        <h2>Give the series <em>an argument.</em></h2>
+        <p class="feature-lede">Drop photographs into a layout and let them talk to each other. Boards is a quiet composition tool: pick a rhythm, swap frames, crop inside the slot, and add the colophon that names the work.</p>
+        <ul class="ticks">
+          <li><b>Layout templates</b> — horizontal and vertical diptychs, gallery triptychs, asymmetric hero triptychs, zine spreads and 3-slide carousels.</li>
+          <li><b>Drag to reframe</b> — every slot accepts a drag; every crop stays adjustable.</li>
+          <li><b>Editorial colophon</b> — series title, subtitle and edition, set in the composition itself.</li>
+          <li><b>Contact sheets</b> — an analog 12-frame proof sheet when the work needs to breathe.</li>
+        </ul>
+        <div class="chips">
+          <span class="chip">Triptychs</span><span class="chip">Zine spreads</span><span class="chip">Contact sheets</span>
+        </div>
+      </div>
+      <figure class="feature-shot glass reveal">
+        <img src="./assets/img/boards.webp" alt="Boards view composing an asymmetric hero triptych titled Autumn Monograph" width="1210" height="810" loading="lazy">
+        <figcaption><span class="tag">Boards</span> Asymmetric Hero Triptych · 3 of 3 · live crop</figcaption>
+      </figure>
+    </section>
+
+    <!-- ── EXHIBITION ───────────────────────────────────────── -->
+    <section class="exhibit-band" id="exhibition">
+      <div class="wrap">
+        <div class="section-head section-head-center reveal">
+          <p class="kicker">( 06 ) · Exhibition Mode</p>
+          <h2>Hang the archive <em>on a wall.</em></h2>
+          <p class="section-sub">A full-screen room with museum daylight, a warm gallery spot or midnight obsidian. Curatorial placards, a plate counter, keyboard navigation and an Auto Walk that lets the work play itself.</p>
+        </div>
+        <figure class="exhibit-shot glass reveal">
+          <img src="./assets/img/exhibition.webp" alt="Exhibition mode showing a framed photograph, PLATE 01 / 2009 placard and lighting presets" width="1210" height="810" loading="lazy">
+          <figcaption>
+            <span class="tag">Exhibit</span>
+            <span>Daylight · Warm Spot · Obsidian</span>
+            <span class="ex-caption">Plate 01 / 2009 — liquid2.jpg</span>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <!-- ── ANDROID / PLATFORMS ──────────────────────────────── -->
+    <section class="platform wrap" id="android">
+      <div class="platform-copy reveal">
+        <p class="kicker">( 07 ) · Everywhere you keep photographs</p>
+        <h2>The same engine, <em>in your pocket.</em></h2>
+        <p class="feature-lede">Galleria now ships a native Android app: Kotlin and Jetpack Compose on the surface, the same LightCraft Rust engine underneath through JNI. Your library is indexed through MediaStore and kept in Room — nothing leaves the device.</p>
+        <div class="download-actions">
+          <a class="btn btn-primary" href="https://github.com/ARYAN007H/galleria/releases/latest" target="_blank" rel="noopener">
+            <svg class="ic"><use href="#i-android"/></svg><span>Get the Android APK</span>
+          </a>
+          <a class="btn btn-ghost" href="https://github.com/ARYAN007H/galleria/releases/latest" target="_blank" rel="noopener">
+            <svg class="ic"><use href="#i-desktop"/></svg><span>Desktop builds</span>
+          </a>
+        </div>
+        <p class="platform-note">arm64-v8a + x86_64 · Android 8.0+ · sideload the universal APK</p>
+      </div>
+
+      <div class="platform-grid reveal">
+        <div class="plat glass">
+          <svg class="ic plat-ic"><use href="#i-desktop"/></svg>
+          <h3>Desktop</h3>
+          <p>macOS (Apple Silicon &amp; Intel), Windows and Linux. Native Tauri 2 shell.</p>
+          <span class="plat-meta">.dmg · .exe · .msi · .AppImage · .deb · .rpm</span>
+        </div>
+        <div class="plat glass">
+          <svg class="ic plat-ic"><use href="#i-android"/></svg>
+          <h3>Android</h3>
+          <p>Kotlin + Compose with the LightCraft engine over JNI.</p>
+          <span class="plat-meta">Universal APK · arm64 + x86_64</span>
+        </div>
+        <div class="plat glass">
+          <svg class="ic plat-ic"><use href="#i-shield"/></svg>
+          <h3>Offline by default</h3>
+          <p>Local SQLite catalogue, local thumbnails, local edits. No account, no telemetry, no cloud round-trip.</p>
+          <span class="plat-meta">Apache-2.0</span>
+        </div>
+        <div class="plat glass">
+          <svg class="ic plat-ic"><use href="#i-bolt"/></svg>
+          <h3>Built in the open</h3>
+          <p>Tauri, Rust, Svelte and wgpu. Every release built and signed by CI from the same tag.</p>
+          <span class="plat-meta">Tauri 2 · Svelte 4 · LightCraft 0.21</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── DOWNLOAD ─────────────────────────────────────────── -->
+    <section class="cta" id="download">
+      <div class="wrap cta-inner glass reveal">
+        <p class="kicker">Free &amp; open source</p>
+        <h2>Put your photographs<br><em>back in a gallery.</em></h2>
+        <p class="cta-lede">No cloud. No subscription. No account. Point Galleria at a folder and it starts treating your archive like it matters.</p>
+        <div class="hero-actions">
+          <a class="btn btn-primary btn-lg" href="https://github.com/ARYAN007H/galleria/releases/latest" target="_blank" rel="noopener">
+            <svg class="ic"><use href="#i-download"/></svg><span>Download v0.27.5</span>
+          </a>
+          <a class="btn btn-ghost btn-lg" href="https://github.com/ARYAN007H/galleria" target="_blank" rel="noopener">
+            <svg class="ic"><use href="#i-github"/></svg><span>Star on GitHub</span>
+          </a>
+        </div>
+        <p class="cta-meta">macOS · Windows · Linux · Android — Apache-2.0</p>
       </div>
     </section>
   </main>
 
-  <!-- ══════════════════ FOOTER ══════════════════ -->
-  <footer class="ink footer">
+  <footer class="site-foot">
     <div class="wrap">
       <div class="foot-grid">
-        <div class="foot-col">
-          <h4 class="mono">PROJECT</h4>
-          <a href="https://github.com/ARYAN007H/Galleria-Expressive" target="_blank" rel="noopener">Source code ↗</a>
-          <a href="https://github.com/ARYAN007H/Galleria-Expressive/releases/latest" target="_blank" rel="noopener">Releases ↗</a>
-          <a href="https://github.com/ARYAN007H/Galleria-Expressive/blob/main/vision.md" target="_blank" rel="noopener">Vision &amp; roadmap ↗</a>
-          <a href="https://github.com/ARYAN007H/Galleria-Expressive/blob/main/LICENSE" target="_blank" rel="noopener">Apache-2.0 license ↗</a>
+        <div class="foot-brand">
+          <a class="brand" href="#top">
+            <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
+            <span class="brand-word">Galleria<em>Expressive</em></span>
+          </a>
+          <p>A personal art museum, print atelier and LightCraft darkroom. Built for the archive you actually keep.</p>
         </div>
         <div class="foot-col">
-          <h4 class="mono">THE ENGINE</h4>
-          <a href="https://github.com/storytold/lightcraft" target="_blank" rel="noopener">LightCraft ↗</a>
-          <span class="foot-dim">Scene-referred · GPU-rendered</span>
+          <h4>Project</h4>
+          <a href="https://github.com/ARYAN007H/galleria" target="_blank" rel="noopener">Source <svg class="ic"><use href="#i-arrow"/></svg></a>
+          <a href="https://github.com/ARYAN007H/galleria/releases" target="_blank" rel="noopener">Releases <svg class="ic"><use href="#i-arrow"/></svg></a>
+          <a href="https://github.com/ARYAN007H/galleria/blob/main/LICENSE" target="_blank" rel="noopener">Apache-2.0 <svg class="ic"><use href="#i-arrow"/></svg></a>
+          <a href="https://github.com/ARYAN007H/galleria/blob/main/SECURITY.md" target="_blank" rel="noopener">Security <svg class="ic"><use href="#i-arrow"/></svg></a>
         </div>
         <div class="foot-col">
-          <h4 class="mono">COLOPHON</h4>
-          <span class="foot-dim">Set in Fraunces &amp; Space Grotesk</span>
-          <span class="foot-dim">Rust · Tauri · Svelte · wgpu</span>
-          <span class="foot-dim">No trackers. No cookies. No cloud.</span>
+          <h4>The engine</h4>
+          <a href="https://github.com/storytold/lightcraft" target="_blank" rel="noopener">LightCraft <svg class="ic"><use href="#i-arrow"/></svg></a>
+          <span>Scene-referred · wgpu</span>
+          <span>Tauri 2 · Svelte 4 · Rust</span>
         </div>
         <div class="foot-col">
-          <h4 class="mono">LOCAL TIME</h4>
-          <span class="foot-clock" data-clock>—:—</span>
-          <span class="foot-dim mono">THE DARKROOM IS ALWAYS OPEN</span>
+          <h4>Colophon</h4>
+          <span>Outfit &amp; Fraunces</span>
+          <span>No trackers. No cookies.</span>
+          <span>Made offline, on purpose.</span>
         </div>
       </div>
-      <p class="foot-mark" aria-hidden="true">GALLERIA</p>
-      <div class="foot-base mono">
-        <span>© <span data-year>2026</span> ARYAN — AI DRAFTED IT, A HUMAN MADE IT ART</span>
-        <a href="#top" class="to-top">BACK TO TOP ↑</a>
+      <div class="foot-base">
+        <span>© <span data-year>2026</span> Aryan · Galleria Expressive v0.27.5</span>
+        <a href="#top" class="to-top">Back to top ↑</a>
       </div>
     </div>
   </footer>

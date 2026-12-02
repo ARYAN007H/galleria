@@ -1,87 +1,142 @@
 <div align="center">
+  <img src="src-tauri/icons/icon.png" width="92" alt="Galleria Expressive app icon">
   <h1>Galleria Expressive</h1>
-  <p><b>A personal art museum, print atelier, and LightCraft v0.21 darkroom built with Tauri 2 + Svelte.</b></p>
-  <p><i>Apple Photos calm meets Material 3 Expressive craft — fast, offline-first, and built to give your photos a second life.</i></p>
-</div>
+  <p><b>A gallery, darkroom, print atelier and exhibition space — for the photographs you actually keep.</b></p>
+  <p><i>Material 3 Expressive craft meets a scene-referred Rust engine. Offline-first, on desktop and Android.</i></p>
 
-<p align="center">
-  <img alt="Galleria Expressive — Luminous Mosaic Gallery with Floating Material 3 Expressive Navigation Pill" src="docs/screenshots/gallery.png" width="90%">
-</p>
+  <p>
+    <a href="https://github.com/ARYAN007H/galleria/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/ARYAN007H/galleria?style=flat-square&color=5a56d6&label=release"></a>
+    <a href="https://github.com/ARYAN007H/galleria/actions/workflows/release.yml"><img alt="Release workflow" src="https://img.shields.io/github/actions/workflow/status/ARYAN007H/galleria/release.yml?style=flat-square&label=build"></a>
+    <a href="https://github.com/ARYAN007H/galleria/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/github/license/ARYAN007H/galleria?style=flat-square&color=5a56d6"></a>
+    <img alt="Platforms" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20Android-5a56d6?style=flat-square">
+  </p>
+
+  <a href="docs/screenshots/photos.png">
+    <img src="docs/screenshots/photos.png" width="100%" alt="Galleria's Photos view: a two-column mosaic of full-bleed photographs with floating Material 3 navigation">
+  </a>
+</div>
 
 ---
 
-## Why Galleria Expressive?
+## Five rooms, one archive
 
-Most gallery apps stop at a grid of thumbnails. **Galleria Expressive** brings together four focused studios behind a single floating Material 3 Expressive pill—keeping the chrome out of the way so only your photographs matter:
+Galleria treats a photo library as something to look at, not just store. One floating pill moves you between five focused studios — and every one of them works without a network connection.
 
-- **Photos** — Airy Apple Photos polish with Material 3 Expressive tonal palettes (`Pure`, `Lavender`, `Sage`, `Coral`) in both Light and Dark modes, four layout rhythms (`Mosaic`, `Museum Wall`, `Contact Sheet`, `List`), side-by-side Survey comparison, culling flags/ratings, Chronicle Atlas timeline, and a single floating filter popover.
-- **Darkroom (LightCraft v0.21)** — Color-neutral studio workspace powered by the decoupled headless Rust `galleria-core` crate with GPU wgpu rendering, HDR headroom mode, Lens Blur bokeh with 5 aperture shapes, Point Color swatch grading, 3-Way + Global Color Grading wheels, interactive RGB Tone Curves, 8-band HSL / B&W mixer, Process V4 film grain, Upright geometry, Brush / Radial / Linear / Range / AI masks, Heal & Clone spot removal, 12 curated Film Recipes + custom presets, batch Copy/Paste/Sync, and XMP sidecar export.
-- **Frame Atelier** — Give finished edits archival presence with 8 customizable EXIF camera frames (`Leica M Minimal`, `Fujifilm Recipe`, `Hasselblad 6×6`, `Polaroid SX-70`, `Archival Museum Mat`, `35mm Film Strip`, `Gallery Floating Shadow`, `Borderless`), paper cotton grain, drag-and-snap typography/signature/PNG logo watermarks, reusable frame presets, and HiDPI PNG/JPG print exports.
-- **Editorial Boards & Exhibition Mode** — Compose diptychs, asymmetric hero triptychs, editorial zine spreads, and 12-frame analog contact sheets, or hang your portfolio in an interactive ambient-lit **Exhibition** room (`Museum Daylight`, `Warm Gallery Spot`, `Midnight Obsidian`) with curatorial placards and Auto Walk.
+| | Studio | What it does |
+| --- | --- | --- |
+| 🖼 | **Photos** | Mosaic, Museum Wall, Contact Sheet and List layouts. Albums, favourites, ratings, colour flags, EXIF search and a timeline that reads your archive. |
+| 🎛 | **Darkroom** | LightCraft's scene-referred engine on the GPU. Tone, colour, curves, HSL, masks, healing, lens blur, grain and twelve film recipes. Non-destructive by design. |
+| 🖼 | **Frame Atelier** | Eight archival mats with paper stocks, inks, border widths, bottom chins and typographic colophons. Finish a file like a print. |
+| ▦ | **Boards** | Diptychs, asymmetric hero triptychs, editorial zine spreads and analog contact sheets — composed, cropped and captioned in place. |
+| 🏛 | **Exhibition** | Hang the portfolio in an ambient-lit room with museum daylight, a warm gallery spot or midnight obsidian, curatorial placards and Auto Walk. |
 
 ---
 
 ## Screenshots
 
-| Luminous Light Gallery | Lavender Dark Tonal Surface |
+| Photos | Darkroom |
 | --- | --- |
-| ![Light Mosaic Gallery](docs/screenshots/gallery.png) | ![Dark Lavender Mosaic Gallery](docs/screenshots/gallery-dark.png) |
+| ![Photos mosaic with Edit and Frame actions](docs/screenshots/photos.png) | ![Darkroom with live histogram and Light & Colour panel](docs/screenshots/darkroom.png) |
 
-| Darkroom · LightCraft v0.21 | 3-Way & Global Color Grading |
+| Frame Atelier | Editorial Boards |
 | --- | --- |
-| ![Darkroom Basic Editor](docs/screenshots/editor.png) | ![Color Grading Wheels](docs/screenshots/color-grading.png) |
+| ![Frame Atelier with an archival Leica M Minimal frame](docs/screenshots/frame-atelier.png) | ![Boards composing an Asymmetric Hero Triptych](docs/screenshots/boards.png) |
 
-| Print & Frame Atelier | Editorial Storyboards |
-| --- | --- |
-| ![Print and Frame Atelier](docs/screenshots/frame-atelier.png) | ![Editorial Storyboards](docs/screenshots/storyboards.png) |
-
-<p align="center">
-  <img alt="Exhibition Mode with Warm Gallery Spot lighting and curatorial wall placard" src="docs/screenshots/exhibition.png" width="88%">
-</p>
+<div align="center">
+  <a href="docs/screenshots/exhibition.png">
+    <img src="docs/screenshots/exhibition.png" width="92%" alt="Exhibition mode with a framed photograph, plate placard and lighting presets">
+  </a>
+  <br>
+  <sub><b>Exhibition mode</b> — Daylight · Warm Spot · Obsidian, with curatorial placards and Auto Walk.</sub>
+</div>
 
 ---
 
-## Architecture & Tech Stack
+## Download
 
-- **Frontend:** Svelte 4 + TypeScript + Tailwind CSS + Vite
-- **Desktop Runtime:** Tauri 2 + Rust
-- **Headless Develop Engine (`galleria-core`):** Decoupled Rust library crate isolating LightCraft v0.21 develop pipelines, zero-base64 GLRF binary previews, SQLite cataloging, XMP sidecars, and Lightroom Classic (`.lrcat`) import from the Tauri UI shell.
-- **Design System:** Apple Photos clarity × Material 3 Expressive floating pill navigation, dynamic tonal surface palettes, and dedicated neutral charcoal Darkroom surfaces.
+Everything ships from the same tag on **[GitHub Releases](https://github.com/ARYAN007H/galleria/releases/latest)**.
+
+| Platform | Packages |
+| --- | --- |
+| **Android** | `Galleria.Expressive_0.27.5_universal.apk` — arm64-v8a + x86_64, Android 8.0+ |
+| **macOS** | `.dmg` for Apple Silicon and Intel |
+| **Windows** | `.exe` (NSIS) and `.msi` |
+| **Linux** | `.AppImage`, `.deb`, `.rpm` |
+
+> Desktop binaries are unsigned, so macOS Gatekeeper and Windows SmartScreen will warn on first launch. The Android APK is currently signed with a debug key — sideloadable and updateable in place, but not a production signing key yet.
+
+### Install on Android
+
+1. Download the universal APK from the latest release.
+2. Allow installs from your browser or file manager when prompted.
+3. Open the APK and install. The app indexes your library through MediaStore and keeps its catalogue in Room — locally.
 
 ---
 
-## Getting Started
+## The engine
 
-### Prerequisites
-- Node.js 18+
-- Rust & Cargo (for desktop Tauri builds)
-- Tauri CLI (`cargo install tauri-cli`)
+The desktop app is a **Tauri 2** shell around **Svelte 4** and **Rust**; the Android app is **Kotlin + Jetpack Compose** on the same headless engine through JNI.
 
-### Run Locally (Web Preview)
+- **Develop pipeline** — [LightCraft](https://github.com/storytold/lightcraft) `galleria-core`: 32-bit float, scene-referred, linear Rec.2020 → OkLCh, rendered with **wgpu** (Vulkan, Metal, DX12) with a CPU fallback.
+- **Storage** — SQLite catalogue, OS-cache thumbnails and XMP sidecars. Edits are LightCraft `DevelopSettings` JSON, never baked pixels.
+- **Formats** — JPEG, PNG, WebP and TIFF export; DNG, CR2/CR3, NEF, ARW, RAF, ORF and RW2 demosaiced natively.
+- **Design** — Material 3 Expressive tonal palettes, true light and dark surfaces, and a separate neutral-charcoal darkroom.
+- **Privacy** — no account, no telemetry, no cloud round-trip. The library never leaves the machine.
+
+```
+src/                  Svelte 4 UI, stores and DevelopSettings mirror
+src-tauri/            Tauri shell, SQLite, scanning, thumbnails
+  src/develop.rs      LightCraft render cache + export
+android/              Kotlin + Compose app (JNI → galleria-core)
+crates/               galleria-core and galleria-android-jni
+website/              the site in website/ (GitHub Pages)
+```
+
+---
+
+## Build from source
+
+**Prerequisites:** Node.js 18+, Rust, and Tauri's platform dependencies. Android builds also need JDK 17, SDK 35 and the NDK.
+
 ```bash
+# Frontend only (Tauri APIs are mocked, runs in a browser)
 npm install
 npm run dev
-```
 
-### Run Desktop App (Tauri 2 + Rust)
-```bash
-npm install
+# Full desktop app
 npm run tauri:dev
+
+# Production bundles
+npm run build
+npm run tauri:build
 ```
 
-### Build for Production
+The LightCraft engine is consumed from the sibling checkout expected at `../lightcraft/` (see `docs/lightcraft-engine-swap.md`). CI checks out the pinned commit automatically.
+
+### Verification
+
 ```bash
-npm run build        # Web bundle
-npm run tauri:build  # Native desktop binary
+npm run check                  # svelte-check (authoritative frontend typecheck)
+cd src-tauri && cargo check    # Rust shell
+cargo test                     # develop pipeline smoke tests
+cd android && ./gradlew test   # Kotlin unit tests
 ```
 
-### Run Unit Tests
-```bash
-npx tsx --test src/lib/editing/developSettings.test.ts src/lib/framing/frameEngine.test.ts src/lib/storyboards/storyboardLayout.test.ts
-```
+Every release is built by GitHub Actions from the tag: four desktop jobs plus an Android job that cross-compiles the JNI library with `cargo ndk`, assembles a signed release APK and attaches it to the same release.
 
 ---
 
-## Vision & Roadmap
+## Design notes
 
-Read [vision.md](./vision.md) for the design philosophy and long-term direction of Galleria Expressive.
+- **Material 3 Expressive** — dynamic tonal palettes, large shapes, a floating navigation pill, and motion that stays out of the way.
+- **Apple Photos calm** — airy surfaces and a library that is pleasant to browse at speed.
+- **Editorial typography** — colophons, plate numbers and print proportions in Frame and Exhibition.
+- **Darkroom neutrality** — a dedicated charcoal workspace so colour judgement is not coloured by the chrome.
+
+Read [vision.md](./vision.md) for the longer design thesis and [docs/](./docs) for engine and workflow notes.
+
+---
+
+<div align="center">
+  <sub>Apache-2.0 · Built offline, on purpose · <a href="https://aryan007h.github.io/galleria/">Website</a> · <a href="https://github.com/ARYAN007H/galleria/releases/latest">Download</a></sub>
+</div>
