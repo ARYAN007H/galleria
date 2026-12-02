@@ -3,11 +3,18 @@
   const root = document.documentElement;
   const themeMeta = document.querySelector('meta[name="theme-color"]');
 
+  /* ── storage (sandboxed previews can throw) ────────────────── */
+  const readTheme = () => {
+    try { return localStorage.getItem('galleria-theme'); } catch { return null; }
+  };
+  const saveTheme = (theme) => {
+    try { localStorage.setItem('galleria-theme', theme); } catch { /* ignore */ }
+  };
+
   /* ── theme ─────────────────────────────────────────────────── */
-  const stored = localStorage.getItem('galleria-theme');
-  if (stored === 'light' || stored === 'dark') {
-    root.dataset.theme = stored;
-  }
+  const stored = readTheme();
+  if (stored === 'light' || stored === 'dark') root.dataset.theme = stored;
+
   const syncThemeMeta = () => {
     if (!themeMeta) return;
     themeMeta.setAttribute(
@@ -21,7 +28,7 @@
     btn.addEventListener('click', () => {
       const next = root.dataset.theme === 'dark' ? 'light' : 'dark';
       root.dataset.theme = next;
-      localStorage.setItem('galleria-theme', next);
+      saveTheme(next);
       syncThemeMeta();
     });
   });
@@ -40,23 +47,43 @@
   window.addEventListener('scroll', onScroll, { passive: true });
   onScroll();
 
-  /* ── reveal on scroll ──────────────────────────────────────── */
-  const reveals = document.querySelectorAll('.reveal');
-  if ('IntersectionObserver' in window) {
-    const io = new IntersectionObserver(
-      (entries) => {
-        entries.forEach((entry) => {
-          if (entry.isIntersecting) {
-            entry.target.classList.add('in');
-            io.unobserve(entry.target);
-          }
-        });
-      },
-      { rootMargin: '0px 0px -8% 0px', threshold: 0.08 }
-    );
-    reveals.forEach((el) => io.observe(el));
-  } else {
-    reveals.forEach((el) => el.classList.add('in'));
+  /* ── reveal on scroll ──────────────────────────────────────────
+     The `.js` class is added here, not inline, so a script failure
+     (blocked JS, sandboxed storage, CSP) leaves the content visible
+     instead of permanently hidden. A timeout is the final safety net
+     for preview panes where IntersectionObserver never fires.        */
+  const reveals = Array.from(document.querySelectorAll('.reveal'));
+  const revealAll = () => reveals.forEach((el) => el.classList.add('in'));
+
+  if (reveals.length) {
+    if ('IntersectionObserver' in window) {
+      try {
+        const io = new IntersectionObserver(
+          (entries) => {
+            entries.forEach((entry) => {
+              if (entry.isIntersecting) {
+                entry.target.classList.add('in');
+                io.unobserve(entry.target);
+              }
+            });
+          },
+          { rootMargin: '0px 0px -6% 0px', threshold: 0.05 }
+        );
+
+        root.classList.add('js');
+        reveals.forEach((el) => io.observe(el));
+
+        // If nothing was observed (hidden iframe, zero-size preview),
+        // stop hiding content and show it.
+        window.setTimeout(() => {
+          if (!document.querySelector('.reveal.in')) revealAll();
+        }, 1200);
+      } catch {
+        revealAll();
+      }
+    } else {
+      revealAll();
+    }
   }
 
   /* ── year ──────────────────────────────────────────────────── */
