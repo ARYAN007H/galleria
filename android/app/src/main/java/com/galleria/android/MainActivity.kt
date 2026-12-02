@@ -13,8 +13,14 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -160,6 +166,7 @@ private fun GalleriaRoot(
     val context = LocalContext.current
     val tokens = LocalGalleriaTokens.current
     val hasPermission by viewModel.hasPermission.collectAsStateWithLifecycle()
+    val isLibraryLoaded by viewModel.libraryLoaded.collectAsStateWithLifecycle()
     val activeTab by viewModel.activeTab.collectAsStateWithLifecycle()
     val appearance by viewModel.appearance.collectAsStateWithLifecycle()
     val allPhotos by viewModel.allPhotos.collectAsStateWithLifecycle()
@@ -181,6 +188,11 @@ private fun GalleriaRoot(
     var showAddToAlbumSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var exhibitionChromeVisible by remember { mutableStateOf(true) }
+    var lastDetailUri by remember { mutableStateOf<String?>(null) }
+    var lastDarkroomUri by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(detailUri) { if (detailUri != null) lastDetailUri = detailUri }
+    LaunchedEffect(darkroomUri) { if (darkroomUri != null) lastDarkroomUri = darkroomUri }
 
     androidx.activity.compose.BackHandler(
         enabled = darkroomUri != null || detailUri != null || selectedUris.isNotEmpty() || activeTab != TopTab.PHOTOS,
@@ -211,64 +223,71 @@ private fun GalleriaRoot(
     }
 
     Box(modifier = Modifier.fillMaxSize().background(tokens.bgBase)) {
-        when (activeTab) {
-            TopTab.PHOTOS -> {
-                PhotosScreen(
-                    hasPermission = hasPermission,
-                    photos = filteredPhotos,
-                    metaMap = metaMap,
-                    activeFilter = activeFilter,
-                    searchQuery = searchQuery,
-                    gridColumns = appearance.gridColumns,
-                    selectedUris = selectedUris,
-                    hasCopiedRecipe = copiedSettings != null,
-                    onRequestPermission = { permissionLauncher.launch(requiredPermissions) },
-                    onSearchQueryChange = viewModel::setSearchQuery,
-                    onGridColumnsChange = viewModel::setGridColumns,
-                    onOpenAlbumsSheet = { showAlbumsSheet = true },
-                    onOpenSettings = { showSettingsSheet = true },
-                    onOpenPhoto = { photo -> viewModel.openDetail(photo.uriString) },
-                    onToggleSelect = viewModel::toggleSelectPhoto,
-                    onClearSelection = viewModel::clearSelection,
-                    onFavoriteSelection = {
-                        viewModel.setFavoriteBatch(selectedUris, true)
-                        viewModel.clearSelection()
-                    },
-                    onPasteRecipeToSelection = {
-                        viewModel.pasteSettingsToSelection()
-                        viewModel.clearSelection()
-                    },
-                    onAddSelectionToAlbum = { showAddToAlbumSheet = true },
-                )
-            }
-            TopTab.FRAME -> {
-                val atelierUri by viewModel.atelierPhotoUri.collectAsStateWithLifecycle()
-                com.galleria.android.ui.atelier.FrameAtelierScreen(
-                    photos = filteredPhotos,
-                    initialPhotoUri = atelierUri,
-                    exifCache = exifCache,
-                    mediaRepo = viewModel.mediaRepo,
-                    onRequestExif = viewModel::loadExifIfNeeded,
-                    onStatusMessage = viewModel::showBanner,
-                    onShareIntent = { chooser -> context.startActivity(chooser) },
-                )
-            }
-            TopTab.BOARDS -> {
-                com.galleria.android.ui.storyboards.StoryboardsScreen(
-                    photos = filteredPhotos,
-                    mediaRepo = viewModel.mediaRepo,
-                    onStatusMessage = viewModel::showBanner,
-                )
-            }
-            TopTab.EXHIBIT -> {
-                com.galleria.android.ui.exhibition.ExhibitionScreen(
-                    photos = filteredPhotos,
-                    exifCache = exifCache,
-                    mediaRepo = viewModel.mediaRepo,
-                    autoWalkSeconds = appearance.exhibitionAutoWalkSec,
-                    onRequestExif = viewModel::loadExifIfNeeded,
-                    onChromeVisibilityChange = { exhibitionChromeVisible = it },
-                )
+        Crossfade(
+            targetState = activeTab,
+            animationSpec = tween(210),
+            label = "mainTabCrossfade",
+        ) { tab ->
+            when (tab) {
+                TopTab.PHOTOS -> {
+                    PhotosScreen(
+                        hasPermission = hasPermission,
+                        isLibraryLoaded = isLibraryLoaded,
+                        photos = filteredPhotos,
+                        metaMap = metaMap,
+                        activeFilter = activeFilter,
+                        searchQuery = searchQuery,
+                        gridColumns = appearance.gridColumns,
+                        selectedUris = selectedUris,
+                        hasCopiedRecipe = copiedSettings != null,
+                        onRequestPermission = { permissionLauncher.launch(requiredPermissions) },
+                        onSearchQueryChange = viewModel::setSearchQuery,
+                        onGridColumnsChange = viewModel::setGridColumns,
+                        onOpenAlbumsSheet = { showAlbumsSheet = true },
+                        onOpenSettings = { showSettingsSheet = true },
+                        onOpenPhoto = { photo -> viewModel.openDetail(photo.uriString) },
+                        onToggleSelect = viewModel::toggleSelectPhoto,
+                        onClearSelection = viewModel::clearSelection,
+                        onFavoriteSelection = {
+                            viewModel.setFavoriteBatch(selectedUris, true)
+                            viewModel.clearSelection()
+                        },
+                        onPasteRecipeToSelection = {
+                            viewModel.pasteSettingsToSelection()
+                            viewModel.clearSelection()
+                        },
+                        onAddSelectionToAlbum = { showAddToAlbumSheet = true },
+                    )
+                }
+                TopTab.FRAME -> {
+                    val atelierUri by viewModel.atelierPhotoUri.collectAsStateWithLifecycle()
+                    com.galleria.android.ui.atelier.FrameAtelierScreen(
+                        photos = filteredPhotos,
+                        initialPhotoUri = atelierUri,
+                        exifCache = exifCache,
+                        mediaRepo = viewModel.mediaRepo,
+                        onRequestExif = viewModel::loadExifIfNeeded,
+                        onStatusMessage = viewModel::showBanner,
+                        onShareIntent = { chooser -> context.startActivity(chooser) },
+                    )
+                }
+                TopTab.BOARDS -> {
+                    com.galleria.android.ui.storyboards.StoryboardsScreen(
+                        photos = filteredPhotos,
+                        mediaRepo = viewModel.mediaRepo,
+                        onStatusMessage = viewModel::showBanner,
+                    )
+                }
+                TopTab.EXHIBIT -> {
+                    com.galleria.android.ui.exhibition.ExhibitionScreen(
+                        photos = filteredPhotos,
+                        exifCache = exifCache,
+                        mediaRepo = viewModel.mediaRepo,
+                        autoWalkSeconds = appearance.exhibitionAutoWalkSec,
+                        onRequestExif = viewModel::loadExifIfNeeded,
+                        onChromeVisibilityChange = { exhibitionChromeVisible = it },
+                    )
+                }
             }
         }
 
@@ -279,8 +298,8 @@ private fun GalleriaRoot(
             (activeTab != TopTab.EXHIBIT || exhibitionChromeVisible)
         AnimatedVisibility(
             visible = showBottomPill,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(tween(200)),
+            exit = fadeOut(tween(150)),
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
             FloatingBottomPill(
@@ -289,61 +308,75 @@ private fun GalleriaRoot(
             )
         }
 
-        // Fullscreen Gesture Detail Viewer overlay
-        if (detailUri != null && darkroomUri == null) {
-            val detailList = remember(filteredPhotos, detailUri) {
-                if (filteredPhotos.any { it.uriString == detailUri }) filteredPhotos
-                else listOf(
-                    PhotoItem(
-                        id = detailUri.hashCode().toLong(),
-                        uriString = detailUri!!,
-                        displayName = "Photograph",
-                        bucketName = "External",
-                        dateTakenMillis = System.currentTimeMillis(),
-                        width = 0,
-                        height = 0,
-                        sizeBytes = 0L,
-                        mimeType = "image/*",
-                    ),
+        // Fullscreen Gesture Detail Viewer overlay with smooth Apple-Photos scale + fade transition
+        AnimatedVisibility(
+            visible = detailUri != null && darkroomUri == null,
+            enter = fadeIn(tween(200)) + scaleIn(initialScale = 0.96f, animationSpec = tween(220)),
+            exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.97f, animationSpec = tween(150)),
+        ) {
+            val activeDetailUri = detailUri ?: lastDetailUri
+            if (activeDetailUri != null) {
+                val detailList = remember(filteredPhotos, activeDetailUri) {
+                    if (filteredPhotos.any { it.uriString == activeDetailUri }) filteredPhotos
+                    else listOf(
+                        PhotoItem(
+                            id = activeDetailUri.hashCode().toLong(),
+                            uriString = activeDetailUri,
+                            displayName = "Photograph",
+                            bucketName = "External",
+                            dateTakenMillis = System.currentTimeMillis(),
+                            width = 0,
+                            height = 0,
+                            sizeBytes = 0L,
+                            mimeType = "image/*",
+                        ),
+                    )
+                }
+                DetailScreen(
+                    photos = detailList,
+                    initialUri = activeDetailUri,
+                    metaMap = metaMap,
+                    exifCache = exifCache,
+                    onActivePhotoChanged = viewModel::loadExifIfNeeded,
+                    onClose = viewModel::closeDetail,
+                    onEdit = { photo -> viewModel.openDarkroom(photo.uriString) },
+                    onFrame = { photo -> viewModel.openInFrameAtelier(photo.uriString) },
+                    onShare = { photo ->
+                        viewModel.sharePhotoUri(photo.uriString) { chooser ->
+                            context.startActivity(chooser)
+                        }
+                    },
+                    onToggleFavorite = viewModel::toggleFavorite,
+                    onSetRating = viewModel::setRating,
                 )
             }
-            DetailScreen(
-                photos = detailList,
-                initialUri = detailUri!!,
-                metaMap = metaMap,
-                exifCache = exifCache,
-                onActivePhotoChanged = viewModel::loadExifIfNeeded,
-                onClose = viewModel::closeDetail,
-                onEdit = { photo -> viewModel.openDarkroom(photo.uriString) },
-                onFrame = { photo -> viewModel.openInFrameAtelier(photo.uriString) },
-                onShare = { photo ->
-                    viewModel.sharePhotoUri(photo.uriString) { chooser ->
-                        context.startActivity(chooser)
-                    }
-                },
-                onToggleFavorite = viewModel::toggleFavorite,
-                onSetRating = viewModel::setRating,
-            )
         }
 
-        // Thumb-First Mobile LightCraft v0.21 Darkroom overlay
-        if (darkroomUri != null) {
-            val activePhoto = allPhotos.firstOrNull { it.uriString == darkroomUri }
-            val customPresets by viewModel.customPresets.collectAsStateWithLifecycle()
-            com.galleria.android.ui.darkroom.DarkroomScreen(
-                photoUri = darkroomUri!!,
-                photoDisplayName = activePhoto?.displayName ?: "photograph.jpg",
-                initialSettings = viewModel.getDevelopSettingsFor(darkroomUri!!),
-                showHistogramDefault = appearance.showHistogramInDarkroom,
-                customPresets = customPresets,
-                mediaRepo = viewModel.mediaRepo,
-                onSettingsSaved = { updated -> viewModel.saveDevelopSettings(darkroomUri!!, updated) },
-                onCopyRecipe = viewModel::copySettings,
-                onSaveCustomRecipe = viewModel::saveCustomPreset,
-                onExportedMessage = viewModel::showBanner,
-                onShareIntent = { chooser -> context.startActivity(chooser) },
-                onClose = viewModel::closeDarkroom,
-            )
+        // Smooth Slide-Up Mobile LightCraft v0.21 Darkroom overlay
+        AnimatedVisibility(
+            visible = darkroomUri != null,
+            enter = fadeIn(tween(220)) + slideInVertically(tween(250)) { it / 14 },
+            exit = fadeOut(tween(170)) + slideOutVertically(tween(180)) { it / 14 },
+        ) {
+            val activeDarkroomUri = darkroomUri ?: lastDarkroomUri
+            if (activeDarkroomUri != null) {
+                val activePhoto = allPhotos.firstOrNull { it.uriString == activeDarkroomUri }
+                val customPresets by viewModel.customPresets.collectAsStateWithLifecycle()
+                com.galleria.android.ui.darkroom.DarkroomScreen(
+                    photoUri = activeDarkroomUri,
+                    photoDisplayName = activePhoto?.displayName ?: "photograph.jpg",
+                    initialSettings = viewModel.getDevelopSettingsFor(activeDarkroomUri),
+                    showHistogramDefault = appearance.showHistogramInDarkroom,
+                    customPresets = customPresets,
+                    mediaRepo = viewModel.mediaRepo,
+                    onSettingsSaved = { updated -> viewModel.saveDevelopSettings(activeDarkroomUri, updated) },
+                    onCopyRecipe = viewModel::copySettings,
+                    onSaveCustomRecipe = viewModel::saveCustomPreset,
+                    onExportedMessage = viewModel::showBanner,
+                    onShareIntent = { chooser -> context.startActivity(chooser) },
+                    onClose = viewModel::closeDarkroom,
+                )
+            }
         }
 
         // Floating minimal status toast

@@ -32,7 +32,9 @@ data class HistogramData(
     val b: IntArray = IntArray(64),
     val l: IntArray = IntArray(64),
     val hdrClippedPct: Float = 0f,
-)
+) {
+    fun hasData(): Boolean = l.any { it > 0 } || r.any { it > 0 } || g.any { it > 0 } || b.any { it > 0 }
+}
 
 data class RenderedFrame(
     val bitmap: Bitmap,
@@ -133,7 +135,7 @@ class DevelopSessionController {
                     ticket = ticket,
                     settingsJson = clean.toJson(),
                     draft = draft,
-                    maxPreviewEdge = if (draft) min(maxEdge, 960) else maxEdge,
+                    maxPreviewEdge = if (draft) min(maxEdge, 680) else maxEdge,
                     applyCrop = applyCrop,
                 )
                 decodeGlrfPacket(packet)
@@ -146,7 +148,7 @@ class DevelopSessionController {
             source = src,
             settings = clean,
             draft = draft,
-            maxEdge = if (draft) min(maxEdge, 860) else maxEdge,
+            maxEdge = if (draft) min(maxEdge, 640) else maxEdge,
             applyCrop = applyCrop,
         )
     }

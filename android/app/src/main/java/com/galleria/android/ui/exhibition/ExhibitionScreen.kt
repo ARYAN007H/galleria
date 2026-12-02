@@ -52,6 +52,8 @@ import coil.compose.AsyncImage
 import com.galleria.android.data.mediastore.MediaStoreRepository
 import com.galleria.android.data.model.ExifInfo
 import com.galleria.android.data.model.PhotoItem
+import com.galleria.android.ui.theme.GalleriaMonoFont
+import com.galleria.android.ui.theme.GalleriaSerifFont
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -217,7 +219,7 @@ fun ExhibitionScreen(
                 ) {
                     Text(
                         text = photo.displayName.substringBeforeLast('.'),
-                        style = MaterialTheme.typography.titleSmall.copy(fontFamily = FontFamily.Serif),
+                        style = MaterialTheme.typography.titleMedium.copy(fontFamily = GalleriaSerifFont),
                         color = mood.inkPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -230,7 +232,7 @@ fun ExhibitionScreen(
                     }.joinToString("  ·  ")
                     Text(
                         text = caption,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = GalleriaMonoFont),
                         color = mood.inkSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

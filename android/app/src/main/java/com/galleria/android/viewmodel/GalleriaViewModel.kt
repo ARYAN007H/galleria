@@ -89,6 +89,9 @@ class GalleriaViewModel(application: Application) : AndroidViewModel(application
     private val _exifCache = MutableStateFlow<Map<String, ExifInfo>>(emptyMap())
     val exifCache: StateFlow<Map<String, ExifInfo>> = _exifCache.asStateFlow()
 
+    private val _libraryLoaded = MutableStateFlow(false)
+    val libraryLoaded: StateFlow<Boolean> = _libraryLoaded.asStateFlow()
+
     val appearance: StateFlow<AppearanceState> = prefs.state.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5_000),
@@ -97,7 +100,15 @@ class GalleriaViewModel(application: Application) : AndroidViewModel(application
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val allPhotos: StateFlow<List<PhotoItem>> = _hasPermission.flatMapLatest { granted ->
-        if (granted) mediaRepo.observeDevicePhotos() else flowOf(emptyList())
+        if (granted) {
+            mediaRepo.observeDevicePhotos().map { list ->
+                _libraryLoaded.value = true
+                list
+            }
+        } else {
+            _libraryLoaded.value = false
+            flowOf(emptyList())
+        }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val photoMetaMap: StateFlow<Map<String, PhotoMeta>> = db.photoMetaDao().observeAll()

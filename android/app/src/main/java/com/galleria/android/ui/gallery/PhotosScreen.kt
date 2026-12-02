@@ -86,6 +86,11 @@ import coil.request.ImageRequest
 import coil.size.Size
 import com.galleria.android.data.model.PhotoItem
 import com.galleria.android.data.model.PhotoMeta
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import com.galleria.android.ui.theme.GalleriaMonoFont
+import com.galleria.android.ui.theme.GalleriaSerifFont
 import com.galleria.android.ui.theme.LocalGalleriaTokens
 import com.galleria.android.viewmodel.LibraryFilter
 import kotlinx.coroutines.launch
@@ -95,6 +100,7 @@ import kotlin.math.roundToInt
 @Composable
 fun PhotosScreen(
     hasPermission: Boolean,
+    isLibraryLoaded: Boolean,
     photos: List<PhotoItem>,
     metaMap: Map<String, PhotoMeta>,
     activeFilter: LibraryFilter,
@@ -145,6 +151,9 @@ fun PhotosScreen(
     ) {
         if (!hasPermission) {
             PermissionWelcomeCard(onRequestPermission = onRequestPermission)
+        } else if (photos.isEmpty() && !isLibraryLoaded) {
+            // Silent neutral canvas while MediaStore delivers the initial snapshot (zero empty flash)
+            Box(modifier = Modifier.fillMaxSize().background(tokens.bgBase))
         } else if (photos.isEmpty()) {
             EmptyLibraryState(
                 filterLabel = filterDisplayName(activeFilter),
@@ -152,24 +161,29 @@ fun PhotosScreen(
                 onClearSearch = { onSearchQueryChange("") },
             )
         } else {
-            val topInset = androidx.compose.foundation.layout.WindowInsets.statusBars
+            val topInset = WindowInsets.statusBars
                 .asPaddingValues()
                 .calculateTopPadding()
-            val bottomInset = androidx.compose.foundation.layout.WindowInsets.navigationBars
+            val bottomInset = WindowInsets.navigationBars
                 .asPaddingValues()
                 .calculateBottomPadding()
+            val tileGap = when {
+                gridColumns <= 2 -> 4.dp
+                gridColumns == 3 -> 3.dp
+                else -> 2.dp
+            }
             var accumulatedZoom by remember { mutableFloatStateOf(1f) }
             LazyVerticalGrid(
                 columns = GridCells.Fixed(gridColumns.coerceIn(2, 5)),
                 state = gridState,
                 contentPadding = PaddingValues(
-                    top = topInset + 68.dp,
-                    bottom = bottomInset + 92.dp,
-                    start = 2.dp,
-                    end = 2.dp,
+                    top = topInset + 76.dp,
+                    bottom = bottomInset + 96.dp,
+                    start = tileGap,
+                    end = tileGap,
                 ),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(tileGap),
+                verticalArrangement = Arrangement.spacedBy(tileGap),
                 modifier = Modifier
                     .fillMaxSize()
                     .pointerInput(gridColumns) {
@@ -293,25 +307,32 @@ fun PhotosScreen(
             }
         }
 
-        // Photo-first translucent top gradient bar
+        // Apple Photos × M3 Expressive floating frosted pill header (always legible over bright or dark photos)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            tokens.bgBase.copy(alpha = 0.96f),
-                            tokens.bgBase.copy(alpha = 0.80f),
+                            tokens.bgBase.copy(alpha = 0.88f),
+                            tokens.bgBase.copy(alpha = 0.42f),
                             Color.Transparent,
                         ),
                     ),
                 )
                 .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
         ) {
             if (selectionMode) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .shadow(10.dp, RoundedCornerShape(24.dp))
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(tokens.bgGlassStrong)
+                        .border(1.dp, tokens.borderDefault, RoundedCornerShape(24.dp))
+                        .padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -321,11 +342,11 @@ fun PhotosScreen(
                         }
                         Text(
                             text = "${selectedUris.size} selected",
-                            style = MaterialTheme.typography.titleMedium,
+                            style = MaterialTheme.typography.titleSmall,
                             color = tokens.textPrimary,
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                         IconButton(onClick = onFavoriteSelection) {
                             Icon(Icons.Rounded.Favorite, contentDescription = "Favorite selected", tint = tokens.accent)
                         }
@@ -343,10 +364,11 @@ fun PhotosScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(tokens.bgElevated)
-                        .border(1.dp, tokens.borderDefault, RoundedCornerShape(22.dp))
+                        .height(46.dp)
+                        .shadow(10.dp, RoundedCornerShape(23.dp))
+                        .clip(RoundedCornerShape(23.dp))
+                        .background(tokens.bgGlassStrong)
+                        .border(1.dp, tokens.borderDefault, RoundedCornerShape(23.dp))
                         .padding(horizontal = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -381,47 +403,80 @@ fun PhotosScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
+                    // Floating frosted collection selector pill
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
+                            .shadow(
+                                elevation = 12.dp,
+                                shape = RoundedCornerShape(24.dp),
+                                ambientColor = Color.Black.copy(alpha = if (tokens.isDark) 0.45f else 0.10f),
+                            )
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(tokens.bgGlassStrong)
+                            .border(1.dp, tokens.borderDefault, RoundedCornerShape(24.dp))
                             .clickable(onClick = onOpenAlbumsSheet)
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     text = filterDisplayName(activeFilter),
-                                    style = MaterialTheme.typography.headlineSmall,
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 17.sp,
+                                    ),
                                     color = tokens.textPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Spacer(Modifier.width(2.dp))
+                                Spacer(Modifier.width(3.dp))
                                 Icon(
                                     Icons.Rounded.KeyboardArrowDown,
                                     contentDescription = "Choose collection",
                                     tint = tokens.textSecondary,
-                                    modifier = Modifier.size(20.dp),
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
-                            if (hasPermission) {
+                            if (hasPermission && isLibraryLoaded) {
                                 Text(
-                                    text = if (currentDateLabel.isNotEmpty()) "${photos.size} photos · $currentDateLabel"
+                                    text = if (currentDateLabel.isNotEmpty()) "${photos.size} · $currentDateLabel"
                                     else "${photos.size} photos",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = GalleriaMonoFont,
+                                        fontSize = 10.sp,
+                                    ),
                                     color = tokens.textSecondary,
                                 )
                             }
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        IconButton(onClick = { searchExpanded = true }) {
-                            Icon(Icons.Rounded.Search, contentDescription = "Search", tint = tokens.textPrimary)
+                    // Circular frosted glass Search & Settings buttons
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .shadow(10.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.35f))
+                                .clip(CircleShape)
+                                .background(tokens.bgGlassStrong)
+                                .border(1.dp, tokens.borderDefault, CircleShape)
+                                .clickable { searchExpanded = true },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.Search, contentDescription = "Search", tint = tokens.textPrimary, modifier = Modifier.size(20.dp))
                         }
-                        IconButton(onClick = onOpenSettings) {
-                            Icon(Icons.Rounded.Settings, contentDescription = "Appearance & Settings", tint = tokens.textPrimary)
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .shadow(10.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.35f))
+                                .clip(CircleShape)
+                                .background(tokens.bgGlassStrong)
+                                .border(1.dp, tokens.borderDefault, CircleShape)
+                                .clickable(onClick = onOpenSettings),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.Settings, contentDescription = "Appearance & Settings", tint = tokens.textPrimary, modifier = Modifier.size(20.dp))
                         }
                     }
                 }
@@ -461,10 +516,18 @@ private fun PhotoGridTile(
             .build()
     }
 
+    val tileCorner = when {
+        isSelected -> 12.dp
+        gridColumns <= 2 -> 10.dp
+        gridColumns == 3 -> 6.dp
+        else -> 3.dp
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(1f)
+            .clip(RoundedCornerShape(tileCorner))
             .background(tokens.bgSurface)
             .combinedClickable(
                 onClick = onClick,
@@ -478,7 +541,7 @@ private fun PhotoGridTile(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(if (isSelected) 5.dp else 0.dp)
-                .clip(RoundedCornerShape(if (isSelected) 10.dp else 0.dp)),
+                .clip(RoundedCornerShape(tileCorner)),
         )
 
         // Subtle status dots (zero clutter)

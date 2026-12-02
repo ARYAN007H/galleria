@@ -81,6 +81,8 @@ import com.galleria.android.engine.FrameTemplate
 import com.galleria.android.engine.PaperSwatch
 import com.galleria.android.engine.SignatureStroke
 import com.galleria.android.engine.WatermarkLayer
+import com.galleria.android.ui.theme.GalleriaMonoFont
+import com.galleria.android.ui.theme.GalleriaSerifFont
 import com.galleria.android.ui.theme.LocalGalleriaTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -136,9 +138,10 @@ fun FrameAtelierScreen(
             .fillMaxSize()
             .background(tokens.bgBase)
             .statusBarsPadding()
-            .padding(bottom = 86.dp),
+            .navigationBarsPadding()
+            .padding(bottom = 82.dp),
     ) {
-        // Minimal top header
+        // Minimal editorial top header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -147,8 +150,16 @@ fun FrameAtelierScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column {
-                Text("Frame Atelier", style = MaterialTheme.typography.headlineSmall, color = tokens.textPrimary)
-                Text(config.template.label, style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                Text(
+                    text = "Frame Atelier",
+                    style = MaterialTheme.typography.headlineSmall.copy(fontFamily = GalleriaSerifFont),
+                    color = tokens.textPrimary,
+                )
+                Text(
+                    text = config.template.label,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = GalleriaMonoFont),
+                    color = tokens.textSecondary,
+                )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { showPhotoPicker = true }) {

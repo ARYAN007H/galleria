@@ -55,6 +55,8 @@ import com.galleria.android.engine.PaperSwatch
 import com.galleria.android.engine.SlotCropOffset
 import com.galleria.android.engine.StoryboardRenderer
 import com.galleria.android.engine.StoryboardTemplate
+import com.galleria.android.ui.theme.GalleriaMonoFont
+import com.galleria.android.ui.theme.GalleriaSerifFont
 import com.galleria.android.ui.theme.LocalGalleriaTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -104,7 +106,8 @@ fun StoryboardsScreen(
             .fillMaxSize()
             .background(tokens.bgBase)
             .statusBarsPadding()
-            .padding(bottom = 86.dp),
+            .navigationBarsPadding()
+            .padding(bottom = 82.dp),
     ) {
         Row(
             modifier = Modifier
@@ -114,8 +117,16 @@ fun StoryboardsScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column {
-                Text("Storyboards", style = MaterialTheme.typography.headlineSmall, color = tokens.textPrimary)
-                Text(template.label, style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                Text(
+                    text = "Storyboards",
+                    style = MaterialTheme.typography.headlineSmall.copy(fontFamily = GalleriaSerifFont),
+                    color = tokens.textPrimary,
+                )
+                Text(
+                    text = template.label,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = GalleriaMonoFont),
+                    color = tokens.textSecondary,
+                )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(

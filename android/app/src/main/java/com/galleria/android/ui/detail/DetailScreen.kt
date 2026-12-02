@@ -77,6 +77,7 @@ import com.galleria.android.data.model.ExifInfo
 import com.galleria.android.data.model.PhotoItem
 import com.galleria.android.data.model.PhotoMeta
 import com.galleria.android.ui.theme.DarkroomTokens
+import com.galleria.android.ui.theme.GalleriaMonoFont
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -203,8 +204,8 @@ fun DetailScreen(
                         ?: activePhoto.displayName
                     Text(
                         text = subtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.72f),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = GalleriaMonoFont),
+                        color = Color.White.copy(alpha = 0.74f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -478,7 +479,7 @@ private fun ExifRow(label: String, value: String) {
         Spacer(Modifier.width(16.dp))
         Text(
             text = value,
-            style = MaterialTheme.typography.bodySmall,
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = GalleriaMonoFont),
             color = DarkroomTokens.textPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

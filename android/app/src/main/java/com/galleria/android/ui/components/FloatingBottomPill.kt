@@ -1,8 +1,14 @@
 package com.galleria.android.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -36,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.galleria.android.ui.theme.LocalGalleriaTokens
 import com.galleria.android.viewmodel.TopTab
@@ -48,26 +55,32 @@ fun FloatingBottomPill(
 ) {
     val tokens = LocalGalleriaTokens.current
     val haptic = LocalHapticFeedback.current
-    val pillShape = RoundedCornerShape(30.dp)
+    val pillShape = RoundedCornerShape(32.dp)
 
     Box(
         modifier = modifier
             .navigationBarsPadding()
             .padding(bottom = 12.dp)
             .shadow(
-                elevation = 16.dp,
+                elevation = 20.dp,
                 shape = pillShape,
-                ambientColor = Color.Black.copy(alpha = if (tokens.isDark) 0.55f else 0.14f),
-                spotColor = Color.Black.copy(alpha = if (tokens.isDark) 0.55f else 0.14f),
+                ambientColor = Color.Black.copy(alpha = if (tokens.isDark) 0.62f else 0.16f),
+                spotColor = Color.Black.copy(alpha = if (tokens.isDark) 0.62f else 0.16f),
             )
             .clip(pillShape)
-            .background(tokens.pillBg)
+            .background(tokens.bgGlassStrong)
             .border(1.dp, tokens.borderDefault, pillShape)
             .padding(horizontal = 6.dp, vertical = 5.dp),
     ) {
         Row(
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
             verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.animateContentSize(
+                animationSpec = spring(
+                    dampingRatio = 0.82f,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+            ),
         ) {
             TopTab.entries.forEach { tab ->
                 val selected = tab == activeTab
@@ -81,7 +94,7 @@ fun FloatingBottomPill(
                     animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                     label = "pillFg",
                 )
-                val itemShape = RoundedCornerShape(24.dp)
+                val itemShape = RoundedCornerShape(26.dp)
 
                 Row(
                     modifier = Modifier
@@ -97,7 +110,7 @@ fun FloatingBottomPill(
                                 onSelect(tab)
                             }
                         }
-                        .padding(horizontal = if (selected) 15.dp else 13.dp),
+                        .padding(horizontal = if (selected) 16.dp else 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
                 ) {
@@ -107,13 +120,24 @@ fun FloatingBottomPill(
                         tint = fgColor,
                         modifier = Modifier.size(20.dp),
                     )
-                    if (selected) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = tab.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = fgColor,
-                        )
+                    AnimatedVisibility(
+                        visible = selected,
+                        enter = fadeIn() + expandHorizontally(
+                            animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
+                        ),
+                        exit = fadeOut() + shrinkHorizontally(
+                            animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
+                        ),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Spacer(modifier = Modifier.width(7.dp))
+                            Text(
+                                text = tab.label,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = fgColor,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
             }
