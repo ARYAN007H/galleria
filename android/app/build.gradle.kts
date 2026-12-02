@@ -1,3 +1,6 @@
+import java.io.File
+import java.util.Base64
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -32,8 +35,8 @@ android {
         create("release") {
             val encoded = System.getenv("ANDROID_KEYSTORE_BASE64")
             if (!encoded.isNullOrBlank()) {
-                val out = java.io.File(System.getenv("RUNNER_TEMP") ?: "/tmp", "galleria-release.keystore")
-                out.writeBytes(java.util.Base64.getDecoder().decode(encoded))
+                val out = File(System.getenv("RUNNER_TEMP") ?: "/tmp", "galleria-release.keystore")
+                out.writeBytes(Base64.getDecoder().decode(encoded))
                 storeFile = out
                 storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
                 keyAlias = System.getenv("ANDROID_KEY_ALIAS")
