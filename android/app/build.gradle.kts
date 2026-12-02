@@ -26,6 +26,22 @@ android {
         }
     }
 
+    signingConfigs {
+        // CI supplies a keystore via secrets; local builds without one fall back to
+        // the debug key so `assembleRelease` still produces an installable APK.
+        create("release") {
+            val encoded = System.getenv("ANDROID_KEYSTORE_BASE64")
+            if (!encoded.isNullOrBlank()) {
+                val out = java.io.File(System.getenv("RUNNER_TEMP") ?: "/tmp", "galleria-release.keystore")
+                out.writeBytes(java.util.Base64.getDecoder().decode(encoded))
+                storeFile = out
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -34,6 +50,11 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            signingConfig = if (System.getenv("ANDROID_KEYSTORE_BASE64").isNullOrBlank()) {
+                signingConfigs.getByName("debug")
+            } else {
+                signingConfigs.getByName("release")
+            }
         }
         debug {
             applicationIdSuffix = ".debug"

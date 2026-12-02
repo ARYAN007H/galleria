@@ -105,3 +105,96 @@ jobs:
           ARCH=x86_64 ./appimagetool --appimage-extract-and-run squashfs-root repacked.AppImage
           mv -f repacked.AppImage "$f"
           gh release upload "${{ github.ref_name }}" "$f" --clobber
+
+  # The Android app is a first-class target: build a signed release APK from the
+  # same tag and attach it to the same release. Desktop artifacts come from the
+  # matrix above (tauri-action). Skipped on workflow_dispatch (no tag).
+  android:
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout LightCraft engine (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: storytold/lightcraft
+          ref: 662df66f1c08bdb1b1f1d0c1c638c4cef936d0b0
+          path: lightcraft
+
+      - name: Link LightCraft engine to sibling path Cargo expects
+        run: ln -s "$GITHUB_WORKSPACE/lightcraft" "$GITHUB_WORKSPACE/../lightcraft"
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK 35 & NDK
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager | head -n 1)
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
+          NDK_DIR="${ANDROID_NDK_ROOT:-$(ls -d "$SDK_ROOT"/ndk/* 2>/dev/null | sort -V | tail -n 1)}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$NDK_DIR" >> "$GITHUB_ENV"
+
+      - name: Install Rust stable + Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - name: Cache Rust builds
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            crates/galleria-core
+            crates/galleria-android-jni
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Cross-compile libgalleria_android.so (arm64-v8a, x86_64)
+        working-directory: crates/galleria-android-jni
+        run: |
+          mkdir -p ../../android/app/src/main/jniLibs
+          cargo ndk \
+            -t arm64-v8a \
+            -t x86_64 \
+            --platform 26 \
+            -o ../../android/app/src/main/jniLibs \
+            build --release
+
+      - name: Setup Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Assemble release APK
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: gradle assembleRelease --stacktrace
+
+      - name: Attach the APK to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # tauri-action creates the release from the desktop jobs; wait for it.
+          for i in $(seq 1 60); do
+            if gh release view "${{ github.ref_name }}" >/dev/null 2>&1; then break; fi
+            sleep 10
+          done
+          ls -la android/app/build/outputs/apk/release/
+          gh release upload "${{ github.ref_name }}" android/app/build/outputs/apk/release/*.apk --clobber
