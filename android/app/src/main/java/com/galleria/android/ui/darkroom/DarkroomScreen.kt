@@ -614,7 +614,7 @@ fun DarkroomScreen(
             }
 
             // Live RGB Histogram Overlay
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = showHistogram && histogram.hasData() && !showOriginal,
                 enter = fadeIn(tween(180)),
                 exit = fadeOut(tween(180)),
@@ -626,7 +626,7 @@ fun DarkroomScreen(
             }
 
             // Before/After Original Pill
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = showOriginal,
                 enter = fadeIn(tween(120)),
                 exit = fadeOut(tween(120)),
