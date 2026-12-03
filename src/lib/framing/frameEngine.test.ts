@@ -52,4 +52,14 @@ describe('Print & Frame Atelier layout & watermark engine', () => {
         assert.equal(free.snappedX, false);
         assert.equal(free.snappedY, false);
     });
+
+    it('scales border width and bottom chin smoothly and initializes crisp corner/keyline defaults', () => {
+        assert.equal(defaultFrameRecipe.photoCornerRadius, 0);
+        assert.equal(defaultFrameRecipe.innerBorderWidth, 0);
+
+        const thin = computeFrameLayout(3000, 2000, { ...defaultFrameRecipe, borderWidth: 10, bottomChinExtra: 10 }, 1500);
+        const thick = computeFrameLayout(3000, 2000, { ...defaultFrameRecipe, borderWidth: 90, bottomChinExtra: 90 }, 1500);
+        assert.ok(thick.photoX > thin.photoX, 'Wider borderWidth should increase side inset');
+        assert.ok(thick.chinHeight > thin.chinHeight, 'Larger bottomChinExtra should increase bottom chin height');
+    });
 });

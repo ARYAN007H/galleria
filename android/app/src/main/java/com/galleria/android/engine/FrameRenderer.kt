@@ -64,6 +64,8 @@ data class WatermarkLayer(
     val id: String,
     val text: String = "",
     val isScript: Boolean = false,
+    val fontStyle: String = "sans", // "sans" | "serif" | "script" | "mono"
+    val inkMode: String = "auto",   // "auto" | "dark" | "light" | "accent"
     val signatureStrokes: List<SignatureStroke> = emptyList(),
     val x: Float = 0.5f,
     val y: Float = 0.88f,
@@ -73,6 +75,7 @@ data class WatermarkLayer(
     val useDarkInk: Boolean = true,
 ) {
     val isSignature: Boolean get() = signatureStrokes.isNotEmpty()
+    val resolvedFontStyle: String get() = if (isScript && fontStyle == "sans") "script" else fontStyle
 }
 
 @Immutable
@@ -83,8 +86,16 @@ data class FrameConfig(
     val showCamera: Boolean = true,
     val showExposure: Boolean = true,
     val showDate: Boolean = false,
+    val showBrandBadge: Boolean = true,
     val customCaption: String = "",
-    val paddingScale: Float = 1.0f,
+    val customCameraLabel: String = "",
+    val customSpecsLabel: String = "",
+    val paddingScale: Float = 1.0f,       // 0.0..2.0 (side & top border width)
+    val bottomChinScale: Float = 1.0f,    // 0.2..2.0 (bottom EXIF chin height)
+    val photoCornerRadius: Float = 0f,    // 0..48 (normalized corner rounding)
+    val innerBorderWidth: Float = 0f,     // 0..12 (hairline/keyline border around photo)
+    val shadowStrength: Float = 24f,      // 0..100 (print drop shadow opacity & blur)
+    val exifFontScale: Float = 1.0f,      // 0.7..1.5
     val watermarks: List<WatermarkLayer> = emptyList(),
 )
 
@@ -118,7 +129,8 @@ object FrameLayoutMath {
         val pw = photoWidth.coerceAtLeast(1).toFloat()
         val ph = photoHeight.coerceAtLeast(1).toFloat()
         val photoRatio = (pw / ph).coerceIn(0.35f, 3.0f)
-        val padFactor = config.paddingScale.coerceIn(0.5f, 1.8f)
+        val padFactor = config.paddingScale.coerceIn(0f, 2.0f)
+        val chinFactor = config.bottomChinScale.coerceIn(0.2f, 2.0f)
 
         val (padSideFrac, padTopFrac, padBottomFrac) = when (config.template) {
             FrameTemplate.BORDERLESS -> Triple(0f, 0f, 0f)
@@ -131,9 +143,9 @@ object FrameLayoutMath {
             FrameTemplate.GALLERY_FLOATING -> Triple(0.11f, 0.11f, 0.155f)
         }
 
-        val sSide = (padSideFrac * padFactor).coerceAtMost(0.28f)
-        val sTop = (padTopFrac * padFactor).coerceAtMost(0.28f)
-        val sBottom = (padBottomFrac * padFactor).coerceAtMost(0.36f)
+        val sSide = (padSideFrac * padFactor).coerceAtMost(0.30f)
+        val sTop = (padTopFrac * padFactor).coerceAtMost(0.30f)
+        val sBottom = (padBottomFrac * chinFactor).coerceAtMost(0.42f)
 
         val naturalRatio = when {
             config.aspect.ratio != null -> config.aspect.ratio
@@ -231,15 +243,40 @@ object FrameRenderer {
         canvas.drawColor(bgColor)
 
         val photoRect = RectF(geom.photoLeft, geom.photoTop, geom.photoRight, geom.photoBottom)
+        val cornerPx = if (config.template == FrameTemplate.BORDERLESS) {
+            0f
+        } else {
+            (config.photoCornerRadius.coerceIn(0f, 48f) / 100f) * min(photoRect.width(), photoRect.height()) * 0.25f
+        }
 
-        // Subtle gallery shadow for Floating / Museum Mat
-        if (config.template == FrameTemplate.GALLERY_FLOATING) {
+        // Configurable print drop shadow behind photograph
+        val effShadow = when {
+            config.template == FrameTemplate.BORDERLESS -> 0f
+            config.template == FrameTemplate.GALLERY_FLOATING -> max(config.shadowStrength, 42f)
+            else -> config.shadowStrength
+        }.coerceIn(0f, 100f)
+
+        if (effShadow > 1f) {
+            val s = effShadow / 100f
+            val shadowAlpha = (0x54 * s).roundToInt().coerceIn(8, 0x70)
             val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0x24000000
-                setShadowLayer(geom.canvasWidth * 0.025f, 0f, geom.canvasHeight * 0.012f, 0x38000000)
+                color = bgColor
+                setShadowLayer(
+                    max(4f, geom.canvasWidth * 0.028f * s),
+                    0f,
+                    geom.canvasHeight * 0.012f * s,
+                    Color.argb(shadowAlpha, 0, 0, 0),
+                )
             }
-            canvas.drawRect(photoRect, shadowPaint)
-        } else if (config.template == FrameTemplate.MUSEUM_MAT) {
+            if (cornerPx > 0.5f) {
+                canvas.drawRoundRect(photoRect, cornerPx, cornerPx, shadowPaint)
+            } else {
+                canvas.drawRect(photoRect, shadowPaint)
+            }
+        }
+
+        // Archival double bevel for Museum Mat
+        if (config.template == FrameTemplate.MUSEUM_MAT) {
             val bevel = geom.canvasWidth * 0.008f
             val matRect = RectF(
                 photoRect.left - bevel,
@@ -252,7 +289,11 @@ object FrameRenderer {
                 strokeWidth = max(2f, geom.canvasWidth * 0.002f)
                 color = (inkColor and 0x00FFFFFF) or 0x26000000
             }
-            canvas.drawRect(matRect, bevelPaint)
+            if (cornerPx > 0.5f) {
+                canvas.drawRoundRect(matRect, cornerPx + bevel * 0.5f, cornerPx + bevel * 0.5f, bevelPaint)
+            } else {
+                canvas.drawRect(matRect, bevelPaint)
+            }
         }
 
         // Film strip sprockets for 35mm template
@@ -271,8 +312,18 @@ object FrameRenderer {
             }
         }
 
-        // Draw photograph (center-cropped for borderless, exact aspect-fit otherwise)
+        // Draw photograph (with optional rounded corners clip)
         val imgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        canvas.save()
+        if (cornerPx > 0.5f) {
+            val clipPath = Path().apply {
+                addRoundRect(photoRect, cornerPx, cornerPx, Path.Direction.CW)
+            }
+            canvas.clipPath(clipPath)
+        } else if (config.template == FrameTemplate.BORDERLESS) {
+            canvas.clipRect(photoRect)
+        }
+
         if (config.template == FrameTemplate.BORDERLESS) {
             val scale = max(
                 photoRect.width() / photo.width.toFloat(),
@@ -284,22 +335,41 @@ object FrameRenderer {
                 postScale(scale, scale)
                 postTranslate(dx, dy)
             }
-            canvas.save()
-            canvas.clipRect(photoRect)
             canvas.drawBitmap(photo, m, imgPaint)
-            canvas.restore()
         } else {
             canvas.drawBitmap(photo, null, photoRect, imgPaint)
         }
+        canvas.restore()
+
+        // Inner keyline / fine border around photo
+        if (config.template != FrameTemplate.BORDERLESS) {
+            val keylineW = config.innerBorderWidth.coerceIn(0f, 12f)
+            val strokePx = if (keylineW > 0.2f) {
+                max(1.5f, (keylineW / 12f) * geom.canvasWidth * 0.008f)
+            } else {
+                max(1f, geom.canvasWidth * 0.0008f)
+            }
+            val keyAlpha = if (keylineW > 0.2f) 0x8C else 0x1E
+            val keyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = strokePx
+                color = (inkColor and 0x00FFFFFF) or (keyAlpha shl 24)
+            }
+            if (cornerPx > 0.5f) {
+                canvas.drawRoundRect(photoRect, cornerPx, cornerPx, keyPaint)
+            } else {
+                canvas.drawRect(photoRect, keyPaint)
+            }
+        }
 
         // Archival EXIF & Typography Footer
-        if (config.template != FrameTemplate.BORDERLESS) {
+        if (config.template != FrameTemplate.BORDERLESS && (geom.canvasHeight - geom.photoBottom) > geom.canvasHeight * 0.04f) {
             drawFooterTypography(canvas, geom, exif, config, inkColor, subtleInk)
         }
 
         // Multi-layer watermarks & handwritten signatures
         config.watermarks.forEach { layer ->
-            drawWatermarkLayer(canvas, geom, layer)
+            drawWatermarkLayer(canvas, geom, layer, inkColor)
         }
 
         return out
@@ -314,15 +384,21 @@ object FrameRenderer {
         subtleInk: Int,
     ) {
         val footerCenterY = geom.photoBottom + (geom.canvasHeight - geom.photoBottom) * 0.54f
-        val baseUnit = min(geom.canvasWidth, geom.canvasHeight) * 0.022f
+        val fontScale = config.exifFontScale.coerceIn(0.7f, 1.5f)
+        val baseUnit = min(geom.canvasWidth, geom.canvasHeight) * 0.022f * fontScale
 
-        val primaryText = config.customCaption.takeIf { it.isNotBlank() }
-            ?: if (config.showCamera) exif.cameraDisplay else ""
+        val cameraLine = config.customCameraLabel.trim().ifBlank { exif.cameraDisplayOrBlank }
+        val primaryText = config.customCaption.trim().ifBlank {
+            if (config.showCamera) cameraLine else ""
+        }
+        val exposureText = config.customSpecsLabel.trim().ifBlank { exif.exposureSummary }
         val secondaryParts = buildList {
-            if (config.showExposure && exif.exposureSummary.isNotBlank()) add(exif.exposureSummary)
+            if (config.showExposure && exposureText.isNotBlank()) add(exposureText)
             if (config.showDate && exif.dateTimeOriginal.isNotBlank()) add(exif.dateTimeOriginal.take(10))
         }
         val secondaryText = secondaryParts.joinToString("   ·   ")
+
+        if (primaryText.isBlank() && secondaryText.isBlank()) return
 
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = inkColor
@@ -343,14 +419,18 @@ object FrameRenderer {
 
         when (config.template) {
             FrameTemplate.LEICA_MINIMAL -> {
-                // Iconic red dot + left camera title, right exposure specs
-                val dotRadius = baseUnit * 0.42f
+                val dotRadius = baseUnit * 0.40f
                 val leftX = geom.photoLeft
                 if (primaryText.isNotBlank()) {
-                    val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFD93025.toInt() }
-                    canvas.drawCircle(leftX + dotRadius, footerCenterY - dotRadius * 0.45f, dotRadius, dotPaint)
+                    val textStartX = if (config.showBrandBadge) {
+                        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFD93025.toInt() }
+                        canvas.drawCircle(leftX + dotRadius, footerCenterY - dotRadius * 0.45f, dotRadius, dotPaint)
+                        leftX + dotRadius * 3.1f
+                    } else {
+                        leftX
+                    }
                     titlePaint.textAlign = Paint.Align.LEFT
-                    canvas.drawText(primaryText, leftX + dotRadius * 3.1f, footerCenterY, titlePaint)
+                    canvas.drawText(primaryText, textStartX, footerCenterY, titlePaint)
                 }
                 if (secondaryText.isNotBlank()) {
                     subPaint.textAlign = Paint.Align.RIGHT
@@ -387,16 +467,27 @@ object FrameRenderer {
         canvas: Canvas,
         geom: FrameCanvasGeometry,
         layer: WatermarkLayer,
+        paperInkColor: Int,
     ) {
         val cx = layer.x * geom.canvasWidth
         val cy = layer.y * geom.canvasHeight
         val alpha = (layer.opacity.coerceIn(0.05f, 1f) * 255f).roundToInt()
-        val color = if (layer.useDarkInk) Color.argb(alpha, 20, 23, 31) else Color.argb(alpha, 248, 250, 252)
+        val color = when (layer.inkMode) {
+            "dark" -> Color.argb(alpha, 20, 23, 31)
+            "light" -> Color.argb(alpha, 248, 250, 252)
+            "accent" -> Color.argb(alpha, 217, 138, 62)
+            else -> if (layer.useDarkInk) {
+                (paperInkColor and 0x00FFFFFF) or (alpha shl 24)
+            } else {
+                Color.argb(alpha, 248, 250, 252)
+            }
+        }
 
         canvas.save()
         canvas.translate(cx, cy)
         canvas.rotate(layer.rotationDeg)
-        canvas.scale(layer.scale.coerceIn(0.3f, 3.0f), layer.scale.coerceIn(0.3f, 3.0f))
+        val sc = layer.scale.coerceIn(0.3f, 3.0f)
+        canvas.scale(sc, sc)
 
         if (layer.isSignature) {
             val boxW = geom.canvasWidth * 0.34f
@@ -420,16 +511,23 @@ object FrameRenderer {
                 }
             }
         } else if (layer.text.isNotBlank()) {
+            val style = layer.resolvedFontStyle
             val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 this.color = color
                 textSize = min(geom.canvasWidth, geom.canvasHeight) * 0.042f
                 textAlign = Paint.Align.CENTER
-                typeface = if (layer.isScript) {
-                    Typeface.create(Typeface.SERIF, Typeface.ITALIC)
-                } else {
-                    Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                typeface = when (style) {
+                    "script" -> Typeface.create(Typeface.SERIF, Typeface.ITALIC)
+                    "serif" -> Typeface.create(Typeface.SERIF, Typeface.NORMAL)
+                    "mono" -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                    else -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
                 }
-                letterSpacing = if (layer.isScript) 0.03f else 0.14f
+                letterSpacing = when (style) {
+                    "script" -> 0.03f
+                    "mono" -> 0.16f
+                    "serif" -> 0.08f
+                    else -> 0.14f
+                }
             }
             canvas.drawText(layer.text, 0f, textPaint.textSize * 0.35f, textPaint)
         }

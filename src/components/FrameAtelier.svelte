@@ -621,6 +621,7 @@
                         </div>
                         <input
                             type="range"
+                            aria-label="Border Width"
                             min="0"
                             max="100"
                             value={recipe.borderWidth}
@@ -635,6 +636,7 @@
                         </div>
                         <input
                             type="range"
+                            aria-label="Bottom Chin"
                             min="0"
                             max="100"
                             value={recipe.bottomChinExtra}
@@ -644,11 +646,43 @@
                     </div>
                     <div>
                         <div class="mb-1 flex justify-between text-[11px]">
+                            <span style="color: var(--text-secondary);">Photo Corners</span>
+                            <span class="font-mono-tech" style="color: var(--text-primary);">{recipe.photoCornerRadius ?? 0}px</span>
+                        </div>
+                        <input
+                            type="range"
+                            aria-label="Photo Corners"
+                            min="0"
+                            max="40"
+                            value={recipe.photoCornerRadius ?? 0}
+                            class="studio-range"
+                            on:input={(e) => updateRecipe({ photoCornerRadius: inputNum(e) })}
+                        />
+                    </div>
+                    <div>
+                        <div class="mb-1 flex justify-between text-[11px]">
+                            <span style="color: var(--text-secondary);">Inner Keyline</span>
+                            <span class="font-mono-tech" style="color: var(--text-primary);">{recipe.innerBorderWidth ?? 0}px</span>
+                        </div>
+                        <input
+                            type="range"
+                            aria-label="Inner Keyline"
+                            min="0"
+                            max="10"
+                            step="0.5"
+                            value={recipe.innerBorderWidth ?? 0}
+                            class="studio-range"
+                            on:input={(e) => updateRecipe({ innerBorderWidth: inputNum(e) })}
+                        />
+                    </div>
+                    <div>
+                        <div class="mb-1 flex justify-between text-[11px]">
                             <span style="color: var(--text-secondary);">Print Drop Shadow</span>
                             <span class="font-mono-tech" style="color: var(--text-primary);">{recipe.shadowStrength}%</span>
                         </div>
                         <input
                             type="range"
+                            aria-label="Print Drop Shadow"
                             min="0"
                             max="100"
                             value={recipe.shadowStrength}
@@ -663,6 +697,7 @@
                         </div>
                         <input
                             type="range"
+                            aria-label="Paper Cotton Grain"
                             min="0"
                             max="100"
                             value={recipe.paperGrain}
