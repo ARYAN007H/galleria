@@ -9,6 +9,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -27,8 +28,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -37,13 +40,16 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.galleria.android.data.model.DevBrushStroke
 import com.galleria.android.data.model.DevCropRect
 import com.galleria.android.data.model.DevMask
 import com.galleria.android.data.model.DevPoint
+import com.galleria.android.data.model.DevSpot
 import com.galleria.android.ui.theme.GalleriaMonoFont
 import com.galleria.android.ui.theme.GalleriaTokens
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -179,7 +185,6 @@ fun CropStudioOverlay(
             val r = l + cw
             val b = t + ch
 
-            // Dim outside crop area within image bounds (and softly over stage)
             val scrimColor = if (tokens.isDark) {
                 Color.Black.copy(alpha = scrimAlpha)
             } else {
@@ -190,7 +195,6 @@ fun CropStudioOverlay(
             drawRect(scrimColor, Offset(0f, t), Size(l.coerceAtLeast(0f), ch))
             drawRect(scrimColor, Offset(r, t), Size((size.width - r).coerceAtLeast(0f), ch))
 
-            // Fine 9x9 horizon alignment grid while straightening, else 3x3 rule-of-thirds grid
             val divisions = if (isStraightening) 9 else 3
             val gridStroke = if (isStraightening) 0.65.dp.toPx() else 0.9.dp.toPx()
             for (i in 1 until divisions) {
@@ -203,7 +207,6 @@ fun CropStudioOverlay(
                 drawLine(Color.White.copy(alpha = alpha), Offset(l, gy), Offset(r, gy), gridStroke)
             }
 
-            // Crisp outer frame border
             drawRect(
                 color = Color.White.copy(alpha = 0.92f),
                 topLeft = Offset(l, t),
@@ -211,7 +214,6 @@ fun CropStudioOverlay(
                 style = Stroke(width = 1.4.dp.toPx()),
             )
 
-            // Thick gallery L-shaped corner brackets
             val arm = minOf(22.dp.toPx(), cw * 0.28f, ch * 0.28f)
             val bracketStroke = 3.2.dp.toPx()
             val activeAccent = tokens.accent
@@ -227,7 +229,6 @@ fun CropStudioOverlay(
             drawCorner(l, b, +1f, -1f, activeHandle == CropHandle.BottomLeft)
             drawCorner(r, b, -1f, -1f, activeHandle == CropHandle.BottomRight)
 
-            // Sleek centered edge pill bars
             val edgeBarLen = minOf(24.dp.toPx(), minOf(cw, ch) * 0.26f)
             val edgeStroke = 2.8.dp.toPx()
             val midX = (l + r) / 2f
@@ -262,7 +263,6 @@ fun CropStudioOverlay(
             )
         }
 
-        // Subtle live crop percentage badge while actively resizing
         AnimatedVisibility(
             visible = activeHandle != CropHandle.None,
             enter = fadeIn(tween(100)),
@@ -300,19 +300,23 @@ private enum class MaskDragMode {
     RADIAL_RY,
     LINEAR_START,
     LINEAR_END,
+    BRUSH_PAINT,
 }
 
 /**
  * Smooth image-bounds-aligned interactive mask overlay:
- * - Stable `pointerInput(mask.id)` + `rememberUpdatedState` (never drops drags mid-gesture).
  * - Radial: drag center pin to move, or drag cardinal ring handles to resize rx/ry independently.
  * - Linear: drag start or end pins to rotate/resize gradient, or midpoint pin to slide.
+ * - Brush: finger-paint smooth strokes directly onto the photograph (supports Add & Erase).
+ * - AI / Range masks: displays a sleek status pill indicating active AI / Range mask selection.
  */
 @Composable
 fun MaskStudioOverlay(
     mask: DevMask,
     imageWidth: Int,
     imageHeight: Int,
+    brushSize: Float = 0.06f,
+    brushErase: Boolean = false,
     stagePaddingDp: Float = 16f,
     tokens: GalleriaTokens,
     onMaskMove: (DevMask) -> Unit,
@@ -321,7 +325,7 @@ fun MaskStudioOverlay(
 ) {
     val firstComp = mask.components.firstOrNull() ?: return
     val shape = firstComp.shape
-    val isLinear = shape.kind == "linear"
+    val kind = shape.kind
     val density = LocalDensity.current
     val padPx = with(density) { stagePaddingDp.dp.toPx() }
     val handleHitPx = with(density) { 30.dp.toPx() }
@@ -332,6 +336,8 @@ fun MaskStudioOverlay(
     val latestMask by rememberUpdatedState(mask)
     val latestImgW by rememberUpdatedState(imageWidth)
     val latestImgH by rememberUpdatedState(imageHeight)
+    val latestBrushSize by rememberUpdatedState(brushSize)
+    val latestBrushErase by rememberUpdatedState(brushErase)
     val latestOnMaskMove by rememberUpdatedState(onMaskMove)
     val latestOnCommit by rememberUpdatedState(onCommit)
 
@@ -345,11 +351,14 @@ fun MaskStudioOverlay(
         )
     }
 
+    val isSpatialInteractive = kind == "radial" || kind == "linear" || kind == "brush"
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .onSizeChanged { containerSize = it }
-            .pointerInput(mask.id) {
+            .pointerInput(mask.id, kind) {
+                if (!isSpatialInteractive) return@pointerInput
                 detectDragGestures(
                     onDragStart = { down ->
                         val b = CropMath.computeImageFitRect(
@@ -359,33 +368,53 @@ fun MaskStudioOverlay(
                             latestImgH,
                             padPx,
                         )
-                        val s = latestMask.components.firstOrNull()?.shape ?: return@detectDragGestures
-                        dragMode = if (s.kind == "linear") {
-                            val sp = s.start ?: DevPoint(0.5f, 0.2f)
-                            val ep = s.end ?: DevPoint(0.5f, 0.6f)
-                            val sx = b.left + sp.x * b.width
-                            val sy = b.top + sp.y * b.height
-                            val ex = b.left + ep.x * b.width
-                            val ey = b.top + ep.y * b.height
-                            when {
-                                hypot(down.x - sx, down.y - sy) <= handleHitPx -> MaskDragMode.LINEAR_START
-                                hypot(down.x - ex, down.y - ey) <= handleHitPx -> MaskDragMode.LINEAR_END
-                                else -> MaskDragMode.CENTER
+                        val comp = latestMask.components.firstOrNull() ?: return@detectDragGestures
+                        val s = comp.shape
+                        when (s.kind) {
+                            "brush" -> {
+                                dragMode = MaskDragMode.BRUSH_PAINT
+                                val nx = ((down.x - b.left) / b.width).coerceIn(0f, 1f)
+                                val ny = ((down.y - b.top) / b.height).coerceIn(0f, 1f)
+                                val stroke = DevBrushStroke(
+                                    points = listOf(DevPoint(nx, ny)),
+                                    size = latestBrushSize,
+                                    feather = s.feather ?: 50f,
+                                    flow = 85f,
+                                    density = 100f,
+                                    erase = latestBrushErase,
+                                )
+                                val nextStrokes = (s.strokes ?: emptyList()) + stroke
+                                val nextComps = listOf(comp.copy(shape = s.copy(strokes = nextStrokes))) + latestMask.components.drop(1)
+                                latestOnMaskMove(latestMask.copy(components = nextComps))
                             }
-                        } else {
-                            val c = s.center ?: DevPoint(0.5f, 0.5f)
-                            val rx = (s.rx ?: 0.30f) * b.width
-                            val ry = (s.ry ?: 0.25f) * b.height
-                            val cx = b.left + c.x * b.width
-                            val cy = b.top + c.y * b.height
-                            val nearXHandle = hypot(down.x - (cx + rx), down.y - cy) <= handleHitPx ||
-                                hypot(down.x - (cx - rx), down.y - cy) <= handleHitPx
-                            val nearYHandle = hypot(down.x - cx, down.y - (cy + ry)) <= handleHitPx ||
-                                hypot(down.x - cx, down.y - (cy - ry)) <= handleHitPx
-                            when {
-                                nearXHandle -> MaskDragMode.RADIAL_RX
-                                nearYHandle -> MaskDragMode.RADIAL_RY
-                                else -> MaskDragMode.CENTER
+                            "linear" -> {
+                                val sp = s.start ?: DevPoint(0.5f, 0.2f)
+                                val ep = s.end ?: DevPoint(0.5f, 0.6f)
+                                val sx = b.left + sp.x * b.width
+                                val sy = b.top + sp.y * b.height
+                                val ex = b.left + ep.x * b.width
+                                val ey = b.top + ep.y * b.height
+                                dragMode = when {
+                                    hypot(down.x - sx, down.y - sy) <= handleHitPx -> MaskDragMode.LINEAR_START
+                                    hypot(down.x - ex, down.y - ey) <= handleHitPx -> MaskDragMode.LINEAR_END
+                                    else -> MaskDragMode.CENTER
+                                }
+                            }
+                            else -> {
+                                val c = s.center ?: DevPoint(0.5f, 0.5f)
+                                val rx = (s.rx ?: 0.30f) * b.width
+                                val ry = (s.ry ?: 0.25f) * b.height
+                                val cx = b.left + c.x * b.width
+                                val cy = b.top + c.y * b.height
+                                val nearXHandle = hypot(down.x - (cx + rx), down.y - cy) <= handleHitPx ||
+                                    hypot(down.x - (cx - rx), down.y - cy) <= handleHitPx
+                                val nearYHandle = hypot(down.x - cx, down.y - (cy + ry)) <= handleHitPx ||
+                                    hypot(down.x - cx, down.y - (cy - ry)) <= handleHitPx
+                                dragMode = when {
+                                    nearXHandle -> MaskDragMode.RADIAL_RX
+                                    nearYHandle -> MaskDragMode.RADIAL_RY
+                                    else -> MaskDragMode.CENTER
+                                }
                             }
                         }
                     },
@@ -403,26 +432,42 @@ fun MaskStudioOverlay(
                         val s = comp.shape
                         val dx = dragAmount.x / b.width
                         val dy = dragAmount.y / b.height
-                        val nx = ((change.position.x - b.left) / b.width).coerceIn(0.02f, 0.98f)
-                        val ny = ((change.position.y - b.top) / b.height).coerceIn(0.02f, 0.98f)
+                        val nx = ((change.position.x - b.left) / b.width).coerceIn(0.01f, 0.99f)
+                        val ny = ((change.position.y - b.top) / b.height).coerceIn(0.01f, 0.99f)
 
-                        val nextShape = if (s.kind == "linear") {
-                            val sp = s.start ?: DevPoint(0.5f, 0.2f)
-                            val ep = s.end ?: DevPoint(0.5f, 0.6f)
-                            when (dragMode) {
-                                MaskDragMode.LINEAR_START -> s.copy(start = DevPoint(nx, ny))
-                                MaskDragMode.LINEAR_END -> s.copy(end = DevPoint(nx, ny))
-                                else -> s.copy(
+                        val nextShape = when (dragMode) {
+                            MaskDragMode.BRUSH_PAINT -> {
+                                val existing = s.strokes ?: emptyList()
+                                if (existing.isEmpty()) s else {
+                                    val last = existing.last()
+                                    val prev = last.points.lastOrNull()
+                                    if (prev != null && hypot(nx - prev.x, ny - prev.y) < 0.012f) {
+                                        return@detectDragGestures
+                                    }
+                                    val updatedLast = last.copy(points = (last.points + DevPoint(nx, ny)).takeLast(240))
+                                    s.copy(strokes = existing.dropLast(1) + updatedLast)
+                                }
+                            }
+                            MaskDragMode.LINEAR_START -> s.copy(start = DevPoint(nx, ny))
+                            MaskDragMode.LINEAR_END -> s.copy(end = DevPoint(nx, ny))
+                            MaskDragMode.RADIAL_RX -> {
+                                val c = s.center ?: DevPoint(0.5f, 0.5f)
+                                s.copy(rx = abs(nx - c.x).coerceIn(0.06f, 0.85f))
+                            }
+                            MaskDragMode.RADIAL_RY -> {
+                                val c = s.center ?: DevPoint(0.5f, 0.5f)
+                                s.copy(ry = abs(ny - c.y).coerceIn(0.06f, 0.85f))
+                            }
+                            else -> if (s.kind == "linear") {
+                                val sp = s.start ?: DevPoint(0.5f, 0.2f)
+                                val ep = s.end ?: DevPoint(0.5f, 0.6f)
+                                s.copy(
                                     start = DevPoint((sp.x + dx).coerceIn(0f, 1f), (sp.y + dy).coerceIn(0f, 1f)),
                                     end = DevPoint((ep.x + dx).coerceIn(0f, 1f), (ep.y + dy).coerceIn(0f, 1f)),
                                 )
-                            }
-                        } else {
-                            val c = s.center ?: DevPoint(0.5f, 0.5f)
-                            when (dragMode) {
-                                MaskDragMode.RADIAL_RX -> s.copy(rx = abs(nx - c.x).coerceIn(0.06f, 0.85f))
-                                MaskDragMode.RADIAL_RY -> s.copy(ry = abs(ny - c.y).coerceIn(0.06f, 0.85f))
-                                else -> s.copy(
+                            } else {
+                                val c = s.center ?: DevPoint(0.5f, 0.5f)
+                                s.copy(
                                     center = DevPoint(
                                         (c.x + dx).coerceIn(0.05f, 0.95f),
                                         (c.y + dy).coerceIn(0.05f, 0.95f),
@@ -448,75 +493,437 @@ fun MaskStudioOverlay(
             val accent = tokens.accent
             val dashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
 
-            if (isLinear) {
-                val sp = shape.start ?: DevPoint(0.5f, 0.2f)
-                val ep = shape.end ?: DevPoint(0.5f, 0.6f)
-                val sx = bounds.left + sp.x * bounds.width
-                val sy = bounds.top + sp.y * bounds.height
-                val ex = bounds.left + ep.x * bounds.width
-                val ey = bounds.top + ep.y * bounds.height
-                val mx = (sx + ex) / 2f
-                val my = (sy + ey) / 2f
+            when (kind) {
+                "linear" -> {
+                    val sp = shape.start ?: DevPoint(0.5f, 0.2f)
+                    val ep = shape.end ?: DevPoint(0.5f, 0.6f)
+                    val sx = bounds.left + sp.x * bounds.width
+                    val sy = bounds.top + sp.y * bounds.height
+                    val ex = bounds.left + ep.x * bounds.width
+                    val ey = bounds.top + ep.y * bounds.height
+                    val mx = (sx + ex) / 2f
+                    val my = (sy + ey) / 2f
 
-                // Gradient spine & transition indicator
-                drawLine(accent.copy(alpha = 0.85f), Offset(sx, sy), Offset(ex, ey), 2.dp.toPx())
-                drawLine(
-                    color = Color.White.copy(alpha = 0.55f),
-                    start = Offset(bounds.left, my),
-                    end = Offset(bounds.right, my),
-                    strokeWidth = 1.2.dp.toPx(),
-                    pathEffect = dashEffect,
-                )
-
-                // Start & End draggable pins
-                listOf(Offset(sx, sy), Offset(ex, ey)).forEach { pt ->
-                    drawCircle(Color.White, radius = 7.dp.toPx(), center = pt)
-                    drawCircle(accent, radius = 3.5.dp.toPx(), center = pt)
-                }
-                // Midpoint handle
-                drawCircle(Color.White, radius = 9.dp.toPx(), center = Offset(mx, my))
-                drawCircle(accent, radius = 5.dp.toPx(), center = Offset(mx, my))
-            } else {
-                val c = shape.center ?: DevPoint(0.5f, 0.5f)
-                val cx = bounds.left + c.x * bounds.width
-                val cy = bounds.top + c.y * bounds.height
-                val rx = (shape.rx ?: 0.30f) * bounds.width
-                val ry = (shape.ry ?: 0.25f) * bounds.height
-                val featherFrac = ((shape.feather ?: 50f) / 100f).coerceIn(0.05f, 0.95f)
-                val innerRx = rx * (1f - featherFrac)
-                val innerRy = ry * (1f - featherFrac)
-
-                // Outer ellipse boundary
-                drawOval(
-                    color = accent.copy(alpha = 0.9f),
-                    topLeft = Offset(cx - rx, cy - ry),
-                    size = Size(rx * 2f, ry * 2f),
-                    style = Stroke(width = 1.8.dp.toPx()),
-                )
-                // Inner feather guide ellipse
-                if (innerRx > 8f && innerRy > 8f) {
-                    drawOval(
-                        color = Color.White.copy(alpha = 0.52f),
-                        topLeft = Offset(cx - innerRx, cy - innerRy),
-                        size = Size(innerRx * 2f, innerRy * 2f),
-                        style = Stroke(width = 1.1.dp.toPx(), pathEffect = dashEffect),
+                    drawLine(accent.copy(alpha = 0.85f), Offset(sx, sy), Offset(ex, ey), 2.dp.toPx())
+                    drawLine(
+                        color = Color.White.copy(alpha = 0.55f),
+                        start = Offset(bounds.left, my),
+                        end = Offset(bounds.right, my),
+                        strokeWidth = 1.2.dp.toPx(),
+                        pathEffect = dashEffect,
                     )
+                    listOf(Offset(sx, sy), Offset(ex, ey)).forEach { pt ->
+                        drawCircle(Color.White, radius = 7.dp.toPx(), center = pt)
+                        drawCircle(accent, radius = 3.5.dp.toPx(), center = pt)
+                    }
+                    drawCircle(Color.White, radius = 9.dp.toPx(), center = Offset(mx, my))
+                    drawCircle(accent, radius = 5.dp.toPx(), center = Offset(mx, my))
                 }
-                // 4 Cardinal resize handles
-                val ringHandles = listOf(
-                    Offset(cx + rx, cy),
-                    Offset(cx - rx, cy),
-                    Offset(cx, cy + ry),
-                    Offset(cx, cy - ry),
-                )
-                ringHandles.forEach { pt ->
-                    drawCircle(Color.White, radius = 5.5.dp.toPx(), center = pt)
-                    drawCircle(accent, radius = 2.8.dp.toPx(), center = pt)
+                "radial" -> {
+                    val c = shape.center ?: DevPoint(0.5f, 0.5f)
+                    val cx = bounds.left + c.x * bounds.width
+                    val cy = bounds.top + c.y * bounds.height
+                    val rx = (shape.rx ?: 0.30f) * bounds.width
+                    val ry = (shape.ry ?: 0.25f) * bounds.height
+                    val featherFrac = ((shape.feather ?: 50f) / 100f).coerceIn(0.05f, 0.95f)
+                    val innerRx = rx * (1f - featherFrac)
+                    val innerRy = ry * (1f - featherFrac)
+
+                    drawOval(
+                        color = accent.copy(alpha = 0.9f),
+                        topLeft = Offset(cx - rx, cy - ry),
+                        size = Size(rx * 2f, ry * 2f),
+                        style = Stroke(width = 1.8.dp.toPx()),
+                    )
+                    if (innerRx > 8f && innerRy > 8f) {
+                        drawOval(
+                            color = Color.White.copy(alpha = 0.52f),
+                            topLeft = Offset(cx - innerRx, cy - innerRy),
+                            size = Size(innerRx * 2f, innerRy * 2f),
+                            style = Stroke(width = 1.1.dp.toPx(), pathEffect = dashEffect),
+                        )
+                    }
+                    listOf(
+                        Offset(cx + rx, cy),
+                        Offset(cx - rx, cy),
+                        Offset(cx, cy + ry),
+                        Offset(cx, cy - ry),
+                    ).forEach { pt ->
+                        drawCircle(Color.White, radius = 5.5.dp.toPx(), center = pt)
+                        drawCircle(accent, radius = 2.8.dp.toPx(), center = pt)
+                    }
+                    drawCircle(Color.White, radius = 9.dp.toPx(), center = Offset(cx, cy))
+                    drawCircle(accent, radius = 4.8.dp.toPx(), center = Offset(cx, cy))
                 }
-                // Center move handle
-                drawCircle(Color.White, radius = 9.dp.toPx(), center = Offset(cx, cy))
-                drawCircle(accent, radius = 4.8.dp.toPx(), center = Offset(cx, cy))
+                "brush" -> {
+                    val strokes = shape.strokes ?: emptyList()
+                    val dim = min(bounds.width, bounds.height)
+                    for (stroke in strokes) {
+                        if (stroke.points.isEmpty()) continue
+                        val strokeCol = if (stroke.erase) {
+                            Color.White.copy(alpha = 0.22f)
+                        } else {
+                            Color(0x55FF4D6D)
+                        }
+                        val widthPx = (stroke.size * dim * 1.6f).coerceIn(6f, 120f)
+                        if (stroke.points.size == 1) {
+                            val pt = stroke.points.first()
+                            drawCircle(
+                                color = strokeCol,
+                                radius = widthPx * 0.5f,
+                                center = Offset(bounds.left + pt.x * bounds.width, bounds.top + pt.y * bounds.height),
+                            )
+                        } else {
+                            val path = Path()
+                            stroke.points.forEachIndexed { idx, pt ->
+                                val px = bounds.left + pt.x * bounds.width
+                                val py = bounds.top + pt.y * bounds.height
+                                if (idx == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                            }
+                            drawPath(
+                                path = path,
+                                color = strokeCol,
+                                style = Stroke(width = widthPx, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                            )
+                        }
+                    }
+                }
             }
+        }
+
+        val badgeText = when (kind) {
+            "brush" -> if (brushErase) "ERASE BRUSH · DRAG ON PHOTO" else "PAINT BRUSH · DRAG ON PHOTO"
+            "ai_subject" -> "AI SUBJECT MASK ACTIVE"
+            "ai_sky" -> "AI SKY MASK ACTIVE"
+            "ai_background" -> "AI BACKGROUND MASK ACTIVE"
+            "luminance_range" -> "LUMINANCE RANGE ${shape.min?.roundToInt() ?: 20}–${shape.max?.roundToInt() ?: 80}%"
+            "color_range" -> "COLOR RANGE HUE ${shape.hue?.roundToInt() ?: 210}°"
+            else -> null
+        }
+        if (badgeText != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 8.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.Black.copy(alpha = 0.68f))
+                    .border(1.dp, tokens.accent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = badgeText,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = GalleriaMonoFont,
+                        fontSize = 10.sp,
+                        letterSpacing = 0.6.sp,
+                    ),
+                    color = Color.White,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Interactive Tap/Drag Focus Reticle Overlay for AI Lens Blur:
+ * Tap or drag anywhere on the photograph to set the optical focal plane `(focusX, focusY)`.
+ */
+@Composable
+fun LensBlurFocusOverlay(
+    focusX: Float,
+    focusY: Float,
+    focalRange: Float,
+    aiFocus: Boolean,
+    imageWidth: Int,
+    imageHeight: Int,
+    stagePaddingDp: Float = 16f,
+    tokens: GalleriaTokens,
+    onFocusChange: (Float, Float) -> Unit,
+    onCommit: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val view = LocalView.current
+    val padPx = with(density) { stagePaddingDp.dp.toPx() }
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+
+    val latestImgW by rememberUpdatedState(imageWidth)
+    val latestImgH by rememberUpdatedState(imageHeight)
+    val latestOnFocusChange by rememberUpdatedState(onFocusChange)
+    val latestOnCommit by rememberUpdatedState(onCommit)
+
+    val bounds = remember(containerSize, imageWidth, imageHeight, padPx) {
+        CropMath.computeImageFitRect(
+            containerW = containerSize.width.toFloat().coerceAtLeast(1f),
+            containerH = containerSize.height.toFloat().coerceAtLeast(1f),
+            imageW = imageWidth,
+            imageH = imageHeight,
+            paddingPx = padPx,
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .onSizeChanged { containerSize = it }
+            .pointerInput(Unit) {
+                detectTapGestures { pos ->
+                    val b = CropMath.computeImageFitRect(
+                        size.width.toFloat().coerceAtLeast(1f),
+                        size.height.toFloat().coerceAtLeast(1f),
+                        latestImgW,
+                        latestImgH,
+                        padPx,
+                    )
+                    val nx = ((pos.x - b.left) / b.width).coerceIn(0.03f, 0.97f)
+                    val ny = ((pos.y - b.top) / b.height).coerceIn(0.03f, 0.97f)
+                    performDialHaptic(view, DialHapticEvent.TICK)
+                    latestOnFocusChange(nx, ny)
+                    latestOnCommit()
+                }
+            }
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDrag = { change, _ ->
+                        change.consume()
+                        val b = CropMath.computeImageFitRect(
+                            size.width.toFloat().coerceAtLeast(1f),
+                            size.height.toFloat().coerceAtLeast(1f),
+                            latestImgW,
+                            latestImgH,
+                            padPx,
+                        )
+                        val nx = ((change.position.x - b.left) / b.width).coerceIn(0.03f, 0.97f)
+                        val ny = ((change.position.y - b.top) / b.height).coerceIn(0.03f, 0.97f)
+                        latestOnFocusChange(nx, ny)
+                    },
+                    onDragEnd = { latestOnCommit() },
+                    onDragCancel = { latestOnCommit() },
+                )
+            },
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val fx = bounds.left + focusX * bounds.width
+            val fy = bounds.top + focusY * bounds.height
+            val dim = min(bounds.width, bounds.height)
+            val depthRingR = ((0.08f + (focalRange / 100f) * 0.28f) * dim).coerceIn(22f, dim * 0.45f)
+            val dashEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
+
+            // Soft focal depth ring
+            drawCircle(
+                color = tokens.accent.copy(alpha = 0.65f),
+                radius = depthRingR,
+                center = Offset(fx, fy),
+                style = Stroke(width = 1.4.dp.toPx(), pathEffect = dashEffect),
+            )
+            // Leica-style cornered AF reticle
+            val r = 14.dp.toPx()
+            val arm = 6.dp.toPx()
+            val stroke = 2.dp.toPx()
+            val col = Color.White
+            drawLine(col, Offset(fx - r, fy - r), Offset(fx - r + arm, fy - r), stroke, StrokeCap.Round)
+            drawLine(col, Offset(fx - r, fy - r), Offset(fx - r, fy - r + arm), stroke, StrokeCap.Round)
+            drawLine(col, Offset(fx + r, fy - r), Offset(fx + r - arm, fy - r), stroke, StrokeCap.Round)
+            drawLine(col, Offset(fx + r, fy - r), Offset(fx + r, fy - r + arm), stroke, StrokeCap.Round)
+            drawLine(col, Offset(fx - r, fy + r), Offset(fx - r + arm, fy + r), stroke, StrokeCap.Round)
+            drawLine(col, Offset(fx - r, fy + r), Offset(fx - r, fy + r - arm), stroke, StrokeCap.Round)
+            drawLine(col, Offset(fx + r, fy + r), Offset(fx + r - arm, fy + r), stroke, StrokeCap.Round)
+            drawLine(col, Offset(fx + r, fy + r), Offset(fx + r, fy + r - arm), stroke, StrokeCap.Round)
+            drawCircle(tokens.accent, radius = 3.5.dp.toPx(), center = Offset(fx, fy))
+        }
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 8.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color.Black.copy(alpha = 0.68f))
+                .border(1.dp, tokens.accent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+        ) {
+            Text(
+                text = if (aiFocus) "AI FOCUS · TAP PHOTO TO RE-FOCUS" else "POINT FOCUS · TAP OR DRAG RETICLE",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = GalleriaMonoFont,
+                    fontSize = 10.sp,
+                    letterSpacing = 0.6.sp,
+                ),
+                color = Color.White,
+            )
+        }
+    }
+}
+
+/**
+ * Interactive Heal / Clone Retouching Overlay:
+ * Tap anywhere on the photo to place a Heal/Clone spot, or drag spots to reposition.
+ */
+@Composable
+fun HealSpotsOverlay(
+    spots: List<DevSpot>,
+    selectedSpotId: String?,
+    imageWidth: Int,
+    imageHeight: Int,
+    stagePaddingDp: Float = 16f,
+    tokens: GalleriaTokens,
+    onAddSpot: (Float, Float) -> Unit,
+    onSelectSpot: (String) -> Unit,
+    onUpdateSpot: (DevSpot) -> Unit,
+    onCommit: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val view = LocalView.current
+    val padPx = with(density) { stagePaddingDp.dp.toPx() }
+    val hitPx = with(density) { 26.dp.toPx() }
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    var draggingTarget by remember { mutableStateOf<String?>(null) }
+    var draggingSource by remember { mutableStateOf(false) }
+
+    val latestSpots by rememberUpdatedState(spots)
+    val latestImgW by rememberUpdatedState(imageWidth)
+    val latestImgH by rememberUpdatedState(imageHeight)
+    val latestOnAdd by rememberUpdatedState(onAddSpot)
+    val latestOnSelect by rememberUpdatedState(onSelectSpot)
+    val latestOnUpdate by rememberUpdatedState(onUpdateSpot)
+    val latestOnCommit by rememberUpdatedState(onCommit)
+
+    val bounds = remember(containerSize, imageWidth, imageHeight, padPx) {
+        CropMath.computeImageFitRect(
+            containerW = containerSize.width.toFloat().coerceAtLeast(1f),
+            containerH = containerSize.height.toFloat().coerceAtLeast(1f),
+            imageW = imageWidth,
+            imageH = imageHeight,
+            paddingPx = padPx,
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .onSizeChanged { containerSize = it }
+            .pointerInput(Unit) {
+                detectTapGestures { pos ->
+                    val b = CropMath.computeImageFitRect(
+                        size.width.toFloat().coerceAtLeast(1f),
+                        size.height.toFloat().coerceAtLeast(1f),
+                        latestImgW,
+                        latestImgH,
+                        padPx,
+                    )
+                    val hit = latestSpots.firstOrNull { sp ->
+                        val tx = b.left + sp.x * b.width
+                        val ty = b.top + sp.y * b.height
+                        hypot(pos.x - tx, pos.y - ty) <= hitPx
+                    }
+                    if (hit != null) {
+                        latestOnSelect(hit.id)
+                    } else {
+                        val nx = ((pos.x - b.left) / b.width).coerceIn(0.04f, 0.96f)
+                        val ny = ((pos.y - b.top) / b.height).coerceIn(0.04f, 0.96f)
+                        performDialHaptic(view, DialHapticEvent.TICK)
+                        latestOnAdd(nx, ny)
+                    }
+                }
+            }
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragStart = { pos ->
+                        val b = CropMath.computeImageFitRect(
+                            size.width.toFloat().coerceAtLeast(1f),
+                            size.height.toFloat().coerceAtLeast(1f),
+                            latestImgW,
+                            latestImgH,
+                            padPx,
+                        )
+                        draggingTarget = null
+                        draggingSource = false
+                        for (sp in latestSpots) {
+                            val sx = b.left + sp.srcX * b.width
+                            val sy = b.top + sp.srcY * b.height
+                            if (hypot(pos.x - sx, pos.y - sy) <= hitPx) {
+                                draggingTarget = sp.id
+                                draggingSource = true
+                                latestOnSelect(sp.id)
+                                return@detectDragGestures
+                            }
+                            val tx = b.left + sp.x * b.width
+                            val ty = b.top + sp.y * b.height
+                            if (hypot(pos.x - tx, pos.y - ty) <= hitPx) {
+                                draggingTarget = sp.id
+                                draggingSource = false
+                                latestOnSelect(sp.id)
+                                return@detectDragGestures
+                            }
+                        }
+                    },
+                    onDrag = { change, _ ->
+                        val targetId = draggingTarget ?: return@detectDragGestures
+                        change.consume()
+                        val b = CropMath.computeImageFitRect(
+                            size.width.toFloat().coerceAtLeast(1f),
+                            size.height.toFloat().coerceAtLeast(1f),
+                            latestImgW,
+                            latestImgH,
+                            padPx,
+                        )
+                        val sp = latestSpots.firstOrNull { it.id == targetId } ?: return@detectDragGestures
+                        val nx = ((change.position.x - b.left) / b.width).coerceIn(0.02f, 0.98f)
+                        val ny = ((change.position.y - b.top) / b.height).coerceIn(0.02f, 0.98f)
+                        val updated = if (draggingSource) sp.copy(srcX = nx, srcY = ny) else sp.copy(x = nx, y = ny)
+                        latestOnUpdate(updated)
+                    },
+                    onDragEnd = {
+                        if (draggingTarget != null) {
+                            draggingTarget = null
+                            latestOnCommit()
+                        }
+                    },
+                    onDragCancel = {
+                        if (draggingTarget != null) {
+                            draggingTarget = null
+                            latestOnCommit()
+                        }
+                    },
+                )
+            },
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val dim = min(bounds.width, bounds.height)
+            val dashEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
+            for (sp in spots) {
+                val tx = bounds.left + sp.x * bounds.width
+                val ty = bounds.top + sp.y * bounds.height
+                val sx = bounds.left + sp.srcX * bounds.width
+                val sy = bounds.top + sp.srcY * bounds.height
+                val rPx = (sp.radius * dim).coerceIn(10f, dim * 0.2f)
+                val selected = sp.id == selectedSpotId
+                val col = if (selected) tokens.accent else Color.White.copy(alpha = 0.85f)
+                drawLine(col.copy(alpha = 0.6f), Offset(sx, sy), Offset(tx, ty), 1.3.dp.toPx(), pathEffect = dashEffect)
+                drawCircle(col, radius = rPx, center = Offset(tx, ty), style = Stroke(width = if (selected) 2.2.dp.toPx() else 1.4.dp.toPx()))
+                drawCircle(Color.White.copy(alpha = 0.72f), radius = rPx * 0.7f, center = Offset(sx, sy), style = Stroke(width = 1.2.dp.toPx(), pathEffect = dashEffect))
+                drawCircle(col, radius = 3.5.dp.toPx(), center = Offset(sx, sy))
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 8.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color.Black.copy(alpha = 0.68f))
+                .border(1.dp, tokens.accent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+        ) {
+            Text(
+                text = "TAP PHOTO TO HEAL · DRAG SOURCE PIN",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = GalleriaMonoFont,
+                    fontSize = 10.sp,
+                    letterSpacing = 0.6.sp,
+                ),
+                color = Color.White,
+            )
         }
     }
 }

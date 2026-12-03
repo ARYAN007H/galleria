@@ -1,6 +1,7 @@
 package com.galleria.android.data.model
 
 import androidx.compose.runtime.Immutable
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -93,6 +94,21 @@ data class DevColor(
 
 @Immutable
 @Serializable
+data class DevPointColor(
+    val id: String = "pc-1",
+    val name: String = "Color 1",
+    val enabled: Boolean = true,
+    @SerialName("src_hue") val srcHue: Float = 200f,
+    @SerialName("src_sat") val srcSat: Float = 50f,
+    @SerialName("src_lum") val srcLum: Float = 50f,
+    @SerialName("hue_shift") val hueShift: Float = 0f,
+    @SerialName("sat_shift") val satShift: Float = 0f,
+    @SerialName("lum_shift") val lumShift: Float = 0f,
+    val range: Float = 40f,
+)
+
+@Immutable
+@Serializable
 data class DevGrading(
     val shadows: DevWheel = DevWheel(),
     val midtones: DevWheel = DevWheel(),
@@ -108,6 +124,19 @@ data class DevEffects(
     val texture: Float = 0f,
     val clarity: Float = 0f,
     val dehaze: Float = 0f,
+)
+
+@Immutable
+@Serializable
+data class DevLensBlur(
+    val enabled: Boolean = false,
+    val amount: Float = 35f,
+    @SerialName("bokeh_shape") val bokehShape: String = "circle",
+    @SerialName("bokeh_boost") val bokehBoost: Float = 25f,
+    @SerialName("focal_range") val focalRange: Float = 30f,
+    @SerialName("focus_x") val focusX: Float = 0.5f,
+    @SerialName("focus_y") val focusY: Float = 0.45f,
+    @SerialName("ai_focus") val aiFocus: Boolean = true,
 )
 
 @Immutable
@@ -149,6 +178,47 @@ data class DevDetail(
 
 @Immutable
 @Serializable
+data class DevOptics(
+    @SerialName("remove_ca") val removeCa: Boolean = false,
+    @SerialName("lens_profile") val lensProfile: Boolean = false,
+    @SerialName("profile_distortion") val profileDistortion: Float = 100f,
+    @SerialName("profile_vignetting") val profileVignetting: Float = 100f,
+    @SerialName("defringe_purple_amount") val defringePurpleAmount: Float = 0f,
+    @SerialName("defringe_green_amount") val defringeGreenAmount: Float = 0f,
+    val distortion: Float = 0f,
+    val vignetting: Float = 0f,
+    @SerialName("vignetting_midpoint") val vignettingMidpoint: Float = 50f,
+    @SerialName("ca_red") val caRed: Float = 0f,
+    @SerialName("ca_blue") val caBlue: Float = 0f,
+)
+
+@Immutable
+@Serializable
+data class DevGeometry(
+    val upright: String = "off",
+    val vertical: Float = 0f,
+    val horizontal: Float = 0f,
+    val rotate: Float = 0f,
+    val aspect: Float = 0f,
+    val scale: Float = 100f,
+    @SerialName("offset_x") val offsetX: Float = 0f,
+    @SerialName("offset_y") val offsetY: Float = 0f,
+)
+
+@Immutable
+@Serializable
+data class DevCalibration(
+    @SerialName("shadows_tint") val shadowsTint: Float = 0f,
+    @SerialName("red_hue") val redHue: Float = 0f,
+    @SerialName("red_sat") val redSat: Float = 0f,
+    @SerialName("green_hue") val greenHue: Float = 0f,
+    @SerialName("green_sat") val greenSat: Float = 0f,
+    @SerialName("blue_hue") val blueHue: Float = 0f,
+    @SerialName("blue_sat") val blueSat: Float = 0f,
+)
+
+@Immutable
+@Serializable
 data class DevCropRect(
     val x0: Float = 0f,
     val y0: Float = 0f,
@@ -173,6 +243,17 @@ data class DevCrop(
 
 @Immutable
 @Serializable
+data class DevBrushStroke(
+    val points: List<DevPoint> = emptyList(),
+    val size: Float = 0.06f,
+    val feather: Float = 50f,
+    val flow: Float = 80f,
+    val density: Float = 100f,
+    val erase: Boolean = false,
+)
+
+@Immutable
+@Serializable
 data class DevMaskShape(
     val kind: String = "radial",
     val start: DevPoint? = null,
@@ -183,6 +264,11 @@ data class DevMaskShape(
     val angle: Float? = null,
     val feather: Float? = null,
     val invert: Boolean? = null,
+    val strokes: List<DevBrushStroke>? = null,
+    val min: Float? = null,
+    val max: Float? = null,
+    val hue: Float? = null,
+    val tolerance: Float? = null,
 )
 
 @Immutable
@@ -204,6 +290,20 @@ data class DevMask(
     val adjust: Map<String, Float> = emptyMap(),
 )
 
+@Immutable
+@Serializable
+data class DevSpot(
+    val id: String = "spot-1",
+    val mode: String = "heal",
+    val x: Float = 0.5f,
+    val y: Float = 0.5f,
+    @SerialName("src_x") val srcX: Float = 0.42f,
+    @SerialName("src_y") val srcY: Float = 0.42f,
+    val radius: Float = 0.04f,
+    val feather: Float = 50f,
+    val opacity: Float = 100f,
+)
+
 /**
  * Wire-compatible LightCraft v0.21 DevelopSettings (v2) schema matching desktop Galleria
  * `src/lib/editing/developSettings.ts` and `crates/galleria-core`.
@@ -221,14 +321,20 @@ data class DevelopSettings(
     val color: DevColor = DevColor(),
     val mixer: Map<String, DevHsl> = DEFAULT_MIXER,
     @SerialName("bw_mix") val bwMix: Map<String, Float> = DEFAULT_BW_MIX,
+    @SerialName("point_color") val pointColor: List<DevPointColor> = emptyList(),
     val grading: DevGrading = DevGrading(),
     val effects: DevEffects = DevEffects(),
+    @SerialName("lens_blur") val lensBlur: DevLensBlur = DevLensBlur(),
     val vignette: DevVignette = DevVignette(),
     val grain: DevGrain = DevGrain(),
     val detail: DevDetail = DevDetail(),
+    val optics: DevOptics = DevOptics(),
+    val geometry: DevGeometry = DevGeometry(),
+    val calibration: DevCalibration = DevCalibration(),
     val crop: DevCrop = DevCrop(),
     val orientation: String = "Normal",
     val masks: List<DevMask> = emptyList(),
+    val spots: List<DevSpot> = emptyList(),
 ) {
     val isModified: Boolean
         get() = this != DEFAULT
@@ -257,6 +363,13 @@ data class DevelopSettings(
             )
         }
 
+        val safeBwMix = MIXER_BANDS.associateWith { band ->
+            clean(bwMix[band] ?: 0f, -100f, 100f)
+        }
+
+        val validBokeh = if (lensBlur.bokehShape in VALID_BOKEH_SHAPES) lensBlur.bokehShape else "circle"
+        val validUpright = if (geometry.upright in VALID_UPRIGHT_MODES) geometry.upright else "off"
+
         return copy(
             version = 2,
             treatment = if (treatment == "bw") "bw" else "color",
@@ -277,10 +390,29 @@ data class DevelopSettings(
                 vibrance = clean(color.vibrance, -100f, 100f),
                 saturation = clean(color.saturation, -100f, 100f),
             ),
+            pointColor = pointColor.take(8).map { pc ->
+                pc.copy(
+                    srcHue = clean(pc.srcHue, 0f, 360f, 200f),
+                    srcSat = clean(pc.srcSat, 0f, 100f, 50f),
+                    srcLum = clean(pc.srcLum, 0f, 100f, 50f),
+                    hueShift = clean(pc.hueShift, -100f, 100f),
+                    satShift = clean(pc.satShift, -100f, 100f),
+                    lumShift = clean(pc.lumShift, -100f, 100f),
+                    range = clean(pc.range, 10f, 100f, 40f),
+                )
+            },
             effects = DevEffects(
                 texture = clean(effects.texture, -100f, 100f),
                 clarity = clean(effects.clarity, -100f, 100f),
                 dehaze = clean(effects.dehaze, -100f, 100f),
+            ),
+            lensBlur = lensBlur.copy(
+                amount = clean(lensBlur.amount, 0f, 100f, 35f),
+                bokehShape = validBokeh,
+                bokehBoost = clean(lensBlur.bokehBoost, 0f, 100f, 25f),
+                focalRange = clean(lensBlur.focalRange, 5f, 100f, 30f),
+                focusX = clean(lensBlur.focusX, 0f, 1f, 0.5f),
+                focusY = clean(lensBlur.focusY, 0f, 1f, 0.45f),
             ),
             vignette = vignette.copy(
                 amount = clean(vignette.amount, -100f, 100f),
@@ -302,7 +434,38 @@ data class DevelopSettings(
                 nrLuminance = clean(detail.nrLuminance, 0f, 100f),
                 nrColor = clean(detail.nrColor, 0f, 100f),
             ),
+            optics = optics.copy(
+                profileDistortion = clean(optics.profileDistortion, 0f, 200f, 100f),
+                profileVignetting = clean(optics.profileVignetting, 0f, 200f, 100f),
+                defringePurpleAmount = clean(optics.defringePurpleAmount, 0f, 100f),
+                defringeGreenAmount = clean(optics.defringeGreenAmount, 0f, 100f),
+                distortion = clean(optics.distortion, -100f, 100f),
+                vignetting = clean(optics.vignetting, -100f, 100f),
+                vignettingMidpoint = clean(optics.vignettingMidpoint, 0f, 100f, 50f),
+                caRed = clean(optics.caRed, -100f, 100f),
+                caBlue = clean(optics.caBlue, -100f, 100f),
+            ),
+            geometry = geometry.copy(
+                upright = validUpright,
+                vertical = clean(geometry.vertical, -100f, 100f),
+                horizontal = clean(geometry.horizontal, -100f, 100f),
+                rotate = clean(geometry.rotate, -10f, 10f),
+                aspect = clean(geometry.aspect, -100f, 100f),
+                scale = clean(geometry.scale, 50f, 150f, 100f),
+                offsetX = clean(geometry.offsetX, -100f, 100f),
+                offsetY = clean(geometry.offsetY, -100f, 100f),
+            ),
+            calibration = calibration.copy(
+                shadowsTint = clean(calibration.shadowsTint, -100f, 100f),
+                redHue = clean(calibration.redHue, -100f, 100f),
+                redSat = clean(calibration.redSat, -100f, 100f),
+                greenHue = clean(calibration.greenHue, -100f, 100f),
+                greenSat = clean(calibration.greenSat, -100f, 100f),
+                blueHue = clean(calibration.blueHue, -100f, 100f),
+                blueSat = clean(calibration.blueSat, -100f, 100f),
+            ),
             mixer = safeMixer,
+            bwMix = safeBwMix,
             crop = crop.copy(
                 geometry = DevCropGeometry(
                     rect = safeRect,
@@ -310,6 +473,18 @@ data class DevelopSettings(
                 ),
             ),
             masks = masks.take(16),
+            spots = spots.take(32).map { sp ->
+                sp.copy(
+                    mode = if (sp.mode == "clone") "clone" else "heal",
+                    x = clean(sp.x, 0f, 1f, 0.5f),
+                    y = clean(sp.y, 0f, 1f, 0.5f),
+                    srcX = clean(sp.srcX, 0f, 1f, 0.42f),
+                    srcY = clean(sp.srcY, 0f, 1f, 0.42f),
+                    radius = clean(sp.radius, 0.008f, 0.15f, 0.04f),
+                    feather = clean(sp.feather, 0f, 100f, 50f),
+                    opacity = clean(sp.opacity, 5f, 100f, 100f),
+                )
+            },
         )
     }
 
@@ -317,14 +492,24 @@ data class DevelopSettings(
 
     companion object {
         val MIXER_BANDS = listOf("red", "orange", "yellow", "green", "aqua", "blue", "purple", "magenta")
+        val VALID_BOKEH_SHAPES = setOf("circle", "bubble", "pentagon", "ring", "catseye")
+        val VALID_UPRIGHT_MODES = setOf("off", "auto", "level", "vertical", "full")
         val DEFAULT_MIXER: Map<String, DevHsl> = MIXER_BANDS.associateWith { DevHsl() }
         val DEFAULT_BW_MIX: Map<String, Float> = MIXER_BANDS.associateWith { 0f }
         val DEFAULT = DevelopSettings()
 
+        /**
+         * `explicitNulls = false` is CRITICAL for Rust LightCraft v0.21 serde parity:
+         * omitting null optional fields (such as `profile = null` on unmodified photos and unused
+         * nullable properties inside `DevMaskShape`) prevents serde deserialization rejections and
+         * keeps wire output identical to Desktop `src/lib/editing/developSettings.ts`.
+         */
+        @OptIn(ExperimentalSerializationApi::class)
         val JSON = Json {
             ignoreUnknownKeys = true
             encodeDefaults = true
             coerceInputValues = true
+            explicitNulls = false
         }
 
         fun fromJson(raw: String): DevelopSettings? {
@@ -339,12 +524,15 @@ data class DevelopSettings(
 enum class SyncCategory(val label: String) {
     BASIC("Light & Color"),
     CURVE("Tone Curve"),
-    MIXER("HSL & B&W"),
+    MIXER("HSL, Point & Cal"),
     GRADING("Color Grading"),
     DETAIL("Detail & NR"),
     EFFECTS("Grain & Vignette"),
+    LENS_BLUR("AI Lens Blur"),
+    OPTICS("Optics & Defringe"),
+    TRANSFORM("Transform & Upright"),
     CROP("Crop & Flip"),
-    MASKS("Local Masks"),
+    MASKS("Masks & Heal"),
 }
 
 @Immutable
@@ -529,7 +717,8 @@ object BuiltInRecipes {
 
     /**
      * Applies a recipe cleanly without leaking previous recipe edits, preserving the photo's
-     * spatial crop & local masks, scaled cleanly by `amountPct` (0..200).
+     * spatial crop, geometry, optics, lens blur, local masks, and heal spots, scaled cleanly
+     * by `amountPct` (0..200).
      */
     fun applyRecipeCleanly(
         current: DevelopSettings,
@@ -577,8 +766,13 @@ object BuiltInRecipes {
             vignette = p.vignette.copy(amount = s(p.vignette.amount)),
             grain = p.grain.copy(amount = s(p.grain.amount).coerceIn(0f, 100f)),
             detail = p.detail.copy(sharpenAmount = s(p.detail.sharpenAmount).coerceIn(0f, 150f)),
+            lensBlur = current.lensBlur,
+            optics = current.optics,
+            geometry = current.geometry,
             crop = current.crop,
+            orientation = current.orientation,
             masks = current.masks,
+            spots = current.spots,
         ).sanitized()
     }
 
@@ -600,12 +794,22 @@ object BuiltInRecipes {
             )
         }
         if (SyncCategory.CURVE in categories) out = out.copy(curve = source.curve)
-        if (SyncCategory.MIXER in categories) out = out.copy(mixer = source.mixer, bwMix = source.bwMix)
+        if (SyncCategory.MIXER in categories) {
+            out = out.copy(
+                mixer = source.mixer,
+                bwMix = source.bwMix,
+                pointColor = source.pointColor,
+                calibration = source.calibration,
+            )
+        }
         if (SyncCategory.GRADING in categories) out = out.copy(grading = source.grading)
         if (SyncCategory.DETAIL in categories) out = out.copy(detail = source.detail)
         if (SyncCategory.EFFECTS in categories) out = out.copy(vignette = source.vignette, grain = source.grain)
-        if (SyncCategory.CROP in categories) out = out.copy(crop = source.crop)
-        if (SyncCategory.MASKS in categories) out = out.copy(masks = source.masks)
+        if (SyncCategory.LENS_BLUR in categories) out = out.copy(lensBlur = source.lensBlur)
+        if (SyncCategory.OPTICS in categories) out = out.copy(optics = source.optics)
+        if (SyncCategory.TRANSFORM in categories) out = out.copy(geometry = source.geometry)
+        if (SyncCategory.CROP in categories) out = out.copy(crop = source.crop, orientation = source.orientation)
+        if (SyncCategory.MASKS in categories) out = out.copy(masks = source.masks, spots = source.spots)
         return out.sanitized()
     }
 }
