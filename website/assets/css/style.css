@@ -972,42 +972,8 @@ html[data-theme="dark"] .theme-toggle .ic-moon { display: block; }
   gap: clamp(36px, 6vw, 76px);
   align-items: start;
 }
-.phone-wrap { display: flex; flex-direction: column; align-items: center; }
-.phone {
-  width: min(296px, 100%);
-  aspect-ratio: 9 / 19.2;
-  padding: 5px;
-  border: 10px solid #14110e;
-  border-radius: 36px;
-  background: #14110e;
-  box-shadow: 16px 18px 0 -2px var(--plate-shadow);
-  position: relative;
-}
-.phone::before {
-  content: ""; position: absolute; top: 9px; left: 50%;
-  width: 66px; height: 16px;
-  transform: translateX(-50%);
-  border-radius: 10px;
-  background: #14110e;
-  z-index: 2;
-}
-.phone-screen {
-  width: 100%; height: 100%;
-  border-radius: 25px; overflow: hidden;
-  background: #000;
-}
-.phone-screen img {
-  width: 100%; height: 100%;
-  object-fit: cover;
-  object-position: 0 2%;
-}
-.phone-cap {
-  margin-top: 14px;
-  font-family: var(--mono); font-size: 8px;
-  letter-spacing: .13em; text-transform: uppercase;
-  color: var(--ink-3);
-  text-align: center;
-}
+.phone-plate { width: 100%; max-width: 372px; justify-self: center; }
+.phone-plate .plate-frame img { aspect-ratio: 810 / 1795; object-fit: cover; object-position: center; }
 .android-copy p { margin-bottom: 15px; font-size: 14.5px; line-height: 1.68; color: var(--ink-2); }
 .spec-grid { grid-template-columns: 1fr 1fr; gap: 0 26px; }
 .spec-grid div { grid-template-columns: 1fr; gap: 3px; }
@@ -1309,7 +1275,6 @@ html[data-theme="dark"] .theme-toggle .ic-moon { display: block; }
   .platform-row { grid-template-columns: 26px 1fr 1fr; gap: 10px 14px; }
   .p-files { grid-column: 2 / -1; text-align: left; }
   .colophon-grid { grid-template-columns: 1fr 1fr; }
-  .phone { width: min(250px, 78vw); }
   .light-switch > span { width: 100%; margin: 0 0 6px; }
   .exhibition-notes { grid-template-columns: 1fr; }
   .exhibition-notes li { border-right: 0; border-bottom: 1px solid var(--wall-rule); padding-bottom: 14px; }
@@ -1349,5 +1314,4 @@ html[data-theme="dark"] .theme-toggle .ic-moon { display: block; }
   .platform-row { grid-template-columns: 22px 1fr; }
   .platform-row p, .p-files { grid-column: 2; }
   .inline-actions { gap: 16px; }
-  .phone { width: min(230px, 76vw); }
 }
