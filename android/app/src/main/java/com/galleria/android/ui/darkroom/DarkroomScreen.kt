@@ -2084,7 +2084,7 @@ private fun ColorDialPanel(
                         DialParameterItem("range", "Range", Icons.Rounded.BlurCircular, activePc.range, 10f, 100f, 40f, "${activePc.range.roundToInt()}", { "${it.roundToInt()}" }),
                     )
                     val cur = pcItems.firstOrNull { it.id == selectedPointColorParam } ?: pcItems.first()
-                    DialParameterCarousel(pcItems, cur.id, tokens) { onSelectPointColorParam(it.id) }
+                    DialParameterCarousel(pcItems, cur.id, tokens, onSelect = { onSelectPointColorParam(it.id) })
                     TactileHorizontalDial(
                         label = "${activePc.name} ${cur.label}",
                         value = cur.value,
@@ -2126,7 +2126,7 @@ private fun ColorDialPanel(
                     DialParameterItem("blue_sat", "Blu Sat", Icons.Rounded.WaterDrop, cal.blueSat, -100f, 100f, 0f, fmtSigned(cal.blueSat), ::fmtSigned),
                 )
                 val cur = calItems.firstOrNull { it.id == selectedCalParam } ?: calItems.first()
-                DialParameterCarousel(calItems, cur.id, tokens) { onSelectCalParam(it.id) }
+                DialParameterCarousel(calItems, cur.id, tokens, onSelect = { onSelectCalParam(it.id) })
                 TactileHorizontalDial(
                     label = "Calibration · ${cur.label}",
                     value = cur.value,
@@ -2341,7 +2341,7 @@ private fun DetailDialPanel(
                     DialParameterItem("bokeh_boost", "Bokeh Boost", Icons.Rounded.WbSunny, lb.bokehBoost, 0f, 100f, 25f, "${lb.bokehBoost.roundToInt()}", { "${it.roundToInt()}%" }),
                 )
                 val activeBlur = blurItems.firstOrNull { it.id == selectedBlurParam } ?: blurItems.first()
-                DialParameterCarousel(blurItems, activeBlur.id, tokens) { onSelectBlurParam(it.id) }
+                DialParameterCarousel(blurItems, activeBlur.id, tokens, onSelect = { onSelectBlurParam(it.id) })
                 TactileHorizontalDial(
                     label = activeBlur.label,
                     value = activeBlur.value,
@@ -2425,7 +2425,7 @@ private fun DetailDialPanel(
                         DialParameterItem("opacity", "Opacity", Icons.Rounded.Tonality, activeSpot.opacity, 10f, 100f, 100f, "${activeSpot.opacity.roundToInt()}", { "${it.roundToInt()}%" }),
                     )
                     val cur = spotItems.firstOrNull { it.id == selectedSpotParam } ?: spotItems.first()
-                    DialParameterCarousel(spotItems, cur.id, tokens) { onSelectSpotParam(it.id) }
+                    DialParameterCarousel(spotItems, cur.id, tokens, onSelect = { onSelectSpotParam(it.id) })
                     TactileHorizontalDial(
                         label = "Spot ${cur.label}",
                         value = cur.value,
@@ -2664,7 +2664,7 @@ private fun CropAndMasksDialPanel(
                     DialParameterItem("scale", "Scale", Icons.Rounded.ZoomOutMap, geom.scale, 50f, 150f, 100f, "${geom.scale.roundToInt()}%", { "${it.roundToInt()}%" }),
                 )
                 val cur = geomItems.firstOrNull { it.id == selectedTransformParam } ?: geomItems.first()
-                DialParameterCarousel(geomItems, cur.id, tokens) { onSelectTransformParam(it.id) }
+                DialParameterCarousel(geomItems, cur.id, tokens, onSelect = { onSelectTransformParam(it.id) })
                 TactileHorizontalDial(
                     label = "Transform · ${cur.label}",
                     value = cur.value,
