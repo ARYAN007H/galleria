@@ -17,7 +17,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -27,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -317,23 +321,35 @@ fun MaskStudioOverlay(
     imageHeight: Int,
     brushSize: Float = 0.06f,
     brushErase: Boolean = false,
+    showMaskOverlay: Boolean = true,
     stagePaddingDp: Float = 16f,
     tokens: GalleriaTokens,
     onMaskMove: (DevMask) -> Unit,
     onCommit: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val firstComp = mask.components.firstOrNull() ?: return
-    val shape = firstComp.shape
-    val kind = shape.kind
     val density = LocalDensity.current
     val padPx = with(density) { stagePaddingDp.dp.toPx() }
-    val handleHitPx = with(density) { 30.dp.toPx() }
+    val handleHitPx = with(density) { 34.dp.toPx() }
 
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     var dragMode by remember { mutableStateOf(MaskDragMode.NONE) }
+    var liveMask by remember(mask.id) { mutableStateOf(mask) }
+    var liveBrushPos by remember { mutableStateOf<Offset?>(null) }
+    var lastRenderDispatchMs by remember { mutableLongStateOf(0L) }
 
-    val latestMask by rememberUpdatedState(mask)
+    // Keep local 120fps drag state synced with external edits (e.g. Undo / Invert / Feather dial)
+    LaunchedEffect(mask) {
+        if (dragMode == MaskDragMode.NONE) {
+            liveMask = mask
+        }
+    }
+
+    val activeComp = liveMask.components.firstOrNull() ?: return
+    val shape = activeComp.shape
+    val kind = shape.kind
+
+    val latestLiveMask by rememberUpdatedState(liveMask)
     val latestImgW by rememberUpdatedState(imageWidth)
     val latestImgH by rememberUpdatedState(imageHeight)
     val latestBrushSize by rememberUpdatedState(brushSize)
@@ -368,11 +384,15 @@ fun MaskStudioOverlay(
                             latestImgH,
                             padPx,
                         )
-                        val comp = latestMask.components.firstOrNull() ?: return@detectDragGestures
+                        if (b.width <= 4f || b.height <= 4f) return@detectDragGestures
+                        val cur = latestLiveMask
+                        val comp = cur.components.firstOrNull() ?: return@detectDragGestures
                         val s = comp.shape
+                        lastRenderDispatchMs = System.currentTimeMillis()
                         when (s.kind) {
                             "brush" -> {
                                 dragMode = MaskDragMode.BRUSH_PAINT
+                                liveBrushPos = down
                                 val nx = ((down.x - b.left) / b.width).coerceIn(0f, 1f)
                                 val ny = ((down.y - b.top) / b.height).coerceIn(0f, 1f)
                                 val stroke = DevBrushStroke(
@@ -384,8 +404,10 @@ fun MaskStudioOverlay(
                                     erase = latestBrushErase,
                                 )
                                 val nextStrokes = (s.strokes ?: emptyList()) + stroke
-                                val nextComps = listOf(comp.copy(shape = s.copy(strokes = nextStrokes))) + latestMask.components.drop(1)
-                                latestOnMaskMove(latestMask.copy(components = nextComps))
+                                val nextComps = listOf(comp.copy(shape = s.copy(strokes = nextStrokes))) + cur.components.drop(1)
+                                val updated = cur.copy(components = nextComps)
+                                liveMask = updated
+                                latestOnMaskMove(updated)
                             }
                             "linear" -> {
                                 val sp = s.start ?: DevPoint(0.5f, 0.2f)
@@ -428,12 +450,18 @@ fun MaskStudioOverlay(
                             latestImgH,
                             padPx,
                         )
-                        val comp = latestMask.components.firstOrNull() ?: return@detectDragGestures
+                        if (b.width <= 4f || b.height <= 4f) return@detectDragGestures
+                        val cur = latestLiveMask
+                        val comp = cur.components.firstOrNull() ?: return@detectDragGestures
                         val s = comp.shape
                         val dx = dragAmount.x / b.width
                         val dy = dragAmount.y / b.height
                         val nx = ((change.position.x - b.left) / b.width).coerceIn(0.01f, 0.99f)
                         val ny = ((change.position.y - b.top) / b.height).coerceIn(0.01f, 0.99f)
+
+                        if (dragMode == MaskDragMode.BRUSH_PAINT) {
+                            liveBrushPos = change.position
+                        }
 
                         val nextShape = when (dragMode) {
                             MaskDragMode.BRUSH_PAINT -> {
@@ -441,10 +469,10 @@ fun MaskStudioOverlay(
                                 if (existing.isEmpty()) s else {
                                     val last = existing.last()
                                     val prev = last.points.lastOrNull()
-                                    if (prev != null && hypot(nx - prev.x, ny - prev.y) < 0.012f) {
+                                    if (prev != null && hypot(nx - prev.x, ny - prev.y) < 0.006f) {
                                         return@detectDragGestures
                                     }
-                                    val updatedLast = last.copy(points = (last.points + DevPoint(nx, ny)).takeLast(240))
+                                    val updatedLast = last.copy(points = (last.points + DevPoint(nx, ny)).takeLast(320))
                                     s.copy(strokes = existing.dropLast(1) + updatedLast)
                                 }
                             }
@@ -475,22 +503,39 @@ fun MaskStudioOverlay(
                                 )
                             }
                         }
-                        val nextComps = listOf(comp.copy(shape = nextShape)) + latestMask.components.drop(1)
-                        latestOnMaskMove(latestMask.copy(components = nextComps))
+                        val nextComps = listOf(comp.copy(shape = nextShape)) + cur.components.drop(1)
+                        val updated = cur.copy(components = nextComps)
+                        // Instant 120fps overlay update
+                        liveMask = updated
+
+                        // Throttle heavy pixel render dispatch (~22fps) during active drag so touch feels silky smooth
+                        val now = System.currentTimeMillis()
+                        if (now - lastRenderDispatchMs >= 45L) {
+                            lastRenderDispatchMs = now
+                            latestOnMaskMove(updated)
+                        }
                     },
                     onDragEnd = {
+                        val finalMask = latestLiveMask
                         dragMode = MaskDragMode.NONE
+                        liveBrushPos = null
+                        latestOnMaskMove(finalMask)
                         latestOnCommit()
                     },
                     onDragCancel = {
+                        val finalMask = latestLiveMask
                         dragMode = MaskDragMode.NONE
+                        liveBrushPos = null
+                        latestOnMaskMove(finalMask)
                         latestOnCommit()
                     },
                 )
             },
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
+            if (bounds.width <= 4f || bounds.height <= 4f) return@Canvas
             val accent = tokens.accent
+            val rubyOverlay = Color(0xFFFF4D6D)
             val dashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
 
             when (kind) {
@@ -504,19 +549,36 @@ fun MaskStudioOverlay(
                     val mx = (sx + ex) / 2f
                     val my = (sy + ey) / 2f
 
-                    drawLine(accent.copy(alpha = 0.85f), Offset(sx, sy), Offset(ex, ey), 2.dp.toPx())
+                    if (showMaskOverlay) {
+                        val gradStart = Offset(sx, sy)
+                        val gradEnd = Offset(ex, ey)
+                        if (hypot(ex - sx, ey - sy) > 4f) {
+                            val colors = if (liveMask.invert) {
+                                listOf(Color.Transparent, rubyOverlay.copy(alpha = 0.26f))
+                            } else {
+                                listOf(rubyOverlay.copy(alpha = 0.26f), Color.Transparent)
+                            }
+                            drawRect(
+                                brush = Brush.linearGradient(colors = colors, start = gradStart, end = gradEnd),
+                                topLeft = Offset(bounds.left, bounds.top),
+                                size = Size(bounds.width, bounds.height),
+                            )
+                        }
+                    }
+
+                    drawLine(accent.copy(alpha = 0.9f), Offset(sx, sy), Offset(ex, ey), 2.dp.toPx())
                     drawLine(
-                        color = Color.White.copy(alpha = 0.55f),
+                        color = Color.White.copy(alpha = 0.6f),
                         start = Offset(bounds.left, my),
                         end = Offset(bounds.right, my),
                         strokeWidth = 1.2.dp.toPx(),
                         pathEffect = dashEffect,
                     )
                     listOf(Offset(sx, sy), Offset(ex, ey)).forEach { pt ->
-                        drawCircle(Color.White, radius = 7.dp.toPx(), center = pt)
-                        drawCircle(accent, radius = 3.5.dp.toPx(), center = pt)
+                        drawCircle(Color.White, radius = 7.5.dp.toPx(), center = pt)
+                        drawCircle(accent, radius = 3.8.dp.toPx(), center = pt)
                     }
-                    drawCircle(Color.White, radius = 9.dp.toPx(), center = Offset(mx, my))
+                    drawCircle(Color.White, radius = 9.5.dp.toPx(), center = Offset(mx, my))
                     drawCircle(accent, radius = 5.dp.toPx(), center = Offset(mx, my))
                 }
                 "radial" -> {
@@ -529,15 +591,23 @@ fun MaskStudioOverlay(
                     val innerRx = rx * (1f - featherFrac)
                     val innerRy = ry * (1f - featherFrac)
 
+                    if (showMaskOverlay && rx > 6f && ry > 6f) {
+                        drawOval(
+                            color = rubyOverlay.copy(alpha = if (liveMask.invert) 0.08f else 0.20f),
+                            topLeft = Offset(cx - rx, cy - ry),
+                            size = Size(rx * 2f, ry * 2f),
+                        )
+                    }
+
                     drawOval(
-                        color = accent.copy(alpha = 0.9f),
+                        color = accent.copy(alpha = 0.92f),
                         topLeft = Offset(cx - rx, cy - ry),
                         size = Size(rx * 2f, ry * 2f),
                         style = Stroke(width = 1.8.dp.toPx()),
                     )
                     if (innerRx > 8f && innerRy > 8f) {
                         drawOval(
-                            color = Color.White.copy(alpha = 0.52f),
+                            color = Color.White.copy(alpha = 0.55f),
                             topLeft = Offset(cx - innerRx, cy - innerRy),
                             size = Size(innerRx * 2f, innerRy * 2f),
                             style = Stroke(width = 1.1.dp.toPx(), pathEffect = dashEffect),
@@ -549,50 +619,78 @@ fun MaskStudioOverlay(
                         Offset(cx, cy + ry),
                         Offset(cx, cy - ry),
                     ).forEach { pt ->
-                        drawCircle(Color.White, radius = 5.5.dp.toPx(), center = pt)
-                        drawCircle(accent, radius = 2.8.dp.toPx(), center = pt)
+                        drawCircle(Color.White, radius = 6.dp.toPx(), center = pt)
+                        drawCircle(accent, radius = 3.dp.toPx(), center = pt)
                     }
-                    drawCircle(Color.White, radius = 9.dp.toPx(), center = Offset(cx, cy))
-                    drawCircle(accent, radius = 4.8.dp.toPx(), center = Offset(cx, cy))
+                    drawCircle(Color.White, radius = 9.5.dp.toPx(), center = Offset(cx, cy))
+                    drawCircle(accent, radius = 5.dp.toPx(), center = Offset(cx, cy))
                 }
                 "brush" -> {
                     val strokes = shape.strokes ?: emptyList()
                     val dim = min(bounds.width, bounds.height)
-                    for (stroke in strokes) {
-                        if (stroke.points.isEmpty()) continue
-                        val strokeCol = if (stroke.erase) {
-                            Color.White.copy(alpha = 0.22f)
-                        } else {
-                            Color(0x55FF4D6D)
-                        }
-                        val widthPx = (stroke.size * dim * 1.6f).coerceIn(6f, 120f)
-                        if (stroke.points.size == 1) {
-                            val pt = stroke.points.first()
-                            drawCircle(
-                                color = strokeCol,
-                                radius = widthPx * 0.5f,
-                                center = Offset(bounds.left + pt.x * bounds.width, bounds.top + pt.y * bounds.height),
-                            )
-                        } else {
-                            val path = Path()
-                            stroke.points.forEachIndexed { idx, pt ->
-                                val px = bounds.left + pt.x * bounds.width
-                                val py = bounds.top + pt.y * bounds.height
-                                if (idx == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                    if (showMaskOverlay) {
+                        for (stroke in strokes) {
+                            val pts = stroke.points
+                            if (pts.isEmpty()) continue
+                            val strokeCol = if (stroke.erase) {
+                                Color.White.copy(alpha = 0.20f)
+                            } else {
+                                rubyOverlay.copy(alpha = 0.34f)
                             }
-                            drawPath(
-                                path = path,
-                                color = strokeCol,
-                                style = Stroke(width = widthPx, cap = StrokeCap.Round, join = StrokeJoin.Round),
-                            )
+                            val widthPx = (stroke.size * dim * 1.65f).coerceIn(6f, maxOf(12f, dim * 0.45f))
+                            if (pts.size == 1) {
+                                val pt = pts.first()
+                                drawCircle(
+                                    color = strokeCol,
+                                    radius = widthPx * 0.5f,
+                                    center = Offset(bounds.left + pt.x * bounds.width, bounds.top + pt.y * bounds.height),
+                                )
+                            } else {
+                                // Smooth quadratic midpoint Bezier spline for silky-fluid brush strokes
+                                val path = Path()
+                                var prevX = bounds.left + pts[0].x * bounds.width
+                                var prevY = bounds.top + pts[0].y * bounds.height
+                                path.moveTo(prevX, prevY)
+                                for (i in 1 until pts.size) {
+                                    val curX = bounds.left + pts[i].x * bounds.width
+                                    val curY = bounds.top + pts[i].y * bounds.height
+                                    val midX = (prevX + curX) * 0.5f
+                                    val midY = (prevY + curY) * 0.5f
+                                    path.quadraticTo(prevX, prevY, midX, midY)
+                                    prevX = curX
+                                    prevY = curY
+                                }
+                                path.lineTo(prevX, prevY)
+                                drawPath(
+                                    path = path,
+                                    color = strokeCol,
+                                    style = Stroke(width = widthPx, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                                )
+                            }
                         }
+                    }
+
+                    // Live brush cursor halo while painting/erasing
+                    liveBrushPos?.let { cursor ->
+                        val curRadiusPx = (brushSize * dim * 0.82f).coerceIn(8f, maxOf(14f, dim * 0.28f))
+                        drawCircle(
+                            color = (if (brushErase) Color.White else rubyOverlay).copy(alpha = 0.16f),
+                            radius = curRadiusPx,
+                            center = cursor,
+                        )
+                        drawCircle(
+                            color = if (brushErase) Color.White else accent,
+                            radius = curRadiusPx,
+                            center = cursor,
+                            style = Stroke(width = 1.6.dp.toPx()),
+                        )
                     }
                 }
             }
         }
 
         val badgeText = when (kind) {
-            "brush" -> if (brushErase) "ERASE BRUSH · DRAG ON PHOTO" else "PAINT BRUSH · DRAG ON PHOTO"
+            "brush" -> if (brushErase) "ERASE BRUSH · DRAG TO ERASE" else "PAINT BRUSH · DRAG TO PAINT"
             "ai_subject" -> "AI SUBJECT MASK ACTIVE"
             "ai_sky" -> "AI SKY MASK ACTIVE"
             "ai_background" -> "AI BACKGROUND MASK ACTIVE"
@@ -627,6 +725,7 @@ fun MaskStudioOverlay(
 /**
  * Interactive Tap/Drag Focus Reticle Overlay for AI Lens Blur:
  * Tap or drag anywhere on the photograph to set the optical focal plane `(focusX, focusY)`.
+ * Decouples 120fps reticle movement from throttled render updates and guards against zero layout bounds.
  */
 @Composable
 fun LensBlurFocusOverlay(
@@ -646,6 +745,17 @@ fun LensBlurFocusOverlay(
     val view = LocalView.current
     val padPx = with(density) { stagePaddingDp.dp.toPx() }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    var isDraggingReticle by remember { mutableStateOf(false) }
+    var liveFocusX by remember { mutableFloatStateOf(focusX) }
+    var liveFocusY by remember { mutableFloatStateOf(focusY) }
+    var lastDispatchMs by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(focusX, focusY) {
+        if (!isDraggingReticle) {
+            liveFocusX = focusX
+            liveFocusY = focusY
+        }
+    }
 
     val latestImgW by rememberUpdatedState(imageWidth)
     val latestImgH by rememberUpdatedState(imageHeight)
@@ -675,8 +785,11 @@ fun LensBlurFocusOverlay(
                         latestImgH,
                         padPx,
                     )
+                    if (b.width <= 4f || b.height <= 4f) return@detectTapGestures
                     val nx = ((pos.x - b.left) / b.width).coerceIn(0.03f, 0.97f)
                     val ny = ((pos.y - b.top) / b.height).coerceIn(0.03f, 0.97f)
+                    liveFocusX = nx
+                    liveFocusY = ny
                     performDialHaptic(view, DialHapticEvent.TICK)
                     latestOnFocusChange(nx, ny)
                     latestOnCommit()
@@ -684,6 +797,10 @@ fun LensBlurFocusOverlay(
             }
             .pointerInput(Unit) {
                 detectDragGestures(
+                    onDragStart = {
+                        isDraggingReticle = true
+                        lastDispatchMs = System.currentTimeMillis()
+                    },
                     onDrag = { change, _ ->
                         change.consume()
                         val b = CropMath.computeImageFitRect(
@@ -693,20 +810,39 @@ fun LensBlurFocusOverlay(
                             latestImgH,
                             padPx,
                         )
+                        if (b.width <= 4f || b.height <= 4f) return@detectDragGestures
                         val nx = ((change.position.x - b.left) / b.width).coerceIn(0.03f, 0.97f)
                         val ny = ((change.position.y - b.top) / b.height).coerceIn(0.03f, 0.97f)
-                        latestOnFocusChange(nx, ny)
+                        liveFocusX = nx
+                        liveFocusY = ny
+                        val now = System.currentTimeMillis()
+                        if (now - lastDispatchMs >= 45L) {
+                            lastDispatchMs = now
+                            latestOnFocusChange(nx, ny)
+                        }
                     },
-                    onDragEnd = { latestOnCommit() },
-                    onDragCancel = { latestOnCommit() },
+                    onDragEnd = {
+                        isDraggingReticle = false
+                        latestOnFocusChange(liveFocusX, liveFocusY)
+                        latestOnCommit()
+                    },
+                    onDragCancel = {
+                        isDraggingReticle = false
+                        latestOnFocusChange(liveFocusX, liveFocusY)
+                        latestOnCommit()
+                    },
                 )
             },
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val fx = bounds.left + focusX * bounds.width
-            val fy = bounds.top + focusY * bounds.height
+            // CRITICAL: guard against initial IntSize.Zero layout frame so coerceIn never receives min > max!
+            if (bounds.width <= 4f || bounds.height <= 4f) return@Canvas
+            val fx = bounds.left + liveFocusX * bounds.width
+            val fy = bounds.top + liveFocusY * bounds.height
             val dim = min(bounds.width, bounds.height)
-            val depthRingR = ((0.08f + (focalRange / 100f) * 0.28f) * dim).coerceIn(22f, dim * 0.45f)
+            val maxRingR = (dim * 0.45f).coerceAtLeast(12f)
+            val minRingR = min(22f, maxRingR)
+            val depthRingR = ((0.08f + (focalRange / 100f) * 0.28f) * dim).coerceIn(minRingR, maxRingR)
             val dashEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
 
             // Soft focal depth ring
@@ -889,14 +1025,17 @@ fun HealSpotsOverlay(
             },
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
+            if (bounds.width <= 4f || bounds.height <= 4f) return@Canvas
             val dim = min(bounds.width, bounds.height)
+            val maxSpotR = (dim * 0.2f).coerceAtLeast(10f)
+            val minSpotR = min(10f, maxSpotR)
             val dashEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
             for (sp in spots) {
                 val tx = bounds.left + sp.x * bounds.width
                 val ty = bounds.top + sp.y * bounds.height
                 val sx = bounds.left + sp.srcX * bounds.width
                 val sy = bounds.top + sp.srcY * bounds.height
-                val rPx = (sp.radius * dim).coerceIn(10f, dim * 0.2f)
+                val rPx = (sp.radius * dim).coerceIn(minSpotR, maxSpotR)
                 val selected = sp.id == selectedSpotId
                 val col = if (selected) tokens.accent else Color.White.copy(alpha = 0.85f)
                 drawLine(col.copy(alpha = 0.6f), Offset(sx, sy), Offset(tx, ty), 1.3.dp.toPx(), pathEffect = dashEffect)

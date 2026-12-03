@@ -12,6 +12,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -104,6 +105,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -293,8 +295,11 @@ fun DarkroomScreen(
     var selectedMaskParam by remember { mutableStateOf("exposure") }
     var maskBrushSize by remember { mutableFloatStateOf(0.06f) }
     var maskBrushErase by remember { mutableStateOf(false) }
+    var showMaskOverlay by remember { mutableStateOf(true) }
     var activeRecipe by remember { mutableStateOf<FilmRecipe?>(null) }
+    var selectedRecipeCategory by remember { mutableStateOf("All") }
     var recipeAmount by remember { mutableFloatStateOf(100f) }
+    var dialHud by remember { mutableStateOf(DialHudState()) }
 
     val inCropMode = activeTab == DarkroomTab.CROP && cropSubMode == 0
     val inMaskEditMode = activeTab == DarkroomTab.CROP && cropSubMode == 2
@@ -411,6 +416,9 @@ fun DarkroomScreen(
         1f
     }
 
+    CompositionLocalProvider(
+        LocalDialHudReporter provides { nextHud -> dialHud = nextHud },
+    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -724,6 +732,7 @@ fun DarkroomScreen(
                         imageHeight = bmpHeight,
                         brushSize = maskBrushSize,
                         brushErase = maskBrushErase,
+                        showMaskOverlay = showMaskOverlay,
                         stagePaddingDp = stagePaddingDp,
                         tokens = tokens,
                         onMaskMove = { updated ->
@@ -828,6 +837,81 @@ fun DarkroomScreen(
                     )
                 }
             }
+
+            // Snapseed-Inspired Floating Live Scrubbing HUD Pill (so your thumb never hides the value)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = dialHud.active && !showOriginal,
+                enter = fadeIn(tween(90)),
+                exit = fadeOut(tween(150)),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.Black.copy(alpha = 0.76f))
+                        .border(1.dp, tokens.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = dialHud.label.uppercase(Locale.US),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                letterSpacing = 0.8.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = Color.White.copy(alpha = 0.78f),
+                        )
+                        Text(
+                            text = dialHud.formattedValue,
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontFamily = GalleriaMonoFont,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            color = Color.White,
+                        )
+                    }
+                    // Precision bipolar/unipolar progress rail
+                    Canvas(
+                        modifier = Modifier
+                            .width(124.dp)
+                            .height(3.dp),
+                    ) {
+                        val w = size.width
+                        val cy = size.height / 2f
+                        drawLine(
+                            color = Color.White.copy(alpha = 0.22f),
+                            start = Offset(0f, cy),
+                            end = Offset(w, cy),
+                            strokeWidth = size.height,
+                            cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                        )
+                        val startX = minOf(dialHud.defaultProgress, dialHud.progress) * w
+                        val endX = maxOf(dialHud.defaultProgress, dialHud.progress) * w
+                        if (endX - startX > 1f) {
+                            drawLine(
+                                color = tokens.accent,
+                                start = Offset(startX, cy),
+                                end = Offset(endX, cy),
+                                strokeWidth = size.height,
+                                cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                            )
+                        }
+                        drawCircle(
+                            color = Color.White,
+                            radius = 2.6.dp.toPx(),
+                            center = Offset(dialHud.progress * w, cy),
+                        )
+                    }
+                }
+            }
         }
 
         // 3. Tactile Studio Control Sheet (Zero Scroll Fighting — Parameter Carousel + Precision Dial)
@@ -860,8 +944,26 @@ fun DarkroomScreen(
                         DarkroomTab.LOOKS -> LooksDialPanel(
                             customPresets = customPresets,
                             activeRecipe = activeRecipe,
+                            selectedCategory = selectedRecipeCategory,
                             recipeAmount = recipeAmount,
                             tokens = tokens,
+                            onSelectCategory = { selectedRecipeCategory = it },
+                            onClearRecipe = {
+                                activeRecipe = null
+                                recipeAmount = 100f
+                                updateSettings(
+                                    DevelopSettings(
+                                        lensBlur = settings.lensBlur,
+                                        optics = settings.optics,
+                                        geometry = settings.geometry,
+                                        crop = settings.crop,
+                                        orientation = settings.orientation,
+                                        masks = settings.masks,
+                                        spots = settings.spots,
+                                    ),
+                                    commitToUndo = true,
+                                )
+                            },
                             onSelectRecipe = { recipe ->
                                 activeRecipe = recipe
                                 recipeAmount = 100f
@@ -957,11 +1059,13 @@ fun DarkroomScreen(
                             selectedMaskParam = selectedMaskParam,
                             brushSize = maskBrushSize,
                             brushErase = maskBrushErase,
+                            showMaskOverlay = showMaskOverlay,
                             tokens = tokens,
                             onSubModeChange = { cropSubMode = it },
                             onSelectTransformParam = { selectedTransformParam = it },
                             onBrushSizeChange = { maskBrushSize = it },
                             onBrushEraseChange = { maskBrushErase = it },
+                            onToggleMaskOverlay = { showMaskOverlay = !showMaskOverlay },
                             onAspectSelected = { aspectKey ->
                                 activeAspect = aspectKey
                                 val nextRect = CropMath.computeAspectCropRect(
@@ -1107,6 +1211,7 @@ fun DarkroomScreen(
             }
         }
     }
+    }
 
     // Theme-Adaptive Export Bottom Sheet
     if (showExportSheet) {
@@ -1198,54 +1303,81 @@ fun DarkroomScreen(
 private fun LooksDialPanel(
     customPresets: List<CustomPresetEntity>,
     activeRecipe: FilmRecipe?,
+    selectedCategory: String,
     recipeAmount: Float,
     tokens: GalleriaTokens,
+    onSelectCategory: (String) -> Unit,
+    onClearRecipe: () -> Unit,
     onSelectRecipe: (FilmRecipe) -> Unit,
     onSelectCustomPreset: (CustomPresetEntity) -> Unit,
     onAmountChange: (Float) -> Unit,
     onCommit: () -> Unit,
     onSaveCustom: () -> Unit,
 ) {
+    val visibleRecipes = remember(selectedCategory) {
+        if (selectedCategory == "All") BuiltInRecipes.ALL
+        else BuiltInRecipes.ALL.filter { it.category == selectedCategory }
+    }
+
     Column(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
         Column {
+            // Category filter strip + Save Current button
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 2.dp),
+                    .padding(horizontal = 16.dp, vertical = 1.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BuiltInRecipes.CATEGORIES.forEach { cat ->
+                        StudioMiniChip(
+                            label = cat,
+                            selected = selectedCategory == cat,
+                            tokens = tokens,
+                            onClick = { onSelectCategory(cat) },
+                        )
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "FILM RECIPES",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        letterSpacing = 1.1.sp,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    color = tokens.textTertiary,
-                )
-                Text(
-                    text = "+ Save Current",
+                    text = "+ Save",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = tokens.accent,
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onSaveCustom)
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
                 )
             }
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(7.dp))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                BuiltInRecipes.ALL.forEach { recipe ->
+                // Snapseed-style one-tap Original reset card
+                RecipeCardChip(
+                    name = "Original",
+                    subtitle = "No Look",
+                    swatch = tokens.textTertiary,
+                    selected = activeRecipe == null,
+                    tokens = tokens,
+                    onClick = onClearRecipe,
+                )
+                visibleRecipes.forEach { recipe ->
                     val selected = activeRecipe?.id == recipe.id
                     RecipeCardChip(
                         name = recipe.name,
@@ -1256,16 +1388,18 @@ private fun LooksDialPanel(
                         onClick = { onSelectRecipe(recipe) },
                     )
                 }
-                customPresets.forEach { preset ->
-                    val selected = activeRecipe?.id == preset.id
-                    RecipeCardChip(
-                        name = preset.name,
-                        subtitle = "Custom",
-                        swatch = tokens.accent,
-                        selected = selected,
-                        tokens = tokens,
-                        onClick = { onSelectCustomPreset(preset) },
-                    )
+                if (selectedCategory == "All") {
+                    customPresets.forEach { preset ->
+                        val selected = activeRecipe?.id == preset.id
+                        RecipeCardChip(
+                            name = preset.name,
+                            subtitle = "Custom",
+                            swatch = tokens.accent,
+                            selected = selected,
+                            tokens = tokens,
+                            onClick = { onSelectCustomPreset(preset) },
+                        )
+                    }
                 }
             }
         }
@@ -1283,18 +1417,19 @@ private fun LooksDialPanel(
                 onValueChange = onAmountChange,
                 onValueChangeFinished = onCommit,
                 tokens = tokens,
+                compactHeader = true,
                 modifier = Modifier.padding(bottom = 8.dp),
             )
         } else {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(82.dp)
+                    .height(78.dp)
                     .padding(horizontal = 24.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = "Select a film recipe above to emulate its stock curve, then dial its intensity.",
+                    text = "Choose any clean optical recipe above, then fine-tune its strength with the weighted dial.",
                     style = MaterialTheme.typography.bodySmall,
                     color = tokens.textTertiary,
                 )
@@ -2469,11 +2604,13 @@ private fun CropAndMasksDialPanel(
     selectedMaskParam: String,
     brushSize: Float,
     brushErase: Boolean,
+    showMaskOverlay: Boolean,
     tokens: GalleriaTokens,
     onSubModeChange: (Int) -> Unit,
     onSelectTransformParam: (String) -> Unit,
     onBrushSizeChange: (Float) -> Unit,
     onBrushEraseChange: (Boolean) -> Unit,
+    onToggleMaskOverlay: () -> Unit,
     onAspectSelected: (String) -> Unit,
     onToggleAspectOrientation: () -> Unit,
     onRotate90: () -> Unit,
@@ -2526,6 +2663,13 @@ private fun CropAndMasksDialPanel(
                         .clip(RoundedCornerShape(8.dp))
                         .clickable { onChange(settings.copy(geometry = DevGeometry()), true) }
                         .padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+            } else if (subMode == 2 && settings.masks.isNotEmpty()) {
+                StudioMiniChip(
+                    label = if (showMaskOverlay) "Mask On" else "Mask Off",
+                    selected = showMaskOverlay,
+                    tokens = tokens,
+                    onClick = onToggleMaskOverlay,
                 )
             }
         }
@@ -2872,6 +3016,9 @@ private fun CropAndMasksDialPanel(
                             add(DialParameterItem("range_hue", "Hue", Icons.Rounded.ColorLens, rHue, 0f, 360f, 210f, "${rHue.roundToInt()}°", { "${it.roundToInt()}°" }))
                             add(DialParameterItem("range_tol", "Tolerance", Icons.Rounded.Brush, rTol, 5f, 120f, 35f, "${rTol.roundToInt()}", { "${it.roundToInt()}" }))
                         }
+                        if (activeKind == "brush") {
+                            add(DialParameterItem("brush_size", "Brush Size", Icons.Rounded.Brush, brushSize * 100f, 1.5f, 24f, 6f, "${(brushSize * 100f).roundToInt()}", { "${it.roundToInt()}%" }))
+                        }
                         if (activeKind in setOf("radial", "brush", "luminance_range", "color_range")) {
                             add(DialParameterItem("feather", "Feather", Icons.Rounded.BlurCircular, currentFeather, 0f, 100f, 50f, "${currentFeather.roundToInt()}%", { "${it.roundToInt()}%" }))
                         }
@@ -2886,7 +3033,7 @@ private fun CropAndMasksDialPanel(
                     )
 
                     TactileHorizontalDial(
-                        label = "Mask ${activeParam.label}",
+                        label = if (activeParam.id == "brush_size") "Brush Size" else "Mask ${activeParam.label}",
                         value = activeParam.value,
                         min = activeParam.min,
                         max = activeParam.max,
@@ -2895,26 +3042,32 @@ private fun CropAndMasksDialPanel(
                         gradientColors = activeParam.gradientColors,
                         tokens = tokens,
                         onValueChange = { v ->
-                            val nextMasks = settings.masks.map { m ->
-                                if (m.id != active.id) {
-                                    m
-                                } else if (activeParam.id in setOf("feather", "range_min", "range_max", "range_hue", "range_tol") && m.components.isNotEmpty()) {
-                                    val first = m.components.first()
-                                    val nextShape = when (activeParam.id) {
-                                        "feather" -> first.shape.copy(feather = v)
-                                        "range_min" -> first.shape.copy(min = v)
-                                        "range_max" -> first.shape.copy(max = v)
-                                        "range_hue" -> first.shape.copy(hue = v)
-                                        else -> first.shape.copy(tolerance = v)
+                            if (activeParam.id == "brush_size") {
+                                onBrushSizeChange((v / 100f).coerceIn(0.015f, 0.24f))
+                            } else {
+                                val nextMasks = settings.masks.map { m ->
+                                    if (m.id != active.id) {
+                                        m
+                                    } else if (activeParam.id in setOf("feather", "range_min", "range_max", "range_hue", "range_tol") && m.components.isNotEmpty()) {
+                                        val first = m.components.first()
+                                        val nextShape = when (activeParam.id) {
+                                            "feather" -> first.shape.copy(feather = v)
+                                            "range_min" -> first.shape.copy(min = v)
+                                            "range_max" -> first.shape.copy(max = v)
+                                            "range_hue" -> first.shape.copy(hue = v)
+                                            else -> first.shape.copy(tolerance = v)
+                                        }
+                                        m.copy(components = listOf(first.copy(shape = nextShape)) + m.components.drop(1))
+                                    } else {
+                                        m.copy(adjust = m.adjust.toMutableMap().apply { put(activeParam.id, v) })
                                     }
-                                    m.copy(components = listOf(first.copy(shape = nextShape)) + m.components.drop(1))
-                                } else {
-                                    m.copy(adjust = m.adjust.toMutableMap().apply { put(activeParam.id, v) })
                                 }
+                                onChange(settings.copy(masks = nextMasks), false)
                             }
-                            onChange(settings.copy(masks = nextMasks), false)
                         },
-                        onValueChangeFinished = onCommit,
+                        onValueChangeFinished = {
+                            if (activeParam.id != "brush_size") onCommit()
+                        },
                         compactHeader = true,
                         modifier = Modifier.padding(bottom = 8.dp),
                     )

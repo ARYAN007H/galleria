@@ -179,4 +179,17 @@ class DevelopSettingsTest {
         assertEquals(70f, merged.lensBlur.amount, 0.001f)
         assertTrue("Crop must stay preserved when SyncCategory.CROP is not selected", merged.crop.flipH)
     }
+
+    @Test
+    fun builtInRecipesAreRichCleanAndQualityPreserving() {
+        assertTrue("Expected rich curated recipe library (>= 24)", BuiltInRecipes.ALL.size >= 24)
+        val ids = BuiltInRecipes.ALL.map { it.id }
+        assertEquals("Recipe IDs must be unique", ids.size, ids.toSet().size)
+        for (r in BuiltInRecipes.ALL) {
+            assertTrue("Category ${r.category} must exist in BuiltInRecipes.CATEGORIES", r.category in BuiltInRecipes.CATEGORIES)
+            assertTrue("Recipe ${r.id} grain must stay clean (<= 6f)", r.settings.grain.amount <= 6f)
+            assertTrue("Recipe ${r.id} contrast must avoid shadow/highlight crushing (<= 20f)", r.settings.light.contrast <= 20f)
+            assertTrue("Recipe ${r.id} saturation must avoid channel clipping (<= 10f)", r.settings.color.saturation <= 10f)
+        }
+    }
 }

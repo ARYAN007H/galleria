@@ -545,77 +545,168 @@ data class FilmRecipe(
 )
 
 object BuiltInRecipes {
+    val CATEGORIES: List<String> = listOf("All", "Clean", "Portrait", "Film", "Fuji", "Cinema", "Mono")
+
+    /**
+     * 24 curated, non-destructive optical & editorial recipes.
+     * Calibrated for clean dynamic range, smooth highlight roll-off, and zero destructive noise,
+     * banding, or crushed shadows (grain kept off or whisper-fine <= 6 only on analog stocks).
+     */
     val ALL: List<FilmRecipe> = listOf(
+        // ── CLEAN (Snapseed-inspired everyday polish, zero grain) ──
         FilmRecipe(
             id = "editorial_clean",
             name = "Editorial",
-            category = "Signature",
+            category = "Clean",
             accentHex = 0xFF7EB2FF,
             settings = DevelopSettings(
-                light = DevLight(exposure = 0.12f, contrast = 14f, highlights = -22f, shadows = 18f, whites = 10f, blacks = -8f),
-                color = DevColor(vibrance = 10f, saturation = -4f),
-                effects = DevEffects(clarity = 8f, texture = 6f),
+                light = DevLight(exposure = 0.08f, contrast = 10f, highlights = -18f, shadows = 16f, whites = 6f, blacks = -4f),
+                color = DevColor(vibrance = 10f, saturation = -2f),
+                effects = DevEffects(clarity = 5f, texture = 4f),
             ),
         ),
+        FilmRecipe(
+            id = "natural_pop",
+            name = "Natural Pop",
+            category = "Clean",
+            accentHex = 0xFF63D2A4,
+            settings = DevelopSettings(
+                light = DevLight(exposure = 0.06f, contrast = 12f, highlights = -14f, shadows = 14f, whites = 8f, blacks = -5f),
+                color = DevColor(vibrance = 16f, saturation = 2f),
+                effects = DevEffects(clarity = 6f, texture = 5f),
+            ),
+        ),
+        FilmRecipe(
+            id = "morning_light",
+            name = "Morning Light",
+            category = "Clean",
+            accentHex = 0xFFFFD485,
+            settings = DevelopSettings(
+                wb = DevWb(mode = "custom", temp = 6900f, tint = 3f),
+                light = DevLight(exposure = 0.14f, contrast = -4f, highlights = -22f, shadows = 22f, whites = 6f, blacks = 4f),
+                color = DevColor(vibrance = 10f, saturation = -4f),
+                grading = DevGrading(
+                    highlights = DevWheel(hue = 44f, sat = 8f, lum = 2f),
+                ),
+            ),
+        ),
+        FilmRecipe(
+            id = "crisp_studio",
+            name = "Crisp Studio",
+            category = "Clean",
+            accentHex = 0xFF9FB8D8,
+            settings = DevelopSettings(
+                wb = DevWb(mode = "custom", temp = 6350f, tint = 0f),
+                light = DevLight(contrast = 14f, highlights = -16f, shadows = 12f, whites = 10f, blacks = -6f),
+                color = DevColor(vibrance = 8f, saturation = 0f),
+                effects = DevEffects(texture = 8f, clarity = 6f),
+            ),
+        ),
+        FilmRecipe(
+            id = "soft_matte",
+            name = "Soft Matte",
+            category = "Clean",
+            accentHex = 0xFFB8C0D0,
+            settings = DevelopSettings(
+                light = DevLight(exposure = 0.05f, contrast = -8f, highlights = -20f, shadows = 18f, blacks = 12f),
+                color = DevColor(vibrance = 4f, saturation = -10f),
+                grading = DevGrading(
+                    shadows = DevWheel(hue = 220f, sat = 6f, lum = 4f),
+                ),
+            ),
+        ),
+
+        // ── PORTRAIT (skin-safe roll-off, luminous midtones, zero harsh clarity) ──
+        FilmRecipe(
+            id = "porcelain_skin",
+            name = "Porcelain",
+            category = "Portrait",
+            accentHex = 0xFFF3C6B8,
+            settings = DevelopSettings(
+                wb = DevWb(mode = "custom", temp = 6750f, tint = 4f),
+                light = DevLight(exposure = 0.12f, contrast = -4f, highlights = -24f, shadows = 22f, whites = 4f, blacks = 4f),
+                color = DevColor(vibrance = 8f, saturation = -6f),
+                effects = DevEffects(texture = -4f, clarity = -3f),
+                grading = DevGrading(
+                    highlights = DevWheel(hue = 36f, sat = 7f, lum = 2f),
+                ),
+            ),
+        ),
+        FilmRecipe(
+            id = "golden_hour",
+            name = "Golden Hour",
+            category = "Portrait",
+            accentHex = 0xFFFF9B6A,
+            settings = DevelopSettings(
+                wb = DevWb(mode = "custom", temp = 7350f, tint = 6f),
+                light = DevLight(exposure = 0.08f, contrast = 6f, highlights = -24f, shadows = 20f, whites = 4f),
+                color = DevColor(vibrance = 16f, saturation = 2f),
+                grading = DevGrading(
+                    midtones = DevWheel(hue = 38f, sat = 10f, lum = 1f),
+                    highlights = DevWheel(hue = 44f, sat = 9f, lum = 2f),
+                ),
+                vignette = DevVignette(amount = -6f, feather = 65f),
+            ),
+        ),
+        FilmRecipe(
+            id = "warm_editorial",
+            name = "Warm Editorial",
+            category = "Portrait",
+            accentHex = 0xFFE2A878,
+            settings = DevelopSettings(
+                wb = DevWb(mode = "custom", temp = 7050f, tint = 3f),
+                light = DevLight(exposure = 0.06f, contrast = 8f, highlights = -20f, shadows = 18f, blacks = 2f),
+                color = DevColor(vibrance = 12f, saturation = -6f),
+                grading = DevGrading(
+                    shadows = DevWheel(hue = 210f, sat = 6f, lum = 2f),
+                    highlights = DevWheel(hue = 38f, sat = 10f, lum = 2f),
+                ),
+            ),
+        ),
+        FilmRecipe(
+            id = "silk_glow",
+            name = "Silk Glow",
+            category = "Portrait",
+            accentHex = 0xFFE8C8DC,
+            settings = DevelopSettings(
+                wb = DevWb(mode = "custom", temp = 6650f, tint = 5f),
+                light = DevLight(exposure = 0.10f, contrast = -6f, highlights = -18f, shadows = 24f, blacks = 6f),
+                color = DevColor(vibrance = 10f, saturation = -5f),
+                effects = DevEffects(clarity = -5f),
+            ),
+        ),
+
+        // ── FILM (faithful analog color science, whisper-clean highlights) ──
         FilmRecipe(
             id = "portra_400",
             name = "Portra 400",
             category = "Film",
             accentHex = 0xFFE6B08A,
             settings = DevelopSettings(
-                wb = DevWb(mode = "custom", temp = 6950f, tint = 4f),
-                light = DevLight(exposure = 0.15f, contrast = -8f, highlights = -28f, shadows = 26f, whites = 8f, blacks = 10f),
-                color = DevColor(vibrance = 14f, saturation = -8f),
+                wb = DevWb(mode = "custom", temp = 6900f, tint = 4f),
+                light = DevLight(exposure = 0.10f, contrast = -4f, highlights = -24f, shadows = 22f, whites = 6f, blacks = 6f),
+                color = DevColor(vibrance = 12f, saturation = -6f),
                 grading = DevGrading(
-                    shadows = DevWheel(hue = 215f, sat = 8f, lum = 4f),
-                    highlights = DevWheel(hue = 40f, sat = 12f, lum = 2f),
+                    shadows = DevWheel(hue = 212f, sat = 7f, lum = 3f),
+                    highlights = DevWheel(hue = 40f, sat = 10f, lum = 2f),
                 ),
-                grain = DevGrain(amount = 18f, size = 28f, roughness = 52f),
+                grain = DevGrain(amount = 5f, size = 18f, roughness = 30f),
             ),
         ),
         FilmRecipe(
-            id = "classic_chrome",
-            name = "Classic Chrome",
+            id = "portra_800",
+            name = "Portra 800",
             category = "Film",
-            accentHex = 0xFF8AA8B8,
+            accentHex = 0xFFF0B87C,
             settings = DevelopSettings(
-                wb = DevWb(mode = "custom", temp = 6200f, tint = -3f),
-                light = DevLight(contrast = 20f, highlights = -18f, shadows = -10f, blacks = -12f),
-                color = DevColor(vibrance = -8f, saturation = -16f),
-                effects = DevEffects(clarity = 12f),
+                wb = DevWb(mode = "custom", temp = 7100f, tint = 3f),
+                light = DevLight(exposure = 0.12f, contrast = 6f, highlights = -22f, shadows = 20f, blacks = 4f),
+                color = DevColor(vibrance = 16f, saturation = -2f),
                 grading = DevGrading(
-                    shadows = DevWheel(hue = 205f, sat = 14f, lum = -4f),
-                    highlights = DevWheel(hue = 46f, sat = 8f, lum = 0f),
+                    shadows = DevWheel(hue = 200f, sat = 9f, lum = 2f),
+                    highlights = DevWheel(hue = 42f, sat = 11f, lum = 2f),
                 ),
-                grain = DevGrain(amount = 14f, size = 24f),
-            ),
-        ),
-        FilmRecipe(
-            id = "velvia_vivid",
-            name = "Velvia 50",
-            category = "Film",
-            accentHex = 0xFF56C292,
-            settings = DevelopSettings(
-                light = DevLight(contrast = 24f, highlights = -14f, shadows = 8f, blacks = -14f),
-                color = DevColor(vibrance = 34f, saturation = 16f),
-                effects = DevEffects(clarity = 14f, dehaze = 10f),
-            ),
-        ),
-        FilmRecipe(
-            id = "cinestill_800t",
-            name = "CineStill 800T",
-            category = "Cinema",
-            accentHex = 0xFF5FA7FF,
-            settings = DevelopSettings(
-                wb = DevWb(mode = "custom", temp = 5350f, tint = -8f),
-                light = DevLight(contrast = 16f, highlights = -20f, shadows = 18f, blacks = -6f),
-                color = DevColor(vibrance = 18f, saturation = 4f),
-                grading = DevGrading(
-                    shadows = DevWheel(hue = 195f, sat = 24f, lum = -4f),
-                    highlights = DevWheel(hue = 22f, sat = 16f, lum = 2f),
-                ),
-                grain = DevGrain(amount = 24f, size = 34f, roughness = 58f),
-                vignette = DevVignette(amount = -14f),
+                grain = DevGrain(amount = 6f, size = 20f, roughness = 32f),
             ),
         ),
         FilmRecipe(
@@ -624,93 +715,223 @@ object BuiltInRecipes {
             category = "Film",
             accentHex = 0xFFF2C15B,
             settings = DevelopSettings(
-                wb = DevWb(mode = "custom", temp = 7300f, tint = 5f),
-                light = DevLight(exposure = 0.08f, contrast = 10f, highlights = -24f, shadows = 20f),
-                color = DevColor(vibrance = 20f, saturation = 6f),
+                wb = DevWb(mode = "custom", temp = 7200f, tint = 4f),
+                light = DevLight(exposure = 0.06f, contrast = 8f, highlights = -20f, shadows = 18f),
+                color = DevColor(vibrance = 16f, saturation = 2f),
                 grading = DevGrading(
-                    midtones = DevWheel(hue = 38f, sat = 14f, lum = 0f),
+                    midtones = DevWheel(hue = 38f, sat = 11f, lum = 0f),
                 ),
-                grain = DevGrain(amount = 20f, size = 30f),
+                grain = DevGrain(amount = 5f, size = 18f, roughness = 28f),
             ),
         ),
         FilmRecipe(
-            id = "ilford_hp5",
-            name = "Ilford HP5",
-            category = "Monochrome",
-            accentHex = 0xFFC5CAD6,
+            id = "ektar_100",
+            name = "Ektar 100",
+            category = "Film",
+            accentHex = 0xFFFF7A6B,
             settings = DevelopSettings(
-                treatment = "bw",
-                light = DevLight(contrast = 26f, highlights = -18f, shadows = 14f, whites = 14f, blacks = -12f),
-                effects = DevEffects(clarity = 16f, texture = 10f),
-                grain = DevGrain(amount = 30f, size = 32f, roughness = 60f),
+                wb = DevWb(mode = "custom", temp = 6650f, tint = 2f),
+                light = DevLight(contrast = 14f, highlights = -18f, shadows = 10f, whites = 8f, blacks = -6f),
+                color = DevColor(vibrance = 20f, saturation = 4f),
+                effects = DevEffects(clarity = 6f),
             ),
         ),
         FilmRecipe(
-            id = "acros_matte",
-            name = "Acros Matte",
-            category = "Monochrome",
-            accentHex = 0xFF9EA6B8,
+            id = "kodachrome_64",
+            name = "Kodachrome",
+            category = "Film",
+            accentHex = 0xFFD96B52,
             settings = DevelopSettings(
-                treatment = "bw",
-                light = DevLight(contrast = 18f, highlights = -24f, shadows = 16f, blacks = 14f),
-                effects = DevEffects(clarity = 10f),
-                grain = DevGrain(amount = 12f, size = 20f),
-                vignette = DevVignette(amount = -18f),
+                wb = DevWb(mode = "custom", temp = 6800f, tint = 2f),
+                light = DevLight(contrast = 14f, highlights = -22f, shadows = 8f, blacks = -8f),
+                color = DevColor(vibrance = 14f, saturation = -4f),
+                grading = DevGrading(
+                    shadows = DevWheel(hue = 215f, sat = 8f, lum = -2f),
+                    highlights = DevWheel(hue = 35f, sat = 10f, lum = 0f),
+                ),
+                grain = DevGrain(amount = 4f, size = 16f, roughness = 26f),
+            ),
+        ),
+
+        // ── FUJI (iconic digital film simulations, clean tone curves) ──
+        FilmRecipe(
+            id = "classic_chrome",
+            name = "Classic Chrome",
+            category = "Fuji",
+            accentHex = 0xFF8AA8B8,
+            settings = DevelopSettings(
+                wb = DevWb(mode = "custom", temp = 6250f, tint = -2f),
+                light = DevLight(contrast = 14f, highlights = -16f, shadows = -4f, blacks = -6f),
+                color = DevColor(vibrance = -6f, saturation = -14f),
+                effects = DevEffects(clarity = 6f),
+                grading = DevGrading(
+                    shadows = DevWheel(hue = 205f, sat = 11f, lum = -2f),
+                    highlights = DevWheel(hue = 46f, sat = 7f, lum = 0f),
+                ),
             ),
         ),
         FilmRecipe(
-            id = "golden_hour",
-            name = "Golden Hour",
-            category = "Mood",
-            accentHex = 0xFFFF9B6A,
+            id = "classic_neg",
+            name = "Classic Neg",
+            category = "Fuji",
+            accentHex = 0xFF6B9C88,
             settings = DevelopSettings(
-                wb = DevWb(mode = "custom", temp = 7600f, tint = 8f),
-                light = DevLight(exposure = 0.1f, contrast = 8f, highlights = -30f, shadows = 24f),
-                color = DevColor(vibrance = 24f, saturation = 6f),
-                effects = DevEffects(dehaze = -8f),
-                vignette = DevVignette(amount = -10f),
+                wb = DevWb(mode = "custom", temp = 6400f, tint = -4f),
+                light = DevLight(contrast = 16f, highlights = -20f, shadows = 12f, blacks = -6f),
+                color = DevColor(vibrance = 4f, saturation = -10f),
+                grading = DevGrading(
+                    shadows = DevWheel(hue = 175f, sat = 10f, lum = -2f),
+                    highlights = DevWheel(hue = 32f, sat = 9f, lum = 1f),
+                ),
+                grain = DevGrain(amount = 4f, size = 18f, roughness = 28f),
+            ),
+        ),
+        FilmRecipe(
+            id = "provia_std",
+            name = "Provia",
+            category = "Fuji",
+            accentHex = 0xFF69A8E8,
+            settings = DevelopSettings(
+                light = DevLight(exposure = 0.04f, contrast = 10f, highlights = -14f, shadows = 12f, whites = 6f, blacks = -4f),
+                color = DevColor(vibrance = 14f, saturation = 2f),
+                effects = DevEffects(clarity = 4f),
+            ),
+        ),
+        FilmRecipe(
+            id = "velvia_vivid",
+            name = "Velvia Soft",
+            category = "Fuji",
+            accentHex = 0xFF56C292,
+            settings = DevelopSettings(
+                light = DevLight(contrast = 14f, highlights = -18f, shadows = 10f, blacks = -6f),
+                color = DevColor(vibrance = 22f, saturation = 6f),
+                effects = DevEffects(clarity = 6f, dehaze = 4f),
+            ),
+        ),
+        FilmRecipe(
+            id = "astia_soft",
+            name = "Astia Soft",
+            category = "Fuji",
+            accentHex = 0xFFEA9AB2,
+            settings = DevelopSettings(
+                wb = DevWb(mode = "custom", temp = 6650f, tint = 3f),
+                light = DevLight(exposure = 0.08f, contrast = -2f, highlights = -18f, shadows = 18f, whites = 4f),
+                color = DevColor(vibrance = 14f, saturation = -2f),
+            ),
+        ),
+
+        // ── CINEMA (balanced theatrical split-toning, clean shadows) ──
+        FilmRecipe(
+            id = "cinestill_800t",
+            name = "CineStill 800T",
+            category = "Cinema",
+            accentHex = 0xFF5FA7FF,
+            settings = DevelopSettings(
+                wb = DevWb(mode = "custom", temp = 5600f, tint = -5f),
+                light = DevLight(contrast = 12f, highlights = -18f, shadows = 16f, blacks = -4f),
+                color = DevColor(vibrance = 14f, saturation = 0f),
+                grading = DevGrading(
+                    shadows = DevWheel(hue = 195f, sat = 16f, lum = -2f),
+                    highlights = DevWheel(hue = 24f, sat = 12f, lum = 2f),
+                ),
+                grain = DevGrain(amount = 5f, size = 20f, roughness = 30f),
+                vignette = DevVignette(amount = -8f, feather = 65f),
+            ),
+        ),
+        FilmRecipe(
+            id = "cyber_noir",
+            name = "Teal & Amber",
+            category = "Cinema",
+            accentHex = 0xFF5ED4D4,
+            settings = DevelopSettings(
+                wb = DevWb(mode = "custom", temp = 5950f, tint = -4f),
+                light = DevLight(contrast = 16f, highlights = -20f, shadows = 6f, blacks = -8f),
+                color = DevColor(vibrance = 10f, saturation = -6f),
+                grading = DevGrading(
+                    shadows = DevWheel(hue = 192f, sat = 18f, lum = -2f),
+                    highlights = DevWheel(hue = 36f, sat = 14f, lum = 2f),
+                ),
+                vignette = DevVignette(amount = -10f, feather = 65f),
+            ),
+        ),
+        FilmRecipe(
+            id = "tokyo_night",
+            name = "Tokyo Night",
+            category = "Cinema",
+            accentHex = 0xFF8C7AFF,
+            settings = DevelopSettings(
+                wb = DevWb(mode = "custom", temp = 5450f, tint = 4f),
+                light = DevLight(contrast = 14f, highlights = -22f, shadows = 18f, blacks = -6f),
+                color = DevColor(vibrance = 16f, saturation = -2f),
+                grading = DevGrading(
+                    shadows = DevWheel(hue = 225f, sat = 15f, lum = -2f),
+                    highlights = DevWheel(hue = 330f, sat = 9f, lum = 1f),
+                ),
+                vignette = DevVignette(amount = -8f, feather = 68f),
             ),
         ),
         FilmRecipe(
             id = "nordic_mist",
             name = "Nordic Mist",
-            category = "Mood",
+            category = "Cinema",
             accentHex = 0xFF8DB7D8,
             settings = DevelopSettings(
-                wb = DevWb(mode = "custom", temp = 5700f, tint = -4f),
-                light = DevLight(contrast = -6f, highlights = -16f, shadows = 22f, blacks = 8f),
-                color = DevColor(vibrance = -10f, saturation = -22f),
-                effects = DevEffects(dehaze = -10f, clarity = 6f),
+                wb = DevWb(mode = "custom", temp = 5850f, tint = -3f),
+                light = DevLight(contrast = -4f, highlights = -16f, shadows = 20f, blacks = 8f),
+                color = DevColor(vibrance = -8f, saturation = -18f),
+                effects = DevEffects(clarity = 4f),
+            ),
+        ),
+
+        // ── MONO (clean silver-gelatin tonal separation, zero harsh digital noise) ──
+        FilmRecipe(
+            id = "leica_mono",
+            name = "Leica Mono",
+            category = "Mono",
+            accentHex = 0xFFDDE2EC,
+            settings = DevelopSettings(
+                treatment = "bw",
+                light = DevLight(contrast = 16f, highlights = -16f, shadows = 14f, whites = 10f, blacks = -8f),
+                effects = DevEffects(clarity = 8f, texture = 5f),
             ),
         ),
         FilmRecipe(
-            id = "cyber_noir",
-            name = "Noir Teal",
-            category = "Cinema",
-            accentHex = 0xFF5ED4D4,
+            id = "acros_matte",
+            name = "Acros Fine",
+            category = "Mono",
+            accentHex = 0xFF9EA6B8,
             settings = DevelopSettings(
-                wb = DevWb(mode = "custom", temp = 5600f, tint = -6f),
-                light = DevLight(contrast = 30f, highlights = -22f, shadows = -14f, blacks = -18f),
-                color = DevColor(vibrance = 12f, saturation = -10f),
-                grading = DevGrading(
-                    shadows = DevWheel(hue = 190f, sat = 28f, lum = -6f),
-                    highlights = DevWheel(hue = 36f, sat = 18f, lum = 4f),
-                ),
-                vignette = DevVignette(amount = -22f),
+                treatment = "bw",
+                light = DevLight(contrast = 14f, highlights = -20f, shadows = 16f, blacks = 8f),
+                effects = DevEffects(clarity = 6f),
+                grain = DevGrain(amount = 4f, size = 16f, roughness = 25f),
+                vignette = DevVignette(amount = -8f, feather = 68f),
+            ),
+        ),
+        FilmRecipe(
+            id = "ilford_hp5",
+            name = "Ilford HP5",
+            category = "Mono",
+            accentHex = 0xFFC5CAD6,
+            settings = DevelopSettings(
+                treatment = "bw",
+                light = DevLight(contrast = 18f, highlights = -18f, shadows = 16f, whites = 8f, blacks = -6f),
+                effects = DevEffects(clarity = 8f, texture = 4f),
+                grain = DevGrain(amount = 6f, size = 18f, roughness = 30f),
             ),
         ),
         FilmRecipe(
             id = "archival_sepia",
             name = "Warm Silver",
-            category = "Monochrome",
+            category = "Mono",
             accentHex = 0xFFC7B299,
             settings = DevelopSettings(
                 treatment = "bw",
-                light = DevLight(contrast = 14f, highlights = -16f, shadows = 18f, blacks = 6f),
+                light = DevLight(contrast = 12f, highlights = -16f, shadows = 18f, blacks = 6f),
                 grading = DevGrading(
-                    midtones = DevWheel(hue = 38f, sat = 16f, lum = 0f),
+                    midtones = DevWheel(hue = 38f, sat = 13f, lum = 0f),
                 ),
-                grain = DevGrain(amount = 22f, size = 28f),
+                grain = DevGrain(amount = 4f, size = 18f, roughness = 26f),
             ),
         ),
     )
@@ -718,20 +939,20 @@ object BuiltInRecipes {
     /**
      * Applies a recipe cleanly without leaking previous recipe edits, preserving the photo's
      * spatial crop, geometry, optics, lens blur, local masks, and heal spots, scaled cleanly
-     * by `amountPct` (0..200).
+     * by `amountPct` (0..150) with soft highlight/grain protection so recipes never degrade quality.
      */
     fun applyRecipeCleanly(
         current: DevelopSettings,
         recipe: FilmRecipe,
         amountPct: Float = 100f,
     ): DevelopSettings {
-        val factor = (amountPct / 100f).coerceIn(0f, 2f)
+        val factor = (amountPct / 100f).coerceIn(0f, 1.5f)
         val p = recipe.settings
         fun s(v: Float) = ((v * factor) * 1000f).roundToInt() / 1000f
 
         return DevelopSettings(
             version = 2,
-            profile = DevProfile(id = recipe.id, amount = amountPct.coerceIn(0f, 200f)),
+            profile = DevProfile(id = recipe.id, amount = amountPct.coerceIn(0f, 150f)),
             treatment = p.treatment,
             wb = DevWb(
                 mode = p.wb.mode,
@@ -739,33 +960,33 @@ object BuiltInRecipes {
                 tint = s(p.wb.tint),
             ),
             light = DevLight(
-                exposure = s(p.light.exposure),
-                contrast = s(p.light.contrast),
-                highlights = s(p.light.highlights),
-                shadows = s(p.light.shadows),
-                whites = s(p.light.whites),
-                blacks = s(p.light.blacks),
+                exposure = s(p.light.exposure).coerceIn(-2f, 2f),
+                contrast = s(p.light.contrast).coerceIn(-45f, 45f),
+                highlights = s(p.light.highlights).coerceIn(-65f, 65f),
+                shadows = s(p.light.shadows).coerceIn(-65f, 65f),
+                whites = s(p.light.whites).coerceIn(-45f, 45f),
+                blacks = s(p.light.blacks).coerceIn(-45f, 45f),
             ),
             color = DevColor(
-                vibrance = s(p.color.vibrance),
-                saturation = s(p.color.saturation),
+                vibrance = s(p.color.vibrance).coerceIn(-45f, 45f),
+                saturation = s(p.color.saturation).coerceIn(-45f, 35f),
             ),
             effects = DevEffects(
-                texture = s(p.effects.texture),
-                clarity = s(p.effects.clarity),
-                dehaze = s(p.effects.dehaze),
+                texture = s(p.effects.texture).coerceIn(-30f, 30f),
+                clarity = s(p.effects.clarity).coerceIn(-30f, 30f),
+                dehaze = s(p.effects.dehaze).coerceIn(-20f, 20f),
             ),
             grading = DevGrading(
-                shadows = DevWheel(p.grading.shadows.hue, (p.grading.shadows.sat * factor).coerceIn(0f, 100f), (p.grading.shadows.lum * factor).coerceIn(-100f, 100f)),
-                midtones = DevWheel(p.grading.midtones.hue, (p.grading.midtones.sat * factor).coerceIn(0f, 100f), (p.grading.midtones.lum * factor).coerceIn(-100f, 100f)),
-                highlights = DevWheel(p.grading.highlights.hue, (p.grading.highlights.sat * factor).coerceIn(0f, 100f), (p.grading.highlights.lum * factor).coerceIn(-100f, 100f)),
-                global = DevWheel(p.grading.global.hue, (p.grading.global.sat * factor).coerceIn(0f, 100f), (p.grading.global.lum * factor).coerceIn(-100f, 100f)),
+                shadows = DevWheel(p.grading.shadows.hue, (p.grading.shadows.sat * factor).coerceIn(0f, 45f), (p.grading.shadows.lum * factor).coerceIn(-30f, 30f)),
+                midtones = DevWheel(p.grading.midtones.hue, (p.grading.midtones.sat * factor).coerceIn(0f, 45f), (p.grading.midtones.lum * factor).coerceIn(-30f, 30f)),
+                highlights = DevWheel(p.grading.highlights.hue, (p.grading.highlights.sat * factor).coerceIn(0f, 45f), (p.grading.highlights.lum * factor).coerceIn(-30f, 30f)),
+                global = DevWheel(p.grading.global.hue, (p.grading.global.sat * factor).coerceIn(0f, 45f), (p.grading.global.lum * factor).coerceIn(-30f, 30f)),
                 blending = p.grading.blending,
                 balance = p.grading.balance,
             ),
-            vignette = p.vignette.copy(amount = s(p.vignette.amount)),
-            grain = p.grain.copy(amount = s(p.grain.amount).coerceIn(0f, 100f)),
-            detail = p.detail.copy(sharpenAmount = s(p.detail.sharpenAmount).coerceIn(0f, 150f)),
+            vignette = p.vignette.copy(amount = s(p.vignette.amount).coerceIn(-30f, 30f)),
+            grain = p.grain.copy(amount = s(p.grain.amount).coerceIn(0f, 12f)),
+            detail = p.detail.copy(sharpenAmount = s(p.detail.sharpenAmount).coerceIn(0f, 60f)),
             lensBlur = current.lensBlur,
             optics = current.optics,
             geometry = current.geometry,
