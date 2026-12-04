@@ -1,9 +1,23 @@
 name: Release
+
+# Tag pushes publish a draft GitHub Release with all installers attached.
+# A manual dispatch builds the same installers from the selected ref but, by
+# default, only uploads them as workflow artifacts (no tag, no Release) so a
+# branch can be tested end to end.
 on:
   push:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Build only: upload installers as workflow artifacts instead of creating a draft release'
+        type: boolean
+        default: true
+
+env:
+  # True only for a manual dispatch with dry_run enabled (tags always publish).
+  DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
 
 jobs:
   release:
@@ -13,13 +27,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: 'macos-latest' 
+          - platform: 'macos-latest'
+            name: macos-arm64
             args: '--target aarch64-apple-darwin'
           - platform: 'macos-latest'
+            name: macos-x64
             args: '--target x86_64-apple-darwin'
           - platform: 'ubuntu-22.04'
+            name: linux-x64
             args: ''
           - platform: 'windows-latest'
+            name: windows-x64
             args: ''
 
     runs-on: ${{ matrix.platform }}
@@ -69,7 +87,9 @@ jobs:
       - name: install frontend dependencies
         run: npm install
 
-      - uses: tauri-apps/tauri-action@v0
+      - name: build & publish draft release
+        if: env.DRY_RUN != 'true'
+        uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -79,6 +99,29 @@ jobs:
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
+
+      # Dry run: same build, no release. tauri-action creates a release only when
+      # tagName/releaseName are set, so omit them and just build the bundles.
+      - name: build installers (dry run)
+        if: env.DRY_RUN == 'true'
+        uses: tauri-apps/tauri-action@v0
+        with:
+          args: ${{ matrix.args }}
+
+      - name: upload installers as artifacts (dry run)
+        if: env.DRY_RUN == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: galleria-${{ matrix.name }}
+          if-no-files-found: error
+          path: |
+            src-tauri/target/release/bundle/appimage/*.AppImage
+            src-tauri/target/release/bundle/deb/*.deb
+            src-tauri/target/release/bundle/rpm/*.rpm
+            src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/*/release/bundle/dmg/*.dmg
+            src-tauri/target/*/release/bundle/macos/*.app.tar.gz
 
       # The AppImage bundles Ubuntu 22.04's libwayland-*, which fails EGL display
       # creation against newer host Wayland/EGL stacks (e.g. Arch + Hyprland):
@@ -104,13 +147,17 @@ jobs:
           chmod +x appimagetool
           ARCH=x86_64 ./appimagetool --appimage-extract-and-run squashfs-root repacked.AppImage
           mv -f repacked.AppImage "$f"
-          gh release upload "${{ github.ref_name }}" "$f" --clobber
+          rm -rf squashfs-root appimagetool
+          # On a dry run there is no release; the artifact upload picks up "$f".
+          if [ "$DRY_RUN" != "true" ]; then
+            gh release upload "${{ github.ref_name }}" "$f" --clobber
+          fi
 
   # The Android app is a first-class target: build a signed release APK from the
-  # same tag and attach it to the same release. Desktop artifacts come from the
-  # matrix above (tauri-action). Skipped on workflow_dispatch (no tag).
+  # same tag and attach it to the same release. On a dry run it is built too and
+  # uploaded as an artifact. Skipped when there is no tag and no dry run.
   android:
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.dry_run)
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -187,7 +234,16 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: gradle assembleRelease --stacktrace
 
+      - name: Upload the APK as an artifact (dry run)
+        if: env.DRY_RUN == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: galleria-android-release-apk
+          if-no-files-found: error
+          path: android/app/build/outputs/apk/release/*.apk
+
       - name: Attach the APK to the release
+        if: env.DRY_RUN != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
