@@ -5,7 +5,6 @@ import com.galleria.android.ui.darkroom.DialMath
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import kotlin.math.abs
 
 class DialMathTest {
 
@@ -89,61 +88,5 @@ class DialMathTest {
         assertEquals(1f, center.heightScale, 0.001f)
         assertTrue(mid.alpha in 0.4f..0.85f)
         assertTrue(edge.alpha < 0.05f)
-    }
-
-    @Test
-    fun fastSwipeAppliesHeavyInverseVelocityDampingAndNeverRocketsToMax() {
-        val slowDelta = DialMath.computeWeightedDragDelta(
-            dragAmountPx = -20f,
-            dragSpeedPxPerSec = 100f,
-            totalRulerPx = 700f,
-            span = 200f,
-            totalTicks = 60,
-        )
-        val fastDelta = DialMath.computeWeightedDragDelta(
-            dragAmountPx = -20f,
-            dragSpeedPxPerSec = 2400f,
-            totalRulerPx = 700f,
-            span = 200f,
-            totalTicks = 60,
-        )
-        // Moving fast must resist and move MUCH slower per pixel than deliberate slow drags
-        assertTrue("Fast drag must be heavily damped relative to slow drag", fastDelta < slowDelta * 0.35f)
-        assertTrue("Fast drag must stay positive for leftward swipe", fastDelta > 0f)
-
-        // Even an extreme single-frame 500px swipe is capped <= 1.5 ticks (<= 5.0 out of 200 span)
-        val extremeDelta = DialMath.computeWeightedDragDelta(
-            dragAmountPx = -500f,
-            dragSpeedPxPerSec = 5000f,
-            totalRulerPx = 700f,
-            span = 200f,
-            totalTicks = 60,
-        )
-        val tickSpan = 200f / 60f
-        assertTrue("Extreme swipe frame must never exceed 1.5 ticks", extremeDelta <= tickSpan * 1.51f)
-    }
-
-    @Test
-    fun weightedFlingVelocityCapsGlideDistanceToGentleFewTicks() {
-        val friction = 7.2f
-        val vHard = DialMath.computeWeightedFlingVelocity(
-            vxPxPerSec = -8000f,
-            span = 200f,
-            totalTicks = 60,
-            frictionMultiplier = friction,
-        )
-        val approxGlideDistance = abs(vHard) / (4.2f * friction)
-        val tickSpan = 200f / 60f
-        assertTrue("Hard flick glide must stay gently capped under 5 ticks", approxGlideDistance <= tickSpan * 5f)
-        assertTrue("Hard flick must still have tactile momentum > 2 ticks", approxGlideDistance >= tickSpan * 2f)
-    }
-
-    @Test
-    fun snapToTickLocksOntoExactDiscreteTicksAndDefault() {
-        val snappedHome = DialMath.snapToTick(0.8f, -100f, 100f, 0f, 60)
-        assertEquals(0f, snappedHome, 0.001f)
-
-        val snappedTick = DialMath.snapToTick(11.1f, -100f, 100f, 0f, 100)
-        assertEquals(12f, snappedTick, 0.001f)
     }
 }

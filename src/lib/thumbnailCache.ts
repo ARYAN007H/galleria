@@ -5,8 +5,8 @@
  */
 import { LRUCache } from './lruCache'
 
-/** Max thumbnail URL strings kept cached in memory (~500 KB for 4,000 entries) */
-const THUMB_CACHE_SIZE = 4000
+/** Max thumbnails kept cached in memory */
+const THUMB_CACHE_SIZE = 600
 
 /** Shared LRU instance — import this from any component */
 export const thumbnailLRU = new LRUCache<string, string>(THUMB_CACHE_SIZE)

@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Shuffle
@@ -32,13 +31,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -81,10 +77,6 @@ fun StoryboardsScreen(
     var paper by remember { mutableStateOf(PaperSwatch.ALL[1]) } // Warm Cotton default
     var colophonTitle by remember { mutableStateOf("Issue 01 — Field Notes") }
     var colophonSubtitle by remember { mutableStateOf("GALLERIA ARCHIVE") }
-    var marginFrac by remember { mutableFloatStateOf(0.045f) }
-    var gutterFrac by remember { mutableFloatStateOf(0.018f) }
-    var cornerRadius by remember { mutableFloatStateOf(0f) }
-    var activeDeckTab by remember { mutableIntStateOf(0) } // 0 = Layout & Slots, 1 = Borders & Text
     var slotUris by remember(photos, template) {
         mutableStateOf(
             List(template.slotCount) { idx -> photos.getOrNull(idx)?.uriString },
@@ -93,7 +85,7 @@ fun StoryboardsScreen(
     var pickingSlot by remember { mutableIntStateOf(-1) }
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
-    LaunchedEffect(template, slotUris, paper, colophonTitle, colophonSubtitle, marginFrac, gutterFrac, cornerRadius) {
+    LaunchedEffect(template, slotUris, paper, colophonTitle, colophonSubtitle) {
         val bitmaps = slotUris.map { uri ->
             if (uri != null) mediaRepo.decodeSampledBitmap(uri, 720) else null
         }
@@ -106,9 +98,6 @@ fun StoryboardsScreen(
                 colophonTitle = colophonTitle,
                 colophonSubtitle = colophonSubtitle,
                 scaleFactor = 0.45f,
-                marginFrac = marginFrac,
-                gutterFrac = gutterFrac,
-                cornerRadius = cornerRadius,
             )
         }
     }
@@ -169,9 +158,6 @@ fun StoryboardsScreen(
                                         colophonTitle = colophonTitle,
                                         colophonSubtitle = colophonSubtitle,
                                         scaleFactor = 1f,
-                                        marginFrac = marginFrac,
-                                        gutterFrac = gutterFrac,
-                                        cornerRadius = cornerRadius,
                                     )
                                 }
                                 if (template.carouselSlices > 1) {
@@ -234,193 +220,111 @@ fun StoryboardsScreen(
             }
         }
 
-        // Thumb-first Storyboard Deck (Layout & Slots | Borders & Text)
+        // Thumb-first Storyboard Deck
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                 .background(tokens.bgElevated)
                 .border(1.dp, tokens.borderSubtle, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                .padding(top = 12.dp, bottom = 8.dp),
+                .padding(vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            // Template selector
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                StoryboardTemplate.entries.forEach { item ->
+                    val selected = item == template
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(if (selected) tokens.accentSubtle else tokens.bgSurface)
+                            .border(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) tokens.accent else tokens.borderSubtle,
+                                shape = RoundedCornerShape(16.dp),
+                            )
+                            .clickable { template = item }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Text(item.label, style = MaterialTheme.typography.labelMedium, color = if (selected) tokens.accent else tokens.textPrimary)
+                    }
+                }
+            }
+
+            // Slot assignment strip + Paper swatches
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                listOf("Layout & Slots", "Borders & Text").forEachIndexed { idx, label ->
-                    val sel = activeDeckTab == idx
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(34.dp)
-                            .clip(RoundedCornerShape(17.dp))
-                            .background(if (sel) tokens.accentSubtle else tokens.bgSurface)
-                            .border(
-                                width = if (sel) 1.dp else 0.dp,
-                                color = if (sel) tokens.accent else Color.Transparent,
-                                shape = RoundedCornerShape(17.dp),
-                            )
-                            .clickable { activeDeckTab = idx },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (sel) tokens.accent else tokens.textSecondary,
-                            maxLines = 1,
-                            softWrap = false,
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    slotUris.forEachIndexed { idx, uri ->
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(tokens.bgSurface)
+                                .border(1.dp, tokens.borderDefault, RoundedCornerShape(10.dp))
+                                .clickable { pickingSlot = idx },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (uri != null) {
+                                AsyncImage(
+                                    model = uri,
+                                    contentDescription = "Slot ${idx + 1}",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                Text("+${idx + 1}", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.width(10.dp))
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PaperSwatch.ALL.take(4).forEach { sw ->
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(Color(sw.bgColor))
+                                .border(
+                                    width = if (paper.id == sw.id) 2.dp else 1.dp,
+                                    color = if (paper.id == sw.id) tokens.accent else tokens.borderDefault,
+                                    shape = CircleShape,
+                                )
+                                .clickable { paper = sw },
                         )
                     }
                 }
             }
 
-            Column(
+            // Editorial Colophon caption
+            OutlinedTextField(
+                value = colophonTitle,
+                onValueChange = { colophonTitle = it.take(54) },
+                label = { Text("Editorial title") },
+                singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(198.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                if (activeDeckTab == 0) {
-                    // Template selector
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        StoryboardTemplate.entries.forEach { item ->
-                            val selected = item == template
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(if (selected) tokens.accentSubtle else tokens.bgSurface)
-                                    .border(
-                                        width = if (selected) 1.5.dp else 1.dp,
-                                        color = if (selected) tokens.accent else tokens.borderSubtle,
-                                        shape = RoundedCornerShape(16.dp),
-                                    )
-                                    .clickable { template = item }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                            ) {
-                                Text(
-                                    text = item.label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (selected) tokens.accent else tokens.textPrimary,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-                        }
-                    }
-
-                    // Slot assignment strip + Paper swatches
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            slotUris.forEachIndexed { idx, uri ->
-                                Box(
-                                    modifier = Modifier
-                                        .size(50.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(tokens.bgSurface)
-                                        .border(1.dp, tokens.borderDefault, RoundedCornerShape(10.dp))
-                                        .clickable { pickingSlot = idx },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    if (uri != null) {
-                                        AsyncImage(
-                                            model = uri,
-                                            contentDescription = "Slot ${idx + 1}",
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize(),
-                                        )
-                                    } else {
-                                        Text("+${idx + 1}", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
-                                    }
-                                }
-                            }
-                        }
-
-                        Spacer(Modifier.width(10.dp))
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            PaperSwatch.ALL.forEach { sw ->
-                                Box(
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(sw.bgColor))
-                                        .border(
-                                            width = if (paper.id == sw.id) 2.dp else 1.dp,
-                                            color = if (paper.id == sw.id) tokens.accent else tokens.borderDefault,
-                                            shape = CircleShape,
-                                        )
-                                        .clickable { paper = sw },
-                                )
-                            }
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = colophonTitle,
-                        onValueChange = { colophonTitle = it.take(54) },
-                        label = { Text("Editorial title") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                    )
-                } else {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        StoryboardSliderRow(
-                            label = "Outer Border",
-                            valueText = String.format(java.util.Locale.US, "%.1f%%", marginFrac * 100f),
-                            value = marginFrac,
-                            valueRange = 0f..0.12f,
-                            onValueChange = { marginFrac = it },
-                        )
-                        StoryboardSliderRow(
-                            label = "Gutter Gap",
-                            valueText = String.format(java.util.Locale.US, "%.1f%%", gutterFrac * 100f),
-                            value = gutterFrac,
-                            valueRange = 0f..0.05f,
-                            onValueChange = { gutterFrac = it },
-                        )
-                        StoryboardSliderRow(
-                            label = "Photo Corners",
-                            valueText = "${cornerRadius.toInt()} px",
-                            value = cornerRadius,
-                            valueRange = 0f..40f,
-                            onValueChange = { cornerRadius = it },
-                        )
-                        OutlinedTextField(
-                            value = colophonSubtitle,
-                            onValueChange = { colophonSubtitle = it.take(40) },
-                            label = { Text("Edition / Subtitle") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-            }
+                    .padding(horizontal = 16.dp),
+            )
         }
     }
 
@@ -464,43 +368,5 @@ fun StoryboardsScreen(
                 Spacer(Modifier.height(10.dp))
             }
         }
-    }
-}
-
-@Composable
-private fun StoryboardSliderRow(
-    label: String,
-    valueText: String,
-    value: Float,
-    valueRange: ClosedFloatingPointRange<Float>,
-    onValueChange: (Float) -> Unit,
-) {
-    val tokens = LocalGalleriaTokens.current
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(text = label, style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
-            Text(
-                text = valueText,
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = GalleriaMonoFont),
-                color = tokens.textPrimary,
-            )
-        }
-        Slider(
-            value = value.coerceIn(valueRange.start, valueRange.endInclusive),
-            onValueChange = onValueChange,
-            valueRange = valueRange,
-            colors = SliderDefaults.colors(
-                thumbColor = tokens.accent,
-                activeTrackColor = tokens.accent,
-                inactiveTrackColor = tokens.borderDefault,
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(28.dp),
-        )
     }
 }

@@ -39,7 +39,6 @@ export interface StoryboardConfig {
     inkColor: string;
     gapPct: number;     // 0..8
     marginPct: number;  // 2..14
-    cornerRadius?: number; // 0..32
     showHeader: boolean;
     showFrameNumbers: boolean;
 }
@@ -112,7 +111,6 @@ export const defaultStoryboardConfig: StoryboardConfig = {
     inkColor: '#18181B',
     gapPct: 2.2,
     marginPct: 6.5,
-    cornerRadius: 0,
     showHeader: true,
     showFrameNumbers: true,
 };
@@ -326,30 +324,14 @@ export function renderStoryboardCanvas(
     ctx.restore();
 
     // Render photo slots
-    const cornerR = Math.max(0, Math.min(32, config.cornerRadius ?? 0)) * scale;
     for (const slot of layout.slots) {
         const img = slotImages[slot.index] ?? null;
         if (img) {
-            if (cornerR > 0) {
-                ctx.save();
-                ctx.beginPath();
-                ctx.roundRect(slot.x, slot.y, slot.width, slot.height, cornerR);
-                ctx.clip();
-                drawCoverImage(ctx, img, slot.x, slot.y, slot.width, slot.height, slotTransforms?.[slot.index]);
-                ctx.restore();
-            } else {
-                drawCoverImage(ctx, img, slot.x, slot.y, slot.width, slot.height, slotTransforms?.[slot.index]);
-            }
+            drawCoverImage(ctx, img, slot.x, slot.y, slot.width, slot.height, slotTransforms?.[slot.index]);
         } else {
             ctx.save();
             ctx.fillStyle = isContact ? '#1C1D22' : 'rgba(0,0,0,0.06)';
-            if (cornerR > 0) {
-                ctx.beginPath();
-                ctx.roundRect(slot.x, slot.y, slot.width, slot.height, cornerR);
-                ctx.fill();
-            } else {
-                ctx.fillRect(slot.x, slot.y, slot.width, slot.height);
-            }
+            ctx.fillRect(slot.x, slot.y, slot.width, slot.height);
             ctx.fillStyle = ink;
             ctx.globalAlpha = 0.35;
             ctx.textAlign = 'center';
@@ -364,13 +346,7 @@ export function renderStoryboardCanvas(
         ctx.strokeStyle = ink;
         ctx.globalAlpha = isContact ? 0.25 : 0.12;
         ctx.lineWidth = Math.max(1, scale);
-        if (cornerR > 0) {
-            ctx.beginPath();
-            ctx.roundRect(slot.x, slot.y, slot.width, slot.height, cornerR);
-            ctx.stroke();
-        } else {
-            ctx.strokeRect(slot.x, slot.y, slot.width, slot.height);
-        }
+        ctx.strokeRect(slot.x, slot.y, slot.width, slot.height);
         ctx.restore();
 
         if (config.showFrameNumbers && slot.frameLabel) {

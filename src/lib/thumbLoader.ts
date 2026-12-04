@@ -183,69 +183,11 @@ export function createThumbQueue(opts: ThumbQueueOptions) {
 }
 
 let defaultQueue: ReturnType<typeof createThumbQueue> | null = null;
-let cachedIpcMod: typeof import('./stores/ipc') | null = null;
-
-async function loadIpcMod() {
-    if (!cachedIpcMod) {
-        cachedIpcMod = await import('./stores/ipc');
-    }
-    return cachedIpcMod;
-}
-
-// Micro-batch coalescer: collects thumbnail misses arriving within a 10ms frame
-// window and resolves them via a single `get_thumbnail_paths_batch` IPC call.
-interface BatchWaiter {
-    sourcePath: string;
-    resolve: (url: string) => void;
-}
-let pendingBatch: BatchWaiter[] = [];
-let batchTimer: ReturnType<typeof setTimeout> | null = null;
-
-function flushThumbBatch() {
-    batchTimer = null;
-    if (pendingBatch.length === 0) return;
-    const chunk = pendingBatch.splice(0, 24);
-    if (pendingBatch.length > 0) {
-        batchTimer = setTimeout(flushThumbBatch, 8);
-    }
-
-    const uniquePaths = Array.from(new Set(chunk.map((item) => item.sourcePath)));
-    loadIpcMod()
-        .then(async (ipc) => {
-            if (!ipc.isTauri) {
-                for (const item of chunk) {
-                    item.resolve(ipc.convertFileSource(item.sourcePath));
-                }
-                return;
-            }
-            const map = await ipc.getThumbnailsBatch(uniquePaths);
-            for (const item of chunk) {
-                const diskPath = map[item.sourcePath];
-                item.resolve(diskPath ? ipc.convertFileSource(diskPath) : '');
-            }
-        })
-        .catch(() => {
-            for (const item of chunk) item.resolve('');
-        });
-}
-
-function enqueueBatchedFetch(sourcePath: string): Promise<string> {
-    return new Promise((resolve) => {
-        pendingBatch.push({ sourcePath, resolve });
-        if (pendingBatch.length >= 24) {
-            if (batchTimer) clearTimeout(batchTimer);
-            flushThumbBatch();
-        } else if (!batchTimer) {
-            batchTimer = setTimeout(flushThumbBatch, 10);
-        }
-    });
-}
 
 /**
  * Request a cached, concurrency-bounded thumbnail URL for any photo path.
  * In browser mode or for blob/data URLs, returns the direct URL immediately.
- * In Tauri mode, coalesces viewport misses into batched `get_thumbnail_paths_batch`
- * IPC calls and converts results to asset URLs.
+ * In Tauri mode, calls `get_thumbnail_path` and converts to an asset URL.
  * On transient thumbnail generation failures, returns `''` so the LRU cache is
  * never permanently polluted with a 12-50MB full-resolution original; callers
  * (such as `GridImage.svelte`) handle per-mount fallback to the original.
@@ -262,9 +204,20 @@ export function requestThumbnail(photoPath: string): ThumbHandle {
 
     if (!defaultQueue) {
         defaultQueue = createThumbQueue({
-            maxConcurrency: 12,
+            maxConcurrency: 5,
             cache: thumbnailLRU,
-            fetcher: (sourcePath: string) => enqueueBatchedFetch(sourcePath),
+            fetcher: async (sourcePath: string) => {
+                const { isTauri, getThumbnail, convertFileSource } = await import('./stores/ipc');
+                if (!isTauri) {
+                    return convertFileSource(sourcePath);
+                }
+                const thumbDiskPath = await getThumbnail(sourcePath);
+                if (thumbDiskPath) {
+                    return convertFileSource(thumbDiskPath);
+                }
+                // Return empty string so thumbnailLRU does not pin a full-res original permanently
+                return '';
+            },
         });
     }
 

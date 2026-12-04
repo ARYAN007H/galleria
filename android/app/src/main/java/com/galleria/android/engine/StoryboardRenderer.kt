@@ -4,13 +4,11 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import androidx.compose.runtime.Immutable
 import java.io.ByteArrayOutputStream
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 enum class StoryboardTemplate(
@@ -143,9 +141,6 @@ object StoryboardRenderer {
         colophonTitle: String,
         colophonSubtitle: String,
         scaleFactor: Float = 1f,
-        marginFrac: Float = 0.045f,
-        gutterFrac: Float = 0.018f,
-        cornerRadius: Float = 0f,
     ): Bitmap {
         val w = (template.canvasWidth * scaleFactor).roundToInt().coerceAtLeast(320)
         val h = (template.canvasHeight * scaleFactor).roundToInt().coerceAtLeast(240)
@@ -153,12 +148,11 @@ object StoryboardRenderer {
         val canvas = Canvas(out)
         canvas.drawColor(paper.bgColor)
 
-        val slots = StoryboardLayoutMath.computeSlots(template, marginFrac = marginFrac, gutterFrac = gutterFrac)
+        val slots = StoryboardLayoutMath.computeSlots(template)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         val placeholderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = (paper.inkColor and 0x00FFFFFF) or 0x16000000
         }
-        val radiusFrac = (cornerRadius.coerceIn(0f, 40f) / 100f) * 0.22f
 
         slots.forEach { slot ->
             val rect = RectF(
@@ -167,14 +161,9 @@ object StoryboardRenderer {
                 (slot.x + slot.width) * w,
                 (slot.y + slot.height) * h,
             )
-            val cornerPx = radiusFrac * min(rect.width(), rect.height())
             val bmp = slotBitmaps.getOrNull(slot.index)
             if (bmp == null) {
-                if (cornerPx > 0.5f) {
-                    canvas.drawRoundRect(rect, cornerPx, cornerPx, placeholderPaint)
-                } else {
-                    canvas.drawRect(rect, placeholderPaint)
-                }
+                canvas.drawRect(rect, placeholderPaint)
             } else {
                 val off = slotOffsets[slot.index] ?: SlotCropOffset()
                 val baseScale = max(rect.width() / bmp.width.toFloat(), rect.height() / bmp.height.toFloat())
@@ -189,12 +178,7 @@ object StoryboardRenderer {
                     postTranslate(dx, dy)
                 }
                 canvas.save()
-                if (cornerPx > 0.5f) {
-                    val path = Path().apply { addRoundRect(rect, cornerPx, cornerPx, Path.Direction.CW) }
-                    canvas.clipPath(path)
-                } else {
-                    canvas.clipRect(rect)
-                }
+                canvas.clipRect(rect)
                 canvas.drawBitmap(bmp, matrix, paint)
                 canvas.restore()
             }

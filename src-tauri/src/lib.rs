@@ -28,7 +28,6 @@ pub fn run() {
             commands::get_photos,
             commands::search_photos,
             commands::get_thumbnail_path,
-            commands::get_thumbnail_paths_batch,
             commands::get_index_progress,
             commands::get_current_library_path,
             commands::scan_default_directories,

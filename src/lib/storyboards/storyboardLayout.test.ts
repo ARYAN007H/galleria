@@ -44,21 +44,4 @@ describe('Editorial Storyboard slot layout engine', () => {
         assert.ok(res.slots[0].width > res.slots[1].width);
         assert.ok(res.slots[0].height > res.slots[1].height);
     });
-
-    it('adjusts outer margin and gutter gap cleanly and defaults cornerRadius to 0', () => {
-        assert.equal(defaultStoryboardConfig.cornerRadius, 0);
-
-        const tight = computeStoryboardSlots(
-            { ...defaultStoryboardConfig, template: 'diptych-h', marginPct: 2, gapPct: 0.5 },
-            1920,
-        );
-        const airy = computeStoryboardSlots(
-            { ...defaultStoryboardConfig, template: 'diptych-h', marginPct: 12, gapPct: 5 },
-            1920,
-        );
-        assert.ok(airy.slots[0].x > tight.slots[0].x, 'Larger marginPct should push slots inward');
-        const tightGap = tight.slots[1].x - (tight.slots[0].x + tight.slots[0].width);
-        const airyGap = airy.slots[1].x - (airy.slots[0].x + airy.slots[0].width);
-        assert.ok(airyGap > tightGap, 'Larger gapPct should widen slot gutter');
-    });
 });

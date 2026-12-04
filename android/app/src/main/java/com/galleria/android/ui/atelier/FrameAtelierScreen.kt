@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -42,8 +41,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -94,7 +92,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
-import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -307,15 +304,15 @@ fun FrameAtelierScreen(
             }
         }
 
-        // Thumb-friendly bottom control deck (Templates / Borders / EXIF / Watermark)
+        // Thumb-friendly bottom control deck
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                 .background(tokens.bgElevated)
                 .border(1.dp, tokens.borderSubtle, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                .padding(top = 12.dp, bottom = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             // Section tabs
             Row(
@@ -324,25 +321,20 @@ fun FrameAtelierScreen(
                     .padding(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                listOf("Templates", "Borders", "EXIF", "Watermark").forEachIndexed { idx, label ->
+                listOf("Templates", "Paper", "EXIF", "Sign").forEachIndexed { idx, label ->
                     val selected = activeDeckTab == idx
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(34.dp)
-                            .clip(RoundedCornerShape(17.dp))
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(18.dp))
                             .background(if (selected) tokens.accentSubtle else tokens.bgSurface)
-                            .border(
-                                width = if (selected) 1.dp else 0.dp,
-                                color = if (selected) tokens.accent else Color.Transparent,
-                                shape = RoundedCornerShape(17.dp),
-                            )
                             .clickable { activeDeckTab = idx },
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = label,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelMedium,
                             color = if (selected) tokens.accent else tokens.textSecondary,
                             maxLines = 1,
                             softWrap = false,
@@ -351,99 +343,60 @@ fun FrameAtelierScreen(
                 }
             }
 
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(216.dp)
-                    .verticalScroll(rememberScrollState())
-                    .padding(bottom = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                when (activeDeckTab) {
-                    0 -> {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            FrameTemplate.entries.forEach { tpl ->
-                                val selected = config.template == tpl
-                                Column(
-                                    modifier = Modifier
-                                        .width(136.dp)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(if (selected) tokens.accentSubtle else tokens.bgSurface)
-                                        .border(
-                                            width = if (selected) 1.5.dp else 1.dp,
-                                            color = if (selected) tokens.accent else tokens.borderSubtle,
-                                            shape = RoundedCornerShape(14.dp),
-                                        )
-                                        .clickable { config = config.copy(template = tpl) }
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                ) {
-                                    Text(
-                                        text = tpl.label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (selected) tokens.accent else tokens.textPrimary,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
+            when (activeDeckTab) {
+                0 -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        FrameTemplate.entries.forEach { tpl ->
+                            val selected = config.template == tpl
+                            Column(
+                                modifier = Modifier
+                                    .width(116.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (selected) tokens.accentSubtle else tokens.bgSurface)
+                                    .border(
+                                        width = if (selected) 1.5.dp else 1.dp,
+                                        color = if (selected) tokens.accent else tokens.borderSubtle,
+                                        shape = RoundedCornerShape(14.dp),
                                     )
-                                    Spacer(Modifier.height(3.dp))
-                                    Text(
-                                        text = tpl.subtitle,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = tokens.textSecondary,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-
-                        // Quick Output Aspect Ratio Lock right beneath Templates
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "ASPECT",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = GalleriaMonoFont),
-                                color = tokens.textTertiary,
-                            )
-                            FrameAspect.entries.forEach { aspect ->
-                                AtelierChip(
-                                    label = aspect.label,
-                                    selected = config.aspect == aspect,
-                                    onClick = { config = config.copy(aspect = aspect) },
+                                    .clickable { config = config.copy(template = tpl) }
+                                    .padding(10.dp),
+                            ) {
+                                Text(
+                                    text = tpl.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (selected) tokens.accent else tokens.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = tpl.subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.textSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
-
-                        // Quick Paper Swatches
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "PAPER",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = GalleriaMonoFont),
-                                color = tokens.textTertiary,
-                            )
+                    }
+                }
+                1 -> {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                             PaperSwatch.ALL.forEach { swatch ->
                                 val selected = config.paper.id == swatch.id
                                 Box(
                                     modifier = Modifier
-                                        .size(28.dp)
+                                        .size(34.dp)
                                         .clip(CircleShape)
                                         .background(Color(swatch.bgColor))
                                         .border(
@@ -455,308 +408,96 @@ fun FrameAtelierScreen(
                                 )
                             }
                         }
-                    }
-
-                    1 -> {
-                        // Full Borders, Mat, Corners, Keyline & Drop Shadow Controls
-                        Column(
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    PaperSwatch.ALL.forEach { swatch ->
-                                        val selected = config.paper.id == swatch.id
-                                        Box(
-                                            modifier = Modifier
-                                                .size(26.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(swatch.bgColor))
-                                                .border(
-                                                    width = if (selected) 2.2.dp else 1.dp,
-                                                    color = if (selected) tokens.accent else tokens.borderDefault,
-                                                    shape = CircleShape,
-                                                )
-                                                .clickable { config = config.copy(paper = swatch) },
-                                        )
-                                    }
-                                }
-                                TextButton(
-                                    onClick = {
-                                        config = config.copy(
-                                            paddingScale = 1.0f,
-                                            bottomChinScale = 1.0f,
-                                            photoCornerRadius = 0f,
-                                            innerBorderWidth = 0f,
-                                            shadowStrength = 24f,
-                                        )
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FrameAspect.entries.forEach { aspect ->
+                                val selected = config.aspect == aspect
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(if (selected) tokens.accentSubtle else tokens.bgSurface)
+                                        .clickable { config = config.copy(aspect = aspect) }
+                                        .padding(horizontal = 12.dp, vertical = 7.dp),
                                 ) {
-                                    Text("Reset", style = MaterialTheme.typography.labelSmall, color = tokens.accent)
+                                    Text(aspect.label, style = MaterialTheme.typography.labelMedium, color = if (selected) tokens.accent else tokens.textSecondary)
                                 }
                             }
-
-                            AtelierSliderRow(
-                                label = "Border Width",
-                                valueText = "${(config.paddingScale * 100f).roundToInt()}%",
-                                value = config.paddingScale,
-                                valueRange = 0f..2.0f,
-                                onValueChange = { config = config.copy(paddingScale = it) },
-                            )
-                            AtelierSliderRow(
-                                label = "Bottom Chin",
-                                valueText = "${(config.bottomChinScale * 100f).roundToInt()}%",
-                                value = config.bottomChinScale,
-                                valueRange = 0.2f..2.0f,
-                                onValueChange = { config = config.copy(bottomChinScale = it) },
-                            )
-                            AtelierSliderRow(
-                                label = "Photo Corners",
-                                valueText = "${config.photoCornerRadius.roundToInt()} px",
-                                value = config.photoCornerRadius,
-                                valueRange = 0f..48f,
-                                onValueChange = { config = config.copy(photoCornerRadius = it) },
-                            )
-                            AtelierSliderRow(
-                                label = "Inner Keyline",
-                                valueText = "${config.innerBorderWidth.roundToInt()} px",
-                                value = config.innerBorderWidth,
-                                valueRange = 0f..12f,
-                                onValueChange = { config = config.copy(innerBorderWidth = it) },
-                            )
-                            AtelierSliderRow(
-                                label = "Drop Shadow",
-                                valueText = "${config.shadowStrength.roundToInt()}%",
-                                value = config.shadowStrength,
-                                valueRange = 0f..100f,
-                                onValueChange = { config = config.copy(shadowStrength = it) },
-                            )
                         }
                     }
-
-                    2 -> {
-                        // EXIF & Editorial Typography Controls
-                        Column(
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                }
+                2 -> {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                            ) {
-                                AtelierChip("Camera", config.showCamera) {
-                                    config = config.copy(showCamera = !config.showCamera)
-                                }
-                                AtelierChip("Exposure", config.showExposure) {
-                                    config = config.copy(showExposure = !config.showExposure)
-                                }
-                                AtelierChip("Date", config.showDate) {
-                                    config = config.copy(showDate = !config.showDate)
-                                }
-                                AtelierChip("Brand Dot", config.showBrandBadge) {
-                                    config = config.copy(showBrandBadge = !config.showBrandBadge)
-                                }
-                            }
-
-                            AtelierSliderRow(
-                                label = "EXIF Font Size",
-                                valueText = "${(config.exifFontScale * 100f).roundToInt()}%",
-                                value = config.exifFontScale,
-                                valueRange = 0.7f..1.5f,
-                                onValueChange = { config = config.copy(exifFontScale = it) },
-                            )
-
+                            Text("Camera Model", style = MaterialTheme.typography.bodySmall, color = tokens.textPrimary)
+                            Switch(checked = config.showCamera, onCheckedChange = { config = config.copy(showCamera = it) })
+                            Text("Exposure", style = MaterialTheme.typography.bodySmall, color = tokens.textPrimary)
+                            Switch(checked = config.showExposure, onCheckedChange = { config = config.copy(showExposure = it) })
+                        }
+                        OutlinedTextField(
+                            value = config.customCaption,
+                            onValueChange = { config = config.copy(customCaption = it.take(64)) },
+                            label = { Text("Custom title / gallery caption") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+                else -> {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             OutlinedTextField(
-                                value = config.customCaption,
-                                onValueChange = { config = config.copy(customCaption = it.take(64)) },
-                                label = { Text("Custom title / gallery caption") },
+                                value = watermarkInput,
+                                onValueChange = { watermarkInput = it.take(36) },
+                                label = { Text("Watermark text") },
                                 singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.weight(1f),
                             )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            IconButton(
+                                onClick = {
+                                    if (watermarkInput.isNotBlank()) {
+                                        val layer = WatermarkLayer(
+                                            id = UUID.randomUUID().toString(),
+                                            text = watermarkInput.trim(),
+                                            useDarkInk = config.paper.id in listOf("white", "cotton", "cream"),
+                                        )
+                                        activeWatermarkId = layer.id
+                                        config = config.copy(watermarks = config.watermarks + layer)
+                                    }
+                                },
                             ) {
-                                OutlinedTextField(
-                                    value = config.customCameraLabel,
-                                    onValueChange = { config = config.copy(customCameraLabel = it.take(32)) },
-                                    label = { Text("Camera override") },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                OutlinedTextField(
-                                    value = config.customSpecsLabel,
-                                    onValueChange = { config = config.copy(customSpecsLabel = it.take(40)) },
-                                    label = { Text("Specs override") },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f),
-                                )
+                                Icon(Icons.Rounded.Add, contentDescription = "Add watermark", tint = tokens.accent)
+                            }
+                            IconButton(onClick = { showSignaturePad = true }) {
+                                Icon(Icons.Rounded.Draw, contentDescription = "Handwritten signature", tint = tokens.accent)
+                            }
+                            if (config.watermarks.isNotEmpty()) {
+                                IconButton(onClick = {
+                                    config = config.copy(watermarks = emptyList())
+                                    activeWatermarkId = null
+                                }) {
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Clear watermarks", tint = tokens.danger)
+                                }
                             }
                         }
-                    }
-
-                    else -> {
-                        // Full Watermark & Signature Styling Studio
-                        val activeWm = config.watermarks.firstOrNull { it.id == activeWatermarkId }
-                            ?: config.watermarks.lastOrNull()
-
-                        fun updateActiveWm(transform: (WatermarkLayer) -> WatermarkLayer) {
-                            val targetId = activeWm?.id ?: return
-                            config = config.copy(
-                                watermarks = config.watermarks.map { if (it.id == targetId) transform(it) else it },
-                            )
-                        }
-
-                        Column(
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                OutlinedTextField(
-                                    value = watermarkInput,
-                                    onValueChange = { watermarkInput = it.take(36) },
-                                    label = { Text("Watermark text") },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                IconButton(
-                                    onClick = {
-                                        if (watermarkInput.isNotBlank()) {
-                                            val layer = WatermarkLayer(
-                                                id = UUID.randomUUID().toString(),
-                                                text = watermarkInput.trim(),
-                                                fontStyle = "sans",
-                                                inkMode = "auto",
-                                                useDarkInk = config.paper.id in listOf("white", "cotton", "cream"),
-                                            )
-                                            activeWatermarkId = layer.id
-                                            config = config.copy(watermarks = config.watermarks + layer)
-                                        }
-                                    },
-                                ) {
-                                    Icon(Icons.Rounded.Add, contentDescription = "Add watermark", tint = tokens.accent)
-                                }
-                                IconButton(onClick = { showSignaturePad = true }) {
-                                    Icon(Icons.Rounded.Draw, contentDescription = "Handwritten signature", tint = tokens.accent)
-                                }
-                                if (config.watermarks.isNotEmpty()) {
-                                    IconButton(onClick = {
-                                        config = config.copy(watermarks = emptyList())
-                                        activeWatermarkId = null
-                                    }) {
-                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Clear watermarks", tint = tokens.danger)
-                                    }
-                                }
-                            }
-
-                            if (activeWm == null) {
-                                Text(
-                                    text = "Add text or draw a handwritten signature, then adjust size, opacity, font, ink, or drag directly on the print.",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = tokens.textSecondary,
-                                )
-                            } else {
-                                // Active layers strip
-                                if (config.watermarks.size > 1) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        config.watermarks.forEachIndexed { idx, layer ->
-                                            val name = if (layer.isSignature) "Signature ${idx + 1}" else layer.text.take(14)
-                                            AtelierChip(name, layer.id == activeWm.id) {
-                                                activeWatermarkId = layer.id
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // Quick Position Anchor Presets
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = "POS",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = GalleriaMonoFont),
-                                        color = tokens.textTertiary,
-                                    )
-                                    listOf(
-                                        Triple("TL", 0.16f, 0.12f),
-                                        Triple("Top", 0.50f, 0.10f),
-                                        Triple("TR", 0.84f, 0.12f),
-                                        Triple("Center", 0.50f, 0.50f),
-                                        Triple("BL", 0.16f, 0.88f),
-                                        Triple("Chin", 0.50f, 0.90f),
-                                        Triple("BR", 0.84f, 0.88f),
-                                    ).forEach { (lbl, px, py) ->
-                                        AtelierChip(lbl, false) {
-                                            updateActiveWm { it.copy(x = px, y = py) }
-                                        }
-                                    }
-                                }
-
-                                // Font Style & Ink Mode
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    if (!activeWm.isSignature) {
-                                        listOf("sans" to "Sans", "serif" to "Serif", "script" to "Script", "mono" to "Mono").forEach { (key, lbl) ->
-                                            AtelierChip(lbl, activeWm.resolvedFontStyle == key) {
-                                                updateActiveWm { it.copy(fontStyle = key, isScript = key == "script") }
-                                            }
-                                        }
-                                    }
-                                    listOf("auto" to "Auto Ink", "dark" to "Dark", "light" to "Light", "accent" to "Gold").forEach { (key, lbl) ->
-                                        AtelierChip(lbl, activeWm.inkMode == key) {
-                                            updateActiveWm { it.copy(inkMode = key) }
-                                        }
-                                    }
-                                }
-
-                                AtelierSliderRow(
-                                    label = "Size",
-                                    valueText = "${(activeWm.scale * 100f).roundToInt()}%",
-                                    value = activeWm.scale,
-                                    valueRange = 0.4f..2.4f,
-                                    onValueChange = { v -> updateActiveWm { it.copy(scale = v) } },
-                                )
-                                AtelierSliderRow(
-                                    label = "Opacity",
-                                    valueText = "${(activeWm.opacity * 100f).roundToInt()}%",
-                                    value = activeWm.opacity,
-                                    valueRange = 0.1f..1.0f,
-                                    onValueChange = { v -> updateActiveWm { it.copy(opacity = v) } },
-                                )
-                                AtelierSliderRow(
-                                    label = "Rotation",
-                                    valueText = "${activeWm.rotationDeg.roundToInt()}°",
-                                    value = activeWm.rotationDeg,
-                                    valueRange = -45f..45f,
-                                    onValueChange = { v -> updateActiveWm { it.copy(rotationDeg = v) } },
-                                )
-                            }
-                        }
+                        Text(
+                            text = if (config.watermarks.isEmpty()) "Add text or draw a handwritten signature, then drag/pinch it on the print."
+                            else "Drag, pinch, or twist directly on the print to position your signature.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.textSecondary,
+                        )
                     }
                 }
             }
@@ -915,76 +656,5 @@ private fun SignaturePadSheet(
             }
             Spacer(Modifier.height(10.dp))
         }
-    }
-}
-
-@Composable
-private fun AtelierChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    val tokens = LocalGalleriaTokens.current
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (selected) tokens.accentSubtle else tokens.bgSurface)
-            .border(
-                width = 1.dp,
-                color = if (selected) tokens.accent else tokens.borderSubtle,
-                shape = RoundedCornerShape(14.dp),
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (selected) tokens.accent else tokens.textSecondary,
-            maxLines = 1,
-            softWrap = false,
-        )
-    }
-}
-
-@Composable
-private fun AtelierSliderRow(
-    label: String,
-    valueText: String,
-    value: Float,
-    valueRange: ClosedFloatingPointRange<Float>,
-    onValueChange: (Float) -> Unit,
-) {
-    val tokens = LocalGalleriaTokens.current
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = tokens.textSecondary,
-            )
-            Text(
-                text = valueText,
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = GalleriaMonoFont),
-                color = tokens.textPrimary,
-            )
-        }
-        Slider(
-            value = value.coerceIn(valueRange.start, valueRange.endInclusive),
-            onValueChange = onValueChange,
-            valueRange = valueRange,
-            colors = SliderDefaults.colors(
-                thumbColor = tokens.accent,
-                activeTrackColor = tokens.accent,
-                inactiveTrackColor = tokens.borderDefault,
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(28.dp),
-        )
     }
 }

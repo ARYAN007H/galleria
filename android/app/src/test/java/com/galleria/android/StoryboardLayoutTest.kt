@@ -40,17 +40,4 @@ class StoryboardLayoutTest {
         assertEquals(1080 until 2160, bounds[1])
         assertEquals(2160 until 3240, bounds[2])
     }
-
-    @Test
-    fun customMarginAndGutterProduceValidNonOverlappingSlots() {
-        val slots = StoryboardLayoutMath.computeSlots(
-            template = StoryboardTemplate.TRIPTYCH,
-            marginFrac = 0.08f,
-            gutterFrac = 0.03f,
-        )
-        assertEquals(3, slots.size)
-        assertEquals(0.08f, slots[0].x, 0.0001f)
-        assertTrue(slots[1].x > slots[0].x + slots[0].width + 0.025f)
-        assertTrue(slots[2].x + slots[2].width <= 0.921f)
-    }
 }

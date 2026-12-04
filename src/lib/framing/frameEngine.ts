@@ -53,8 +53,6 @@ export interface FrameRecipe {
     accentColor: string;
     borderWidth: number;      // 0..100
     bottomChinExtra: number;  // 0..100
-    photoCornerRadius?: number; // 0..40
-    innerBorderWidth?: number;  // 0..10
     shadowStrength: number;   // 0..100
     paperGrain: number;       // 0..100
     showExif: boolean;
@@ -173,8 +171,6 @@ export const defaultFrameRecipe: FrameRecipe = {
     accentColor: '#C4382A',
     borderWidth: 36,
     bottomChinExtra: 52,
-    photoCornerRadius: 0,
-    innerBorderWidth: 0,
     shadowStrength: 28,
     paperGrain: 14,
     showExif: true,
@@ -431,12 +427,9 @@ export function renderFramedCanvas(
         ctx.restore();
     }
 
-    // 3. Drop shadow + rounded corner clipping for photo
-    const cornerR = Math.max(0, Math.min(40, recipe.photoCornerRadius ?? 0)) * (box.canvasW / 1200);
-    const hasShadow = recipe.shadowStrength > 0 && recipe.template !== 'none';
-
+    // 3. Drop shadow behind photo
     ctx.save();
-    if (hasShadow) {
+    if (recipe.shadowStrength > 0 && recipe.template !== 'none') {
         const s = recipe.shadowStrength / 100;
         ctx.shadowColor = `rgba(0, 0, 0, ${(0.28 * s).toFixed(3)})`;
         ctx.shadowBlur = Math.round(box.canvasW * 0.025 * s);
@@ -447,57 +440,19 @@ export function renderFramedCanvas(
     if (recipe.template === 'museum-mat') {
         const bevel = Math.max(4, Math.round(box.canvasW * 0.005));
         ctx.fillStyle = '#FFFFFF';
-        if (cornerR > 0) {
-            ctx.beginPath();
-            ctx.roundRect(
-                box.photoX - bevel,
-                box.photoY - bevel,
-                box.photoW + bevel * 2,
-                box.photoH + bevel * 2,
-                cornerR + bevel * 0.4,
-            );
-            ctx.fill();
-        } else {
-            ctx.fillRect(box.photoX - bevel, box.photoY - bevel, box.photoW + bevel * 2, box.photoH + bevel * 2);
-        }
+        ctx.fillRect(box.photoX - bevel, box.photoY - bevel, box.photoW + bevel * 2, box.photoH + bevel * 2);
     }
 
-    if (cornerR > 0) {
-        if (hasShadow) {
-            ctx.fillStyle = recipe.paperColor;
-            ctx.beginPath();
-            ctx.roundRect(box.photoX, box.photoY, box.photoW, box.photoH, cornerR);
-            ctx.fill();
-        }
-        ctx.restore();
+    ctx.drawImage(source, box.photoX, box.photoY, box.photoW, box.photoH);
+    ctx.restore();
 
-        ctx.save();
-        ctx.beginPath();
-        ctx.roundRect(box.photoX, box.photoY, box.photoW, box.photoH, cornerR);
-        ctx.clip();
-        ctx.drawImage(source, box.photoX, box.photoY, box.photoW, box.photoH);
-        ctx.restore();
-    } else {
-        ctx.drawImage(source, box.photoX, box.photoY, box.photoW, box.photoH);
-        ctx.restore();
-    }
-
-    // Subtle hairline or custom archival inner keyline around photograph
-    const extraKeyline = Math.max(0, Math.min(10, recipe.innerBorderWidth ?? 0));
-    if (recipe.template !== 'none' || extraKeyline > 0) {
+    // Subtle hairline inner keyline around photograph
+    if (recipe.template !== 'none') {
         ctx.save();
         ctx.strokeStyle = recipe.inkColor;
-        ctx.globalAlpha = extraKeyline > 0 ? 0.72 : (recipe.template === 'film-strip-35mm' ? 0.25 : 0.12);
-        ctx.lineWidth = extraKeyline > 0
-            ? Math.max(1.5, extraKeyline * (box.canvasW / 800))
-            : Math.max(1, box.canvasW * 0.0009);
-        if (cornerR > 0) {
-            ctx.beginPath();
-            ctx.roundRect(box.photoX, box.photoY, box.photoW, box.photoH, cornerR);
-            ctx.stroke();
-        } else {
-            ctx.strokeRect(box.photoX, box.photoY, box.photoW, box.photoH);
-        }
+        ctx.globalAlpha = recipe.template === 'film-strip-35mm' ? 0.25 : 0.12;
+        ctx.lineWidth = Math.max(1, box.canvasW * 0.0009);
+        ctx.strokeRect(box.photoX, box.photoY, box.photoW, box.photoH);
         ctx.restore();
     }
 

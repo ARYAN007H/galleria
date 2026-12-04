@@ -61,34 +61,4 @@ class FrameLayoutMathTest {
         assertFalse(free.snappedCenterY)
         assertEquals(0.22f, free.x, 0.0001f)
     }
-
-    @Test
-    fun borderWidthAndBottomChinScalingAdjustMarginsPredictably() {
-        val narrow = FrameLayoutMath.computeGeometry(
-            photoWidth = 4000,
-            photoHeight = 3000,
-            config = FrameConfig(
-                template = FrameTemplate.LEICA_MINIMAL,
-                paddingScale = 0.25f,
-                bottomChinScale = 0.4f,
-            ),
-            outputLongEdge = 2000,
-        )
-        val wide = FrameLayoutMath.computeGeometry(
-            photoWidth = 4000,
-            photoHeight = 3000,
-            config = FrameConfig(
-                template = FrameTemplate.LEICA_MINIMAL,
-                paddingScale = 1.8f,
-                bottomChinScale = 1.8f,
-            ),
-            outputLongEdge = 2000,
-        )
-        assertTrue("Wider border should increase left margin", wide.photoLeft > narrow.photoLeft)
-        assertTrue("Wider border should increase top margin", wide.photoTop > narrow.photoTop)
-        assertTrue(
-            "Taller chin should increase bottom footer space",
-            (wide.canvasHeight - wide.photoBottom) > (narrow.canvasHeight - narrow.photoBottom),
-        )
-    }
 }

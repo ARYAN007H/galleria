@@ -719,41 +719,28 @@ export async function initAutoScan() {
 
 let hydrateGeneration = 0
 let hydrateIdleScheduled = false
-let galleryScrolling = false
-
-/**
- * Notify the library hydrator when the gallery is actively scrolling so background
- * DB page appends never fire mid-fling and trigger synchronous layout recalculations.
- */
-export function setGalleryScrolling(active: boolean) {
-    const wasScrolling = galleryScrolling
-    galleryScrolling = active
-    if (wasScrolling && !active && get(hasMorePhotos)) {
-        scheduleIdleHydration()
-    }
-}
 
 function scheduleIdleHydration() {
-    if (hydrateIdleScheduled || !get(hasMorePhotos) || galleryScrolling) return
+    if (hydrateIdleScheduled || !get(hasMorePhotos)) return
     hydrateIdleScheduled = true
     const gen = hydrateGeneration
     const run = () => {
         hydrateIdleScheduled = false
-        if (gen !== hydrateGeneration || galleryScrolling) return
+        if (gen !== hydrateGeneration) return
         if (!get(hasMorePhotos) || get(isLoadingMore)) {
             if (get(hasMorePhotos)) scheduleIdleHydration()
             return
         }
         loadMorePhotos().then(() => {
-            if (gen === hydrateGeneration && get(hasMorePhotos) && !galleryScrolling) {
-                setTimeout(() => scheduleIdleHydration(), 320)
+            if (gen === hydrateGeneration && get(hasMorePhotos)) {
+                setTimeout(() => scheduleIdleHydration(), 180)
             }
         })
     }
     if (typeof requestIdleCallback !== 'undefined') {
-        requestIdleCallback(run, { timeout: 1400 })
+        requestIdleCallback(run, { timeout: 1200 })
     } else {
-        setTimeout(run, 320)
+        setTimeout(run, 180)
     }
 }
 

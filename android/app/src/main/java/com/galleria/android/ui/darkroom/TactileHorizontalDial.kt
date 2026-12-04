@@ -40,11 +40,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -110,28 +108,14 @@ internal fun performDialHaptic(view: View, event: DialHapticEvent) {
 }
 
 /**
- * Snapseed-inspired live scrubbing readout broadcast from any active `TactileHorizontalDial`
- * to the top-center floating HUD over the photograph canvas.
- */
-data class DialHudState(
-    val active: Boolean = false,
-    val label: String = "",
-    val formattedValue: String = "",
-    val progress: Float = 0.5f,
-    val defaultProgress: Float = 0.5f,
-)
-
-val LocalDialHudReporter = compositionLocalOf<(DialHudState) -> Unit> { {} }
-
-/**
  * Apple Photos × Leica mechanical Horizontal Precision Dial Picker.
  *
- * - Weighted flywheel drag with inverse velocity damping: deliberate drags track 1:1,
- *   while fast swipes engage viscous mechanical weight so values never rocket to min/max.
- * - Snaps crisply onto discrete ticks with `CLOCK_TICK` haptics + magnetic home detent.
- * - Gentle, capped momentum glide on quick thumb flicks that settles cleanly onto an exact tick.
- * - Broadcasts live scrubbing HUD state via `LocalDialHudReporter` so your thumb never hides values.
+ * - Moving graduated tick ruler glides smoothly beneath a fixed center precision needle.
+ * - Cylindrical 3D perspective shading (ticks gently fade and shorten toward edges).
+ * - Mechanical `CLOCK_TICK` haptics on tick crossings + distinct detent on zero/home snap.
+ * - Smooth inertial fling decay on quick thumb flicks, instantly cancelled on touch.
  * - Double-tap dial or tap value pill to spring cleanly back to `defaultValue`.
+ * - Fully adaptive to both Light and Dark studio themes.
  */
 @Composable
 fun TactileHorizontalDial(
@@ -153,14 +137,10 @@ fun TactileHorizontalDial(
 ) {
     val view = LocalView.current
     val scope = rememberCoroutineScope()
-    val hudReporter = LocalDialHudReporter.current
     val span = (max - min).coerceAtLeast(0.0001f)
     val safeTicks = totalTicks.coerceAtLeast(20)
-    val defaultNorm = ((defaultValue - min) / span).coerceIn(0f, 1f)
 
     val latestValue by rememberUpdatedState(value)
-    val latestFormatter by rememberUpdatedState(valueFormatter)
-    val latestHudReporter by rememberUpdatedState(hudReporter)
     val latestOnChange by rememberUpdatedState(onValueChange)
     val latestOnFinish by rememberUpdatedState(onValueChangeFinished)
     val latestOnDragging by rememberUpdatedState(onDraggingChange)
@@ -168,31 +148,15 @@ fun TactileHorizontalDial(
     var widthPx by remember { mutableFloatStateOf(1f) }
     var isDragging by remember { mutableStateOf(false) }
     var flingJob by remember { mutableStateOf<Job?>(null) }
-    // Continuous internal wheel position preserves sub-tick motion while emitted values snap crisply
-    var rawWheelValue by remember(label, min, max) { mutableFloatStateOf(value) }
-    var lastEventUptimeMs by remember { mutableLongStateOf(0L) }
 
     val initialTick = remember(label, min, max) {
         floor((((value - min) / span).coerceIn(0f, 1f)) * safeTicks + 0.5f).toInt()
     }
     var lastTickIndex by remember(label, min, max) { mutableIntStateOf(initialTick) }
 
-    fun reportHud(active: Boolean, v: Float) {
-        latestHudReporter(
-            DialHudState(
-                active = active,
-                label = label,
-                formattedValue = latestFormatter(v),
-                progress = ((v - min) / span).coerceIn(0f, 1f),
-                defaultProgress = defaultNorm,
-            ),
-        )
-    }
-
-    // Keep wheel & tick index aligned when external changes occur (e.g. Undo / Auto Enhance / Preset)
+    // Keep lastTickIndex aligned when external changes occur (e.g. Undo / Auto Enhance / Preset)
     LaunchedEffect(value, label) {
         if (!isDragging) {
-            rawWheelValue = value
             lastTickIndex = floor((((value - min) / span).coerceIn(0f, 1f)) * safeTicks + 0.5f).toInt()
         }
     }
@@ -342,132 +306,66 @@ fun TactileHorizontalDial(
                         onDragStart = {
                             flingJob?.cancel()
                             velocityTracker.resetTracking()
-                            rawWheelValue = latestValue
-                            lastEventUptimeMs = 0L
                             isDragging = true
                             latestOnDragging?.invoke(true)
-                            reportHud(true, latestValue)
                         },
                         onHorizontalDrag = { change, dragAmount ->
                             change.consume()
-                            val nowMs = change.uptimeMillis
-                            val dtSec = if (lastEventUptimeMs > 0L) {
-                                ((nowMs - lastEventUptimeMs).coerceIn(4L, 80L)) / 1000f
-                            } else {
-                                1f / 60f
-                            }
-                            lastEventUptimeMs = nowMs
-                            velocityTracker.addPosition(nowMs, change.position)
-
-                            // Instantaneous finger speed drives viscous flywheel damping:
-                            // Slow deliberate moves = 1:1 precision; fast swipes = heavy resistance!
-                            val instantSpeedPxPerSec = abs(dragAmount) / dtSec
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                            // Dragging ruler left increases value (like spinning a physical dial wheel)
                             val tickSpacingPx = 11.5.dp.toPx()
                             val totalRulerPx = safeTicks * tickSpacingPx
-                            val deltaVal = DialMath.computeWeightedDragDelta(
-                                dragAmountPx = dragAmount,
-                                dragSpeedPxPerSec = instantSpeedPxPerSec,
-                                totalRulerPx = totalRulerPx,
-                                span = span,
-                                totalTicks = safeTicks,
-                            )
-
-                            rawWheelValue = (rawWheelValue + deltaVal).coerceIn(min, max)
+                            val deltaVal = (-dragAmount / totalRulerPx) * span
                             val prev = latestValue
                             val step = DialMath.computeDialStep(
                                 prevValue = prev,
-                                rawNextValue = rawWheelValue,
+                                rawNextValue = prev + deltaVal,
                                 min = min,
                                 max = max,
                                 defaultValue = defaultValue,
                                 totalTicks = safeTicks,
                                 prevTickIndex = lastTickIndex,
                                 dragSpeedPx = dragAmount,
-                                snapToTicks = true,
                             )
-                            if (step.hapticEvent == DialHapticEvent.ZERO_DETENT) {
-                                rawWheelValue = defaultValue
-                            }
-                            if (step.tickIndex != lastTickIndex || step.hapticEvent != DialHapticEvent.NONE) {
-                                lastTickIndex = step.tickIndex
-                                performDialHaptic(view, step.hapticEvent)
-                            }
-                            if (abs(step.value - prev) > span * 0.0001f) {
-                                latestOnChange(step.value)
-                            }
-                            reportHud(true, step.value)
+                            lastTickIndex = step.tickIndex
+                            performDialHaptic(view, step.hapticEvent)
+                            latestOnChange(step.value)
                         },
                         onDragEnd = {
                             val vx = velocityTracker.calculateVelocity().x
-                            val friction = 7.2f
-                            val weightedVelocity = DialMath.computeWeightedFlingVelocity(
-                                vxPxPerSec = vx,
-                                span = span,
-                                totalTicks = safeTicks,
-                                frictionMultiplier = friction,
-                            )
+                            val tickSpacingPx = 11.5.dp.toPx()
+                            val totalRulerPx = safeTicks * tickSpacingPx
+                            val valueVelocity = (-vx / totalRulerPx) * span
 
-                            if (abs(weightedVelocity) > 0.001f) {
-                                // Weighted flywheel momentum glide (~2..4.5 ticks max) -> settles on exact tick
+                            if (abs(vx) > 260f) {
+                                // Smooth inertial glide with subtle mechanical tick clicks
                                 flingJob = scope.launch {
-                                    val decay = exponentialDecay<Float>(frictionMultiplier = friction)
+                                    val decay = exponentialDecay<Float>(frictionMultiplier = 3.2f)
                                     val anim = Animatable(latestValue)
                                     anim.updateBounds(lowerBound = min, upperBound = max)
                                     try {
-                                        anim.animateDecay(weightedVelocity, decay) {
+                                        anim.animateDecay(valueVelocity, decay) {
                                             val prev = latestValue
-                                            val snapped = DialMath.snapToTick(
-                                                value = this.value,
-                                                min = min,
-                                                max = max,
-                                                defaultValue = defaultValue,
-                                                totalTicks = safeTicks,
-                                            )
-                                            val norm = ((snapped - min) / span).coerceIn(0f, 1f)
-                                            val tick = floor(norm * safeTicks + 0.5f).toInt().coerceIn(0, safeTicks)
+                                            val next = this.value.coerceIn(min, max)
+                                            val norm = ((next - min) / span).coerceIn(0f, 1f)
+                                            val tick = floor(norm * safeTicks + 0.5f).toInt()
                                             if (tick != lastTickIndex) {
                                                 lastTickIndex = tick
-                                                val ev = if (abs(snapped - defaultValue) <= span * 0.0005f) {
-                                                    DialHapticEvent.ZERO_DETENT
-                                                } else {
-                                                    DialHapticEvent.TICK
-                                                }
-                                                performDialHaptic(view, ev)
+                                                performDialHaptic(view, DialHapticEvent.TICK)
                                             }
-                                            if (abs(snapped - prev) > span * 0.0002f) {
-                                                latestOnChange(snapped)
-                                                reportHud(true, snapped)
+                                            if (abs(next - prev) > span * 0.0002f) {
+                                                latestOnChange(next)
                                             }
                                         }
-                                        val finalSnapped = DialMath.snapToTick(
-                                            value = anim.value,
-                                            min = min,
-                                            max = max,
-                                            defaultValue = defaultValue,
-                                            totalTicks = safeTicks,
-                                        )
-                                        rawWheelValue = finalSnapped
-                                        latestOnChange(finalSnapped)
                                     } finally {
                                         isDragging = false
                                         latestOnDragging?.invoke(false)
-                                        reportHud(false, latestValue)
                                         latestOnFinish()
                                     }
                                 }
                             } else {
-                                val settled = DialMath.snapToTick(
-                                    value = latestValue,
-                                    min = min,
-                                    max = max,
-                                    defaultValue = defaultValue,
-                                    totalTicks = safeTicks,
-                                )
-                                rawWheelValue = settled
-                                latestOnChange(settled)
                                 isDragging = false
                                 latestOnDragging?.invoke(false)
-                                reportHud(false, settled)
                                 latestOnFinish()
                             }
                         },
@@ -475,14 +373,12 @@ fun TactileHorizontalDial(
                             flingJob?.cancel()
                             isDragging = false
                             latestOnDragging?.invoke(false)
-                            reportHud(false, latestValue)
                             latestOnFinish()
                         },
                     )
                 },
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                if (size.width <= 18.dp.toPx() || size.height <= 4f) return@Canvas
                 val centerX = size.width / 2f
                 val halfW = (size.width / 2f).coerceAtLeast(1f)
                 val centerY = size.height * 0.54f

@@ -12,7 +12,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -41,7 +40,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
-import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.BarChart
@@ -52,24 +50,16 @@ import androidx.compose.material.icons.rounded.Brightness2
 import androidx.compose.material.icons.rounded.Brightness7
 import androidx.compose.material.icons.rounded.BrightnessHigh
 import androidx.compose.material.icons.rounded.BrightnessLow
-import androidx.compose.material.icons.rounded.Brush
-import androidx.compose.material.icons.rounded.Camera
-import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.CloudQueue
-import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.Colorize
-import androidx.compose.material.icons.rounded.Compare
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Details
-import androidx.compose.material.icons.rounded.FilterTiltShift
 import androidx.compose.material.icons.rounded.FilterVintage
 import androidx.compose.material.icons.rounded.Flip
 import androidx.compose.material.icons.rounded.Grain
-import androidx.compose.material.icons.rounded.Healing
-import androidx.compose.material.icons.rounded.InvertColors
 import androidx.compose.material.icons.rounded.LensBlur
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Palette
@@ -79,16 +69,13 @@ import androidx.compose.material.icons.rounded.RotateRight
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.ScatterPlot
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Texture
 import androidx.compose.material.icons.rounded.Thermostat
-import androidx.compose.material.icons.rounded.Tonality
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Vignette
 import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material.icons.rounded.WbSunny
-import androidx.compose.material.icons.rounded.ZoomOutMap
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -105,7 +92,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -134,20 +120,14 @@ import androidx.compose.ui.unit.sp
 import com.galleria.android.data.db.CustomPresetEntity
 import com.galleria.android.data.mediastore.MediaStoreRepository
 import com.galleria.android.data.model.BuiltInRecipes
-import com.galleria.android.data.model.DevCalibration
 import com.galleria.android.data.model.DevCrop
 import com.galleria.android.data.model.DevCropGeometry
 import com.galleria.android.data.model.DevCurve
-import com.galleria.android.data.model.DevGeometry
 import com.galleria.android.data.model.DevHsl
-import com.galleria.android.data.model.DevLensBlur
 import com.galleria.android.data.model.DevMask
 import com.galleria.android.data.model.DevMaskComponent
 import com.galleria.android.data.model.DevMaskShape
-import com.galleria.android.data.model.DevOptics
 import com.galleria.android.data.model.DevPoint
-import com.galleria.android.data.model.DevPointColor
-import com.galleria.android.data.model.DevSpot
 import com.galleria.android.data.model.DevelopSettings
 import com.galleria.android.data.model.FilmRecipe
 import com.galleria.android.engine.DevelopSessionController
@@ -272,39 +252,23 @@ fun DarkroomScreen(
     var activeTab by remember { mutableStateOf(DarkroomTab.TONE) }
     var toneSubMode by remember { mutableIntStateOf(0) } // 0 = Adjust Dial, 1 = Curve
     var selectedToneParam by remember { mutableStateOf("exposure") }
-    var colorSubMode by remember { mutableIntStateOf(0) } // 0 = HSL, 1 = Grading, 2 = Point Color, 3 = Calibration
+    var colorSubMode by remember { mutableIntStateOf(0) } // 0 = HSL Mixer, 1 = Grading Wheels
     var hslBandIndex by remember { mutableIntStateOf(0) }
     var hslChannelMode by remember { mutableIntStateOf(0) } // 0 = Hue, 1 = Sat, 2 = Lum
     var gradeZone by remember { mutableIntStateOf(0) }
-    var selectedPointColorId by remember { mutableStateOf<String?>(null) }
-    var selectedPointColorParam by remember { mutableStateOf("hue_shift") }
-    var selectedCalParam by remember { mutableStateOf("shadows_tint") }
-    var detailSubMode by remember { mutableIntStateOf(0) } // 0 = Detail & FX, 1 = AI Blur, 2 = Heal
     var selectedDetailParam by remember { mutableStateOf("texture") }
-    var selectedBlurParam by remember { mutableStateOf("amount") }
-    var healMode by remember { mutableStateOf("heal") }
-    var selectedSpotId by remember { mutableStateOf<String?>(null) }
-    var selectedSpotParam by remember { mutableStateOf("radius") }
-    var cropSubMode by remember { mutableIntStateOf(0) } // 0 = Crop & Straighten, 1 = Transform, 2 = Local Masks
-    var selectedTransformParam by remember { mutableStateOf("vertical") }
+    var cropSubMode by remember { mutableIntStateOf(0) } // 0 = Crop & Straighten, 1 = Local Masks
     var activeAspect by remember { mutableStateOf("free") }
     var aspectPortrait by remember { mutableStateOf(false) }
     var isStraightening by remember { mutableStateOf(false) }
     var curveChannel by remember { mutableIntStateOf(0) }
     var activeMaskId by remember { mutableStateOf<Long?>(null) }
     var selectedMaskParam by remember { mutableStateOf("exposure") }
-    var maskBrushSize by remember { mutableFloatStateOf(0.06f) }
-    var maskBrushErase by remember { mutableStateOf(false) }
-    var showMaskOverlay by remember { mutableStateOf(true) }
     var activeRecipe by remember { mutableStateOf<FilmRecipe?>(null) }
-    var selectedRecipeCategory by remember { mutableStateOf("All") }
     var recipeAmount by remember { mutableFloatStateOf(100f) }
-    var dialHud by remember { mutableStateOf(DialHudState()) }
 
     val inCropMode = activeTab == DarkroomTab.CROP && cropSubMode == 0
-    val inMaskEditMode = activeTab == DarkroomTab.CROP && cropSubMode == 2
-    val inLensBlurMode = activeTab == DarkroomTab.DETAIL && detailSubMode == 1 && settings.lensBlur.enabled
-    val inHealMode = activeTab == DarkroomTab.DETAIL && detailSubMode == 2
+    val inMaskEditMode = activeTab == DarkroomTab.CROP && cropSubMode == 1
     val shouldApplyCrop = !inCropMode
 
     // Single-worker CONFLATED render channel: finishes each fast 480px draft frame cleanly
@@ -382,9 +346,9 @@ fun DarkroomScreen(
         pushRender(settings, draft = false, applyCrop = true)
     }
 
-    // Re-render cleanly when entering/leaving Crop/Mask/Blur/Heal modes, and reset zoom so handles align 1:1
-    LaunchedEffect(activeTab, cropSubMode, detailSubMode) {
-        if (inCropMode || inMaskEditMode || inLensBlurMode || inHealMode) {
+    // Re-render cleanly when entering/leaving Crop mode, and reset zoom so handles align 1:1
+    LaunchedEffect(activeTab, cropSubMode) {
+        if (inCropMode || inMaskEditMode) {
             targetZoom = 1f
             panOffset = Offset.Zero
         }
@@ -416,9 +380,6 @@ fun DarkroomScreen(
         1f
     }
 
-    CompositionLocalProvider(
-        LocalDialHudReporter provides { nextHud -> dialHud = nextHud },
-    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -505,14 +466,6 @@ fun DarkroomScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                StudioIconPill(
-                    icon = Icons.Rounded.Compare,
-                    contentDescription = "Before and after",
-                    tint = if (showOriginal) tokens.accent else tokens.textSecondary,
-                    active = showOriginal,
-                    tokens = tokens,
-                    onClick = { showOriginal = !showOriginal },
-                )
                 StudioIconPill(
                     icon = Icons.Rounded.BarChart,
                     contentDescription = "Toggle histogram",
@@ -612,7 +565,7 @@ fun DarkroomScreen(
         }
 
         // 2. Hero Live Photograph Canvas Stage
-        val gesturesBlockedByOverlay = inCropMode || inMaskEditMode || inLensBlurMode || inHealMode
+        val gesturesBlockedByOverlay = inCropMode || inMaskEditMode
         val stagePaddingDp = if (gesturesBlockedByOverlay) 16f else 6f
 
         Box(
@@ -721,7 +674,7 @@ fun DarkroomScreen(
                 )
             }
 
-            // Precision Mask Overlay (1:1 aligned to fitted image bounds, draggable handles + brush paint)
+            // Precision Mask Overlay (1:1 aligned to fitted image bounds, draggable handles)
             if (inMaskEditMode && !showOriginal && activeBitmap != null) {
                 val selectedMask = settings.masks.firstOrNull { it.id == activeMaskId }
                     ?: settings.masks.firstOrNull()
@@ -730,9 +683,6 @@ fun DarkroomScreen(
                         mask = selectedMask,
                         imageWidth = bmpWidth,
                         imageHeight = bmpHeight,
-                        brushSize = maskBrushSize,
-                        brushErase = maskBrushErase,
-                        showMaskOverlay = showMaskOverlay,
                         stagePaddingDp = stagePaddingDp,
                         tokens = tokens,
                         onMaskMove = { updated ->
@@ -742,61 +692,6 @@ fun DarkroomScreen(
                         onCommit = { commitCurrent() },
                     )
                 }
-            }
-
-            // Interactive AI Lens Blur Tap-to-Focus Reticle Overlay
-            if (inLensBlurMode && !showOriginal && activeBitmap != null) {
-                LensBlurFocusOverlay(
-                    focusX = settings.lensBlur.focusX,
-                    focusY = settings.lensBlur.focusY,
-                    focalRange = settings.lensBlur.focalRange,
-                    aiFocus = settings.lensBlur.aiFocus,
-                    imageWidth = bmpWidth,
-                    imageHeight = bmpHeight,
-                    stagePaddingDp = stagePaddingDp,
-                    tokens = tokens,
-                    onFocusChange = { fx, fy ->
-                        updateSettings(
-                            settings.copy(lensBlur = settings.lensBlur.copy(focusX = fx, focusY = fy)),
-                            commitToUndo = false,
-                        )
-                    },
-                    onCommit = { commitCurrent() },
-                )
-            }
-
-            // Interactive Heal / Clone Retouching Overlay
-            if (inHealMode && !showOriginal && activeBitmap != null) {
-                HealSpotsOverlay(
-                    spots = settings.spots,
-                    selectedSpotId = selectedSpotId,
-                    imageWidth = bmpWidth,
-                    imageHeight = bmpHeight,
-                    stagePaddingDp = stagePaddingDp,
-                    tokens = tokens,
-                    onAddSpot = { nx, ny ->
-                        val id = "spot-${System.currentTimeMillis()}"
-                        val nextSpot = DevSpot(
-                            id = id,
-                            mode = healMode,
-                            x = nx,
-                            y = ny,
-                            srcX = (nx - 0.08f).coerceIn(0.04f, 0.96f),
-                            srcY = (ny - 0.06f).coerceIn(0.04f, 0.96f),
-                            radius = 0.045f,
-                            feather = 50f,
-                            opacity = 100f,
-                        )
-                        selectedSpotId = id
-                        updateSettings(settings.copy(spots = settings.spots + nextSpot), commitToUndo = true)
-                    },
-                    onSelectSpot = { selectedSpotId = it },
-                    onUpdateSpot = { updated ->
-                        val nextSpots = settings.spots.map { if (it.id == updated.id) updated else it }
-                        updateSettings(settings.copy(spots = nextSpots), commitToUndo = false)
-                    },
-                    onCommit = { commitCurrent() },
-                )
             }
 
             // Live RGB Histogram Overlay
@@ -837,81 +732,6 @@ fun DarkroomScreen(
                     )
                 }
             }
-
-            // Snapseed-Inspired Floating Live Scrubbing HUD Pill (so your thumb never hides the value)
-            androidx.compose.animation.AnimatedVisibility(
-                visible = dialHud.active && !showOriginal,
-                enter = fadeIn(tween(90)),
-                exit = fadeOut(tween(150)),
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 12.dp),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color.Black.copy(alpha = 0.76f))
-                        .border(1.dp, tokens.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-                        .padding(horizontal = 14.dp, vertical = 7.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(
-                            text = dialHud.label.uppercase(Locale.US),
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.sp,
-                                letterSpacing = 0.8.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                            color = Color.White.copy(alpha = 0.78f),
-                        )
-                        Text(
-                            text = dialHud.formattedValue,
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                fontFamily = GalleriaMonoFont,
-                                fontWeight = FontWeight.Bold,
-                            ),
-                            color = Color.White,
-                        )
-                    }
-                    // Precision bipolar/unipolar progress rail
-                    Canvas(
-                        modifier = Modifier
-                            .width(124.dp)
-                            .height(3.dp),
-                    ) {
-                        val w = size.width
-                        val cy = size.height / 2f
-                        drawLine(
-                            color = Color.White.copy(alpha = 0.22f),
-                            start = Offset(0f, cy),
-                            end = Offset(w, cy),
-                            strokeWidth = size.height,
-                            cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                        )
-                        val startX = minOf(dialHud.defaultProgress, dialHud.progress) * w
-                        val endX = maxOf(dialHud.defaultProgress, dialHud.progress) * w
-                        if (endX - startX > 1f) {
-                            drawLine(
-                                color = tokens.accent,
-                                start = Offset(startX, cy),
-                                end = Offset(endX, cy),
-                                strokeWidth = size.height,
-                                cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                            )
-                        }
-                        drawCircle(
-                            color = Color.White,
-                            radius = 2.6.dp.toPx(),
-                            center = Offset(dialHud.progress * w, cy),
-                        )
-                    }
-                }
-            }
         }
 
         // 3. Tactile Studio Control Sheet (Zero Scroll Fighting — Parameter Carousel + Precision Dial)
@@ -932,7 +752,7 @@ fun DarkroomScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(254.dp),
+                    .height(240.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 AnimatedContent(
@@ -944,26 +764,8 @@ fun DarkroomScreen(
                         DarkroomTab.LOOKS -> LooksDialPanel(
                             customPresets = customPresets,
                             activeRecipe = activeRecipe,
-                            selectedCategory = selectedRecipeCategory,
                             recipeAmount = recipeAmount,
                             tokens = tokens,
-                            onSelectCategory = { selectedRecipeCategory = it },
-                            onClearRecipe = {
-                                activeRecipe = null
-                                recipeAmount = 100f
-                                updateSettings(
-                                    DevelopSettings(
-                                        lensBlur = settings.lensBlur,
-                                        optics = settings.optics,
-                                        geometry = settings.geometry,
-                                        crop = settings.crop,
-                                        orientation = settings.orientation,
-                                        masks = settings.masks,
-                                        spots = settings.spots,
-                                    ),
-                                    commitToUndo = true,
-                                )
-                            },
                             onSelectRecipe = { recipe ->
                                 activeRecipe = recipe
                                 recipeAmount = 100f
@@ -1015,36 +817,20 @@ fun DarkroomScreen(
                             hslBandIndex = hslBandIndex,
                             hslChannelMode = hslChannelMode,
                             gradeZone = gradeZone,
-                            selectedPointColorId = selectedPointColorId,
-                            selectedPointColorParam = selectedPointColorParam,
-                            selectedCalParam = selectedCalParam,
                             tokens = tokens,
                             onSubModeChange = { colorSubMode = it },
                             onHslBandChange = { hslBandIndex = it },
                             onHslChannelModeChange = { hslChannelMode = it },
                             onGradeZoneChange = { gradeZone = it },
-                            onSelectPointColor = { selectedPointColorId = it },
-                            onSelectPointColorParam = { selectedPointColorParam = it },
-                            onSelectCalParam = { selectedCalParam = it },
                             onChange = { next, commit -> updateSettings(next, commitToUndo = commit) },
                             onCommit = { commitCurrent() },
                         )
 
                         DarkroomTab.DETAIL -> DetailDialPanel(
                             settings = settings,
-                            subMode = detailSubMode,
                             selectedParamId = selectedDetailParam,
-                            selectedBlurParam = selectedBlurParam,
-                            healMode = healMode,
-                            selectedSpotId = selectedSpotId,
-                            selectedSpotParam = selectedSpotParam,
                             tokens = tokens,
-                            onSubModeChange = { detailSubMode = it },
                             onSelectParam = { selectedDetailParam = it },
-                            onSelectBlurParam = { selectedBlurParam = it },
-                            onHealModeChange = { healMode = it },
-                            onSelectSpot = { selectedSpotId = it },
-                            onSelectSpotParam = { selectedSpotParam = it },
                             onChange = { next, commit -> updateSettings(next, commitToUndo = commit) },
                             onCommit = { commitCurrent() },
                         )
@@ -1054,18 +840,10 @@ fun DarkroomScreen(
                             subMode = cropSubMode,
                             activeAspect = activeAspect,
                             aspectPortrait = aspectPortrait,
-                            selectedTransformParam = selectedTransformParam,
                             activeMaskId = activeMaskId,
                             selectedMaskParam = selectedMaskParam,
-                            brushSize = maskBrushSize,
-                            brushErase = maskBrushErase,
-                            showMaskOverlay = showMaskOverlay,
                             tokens = tokens,
                             onSubModeChange = { cropSubMode = it },
-                            onSelectTransformParam = { selectedTransformParam = it },
-                            onBrushSizeChange = { maskBrushSize = it },
-                            onBrushEraseChange = { maskBrushErase = it },
-                            onToggleMaskOverlay = { showMaskOverlay = !showMaskOverlay },
                             onAspectSelected = { aspectKey ->
                                 activeAspect = aspectKey
                                 val nextRect = CropMath.computeAspectCropRect(
@@ -1108,6 +886,7 @@ fun DarkroomScreen(
                                 updateSettings(settings.copy(orientation = nextOrient), commitToUndo = true)
                             },
                             onStraightenChange = { deg ->
+                                // Instant 120fps GPU preview while dragging straighten dial!
                                 updateSettings(
                                     settings.copy(
                                         crop = settings.crop.copy(
@@ -1211,7 +990,6 @@ fun DarkroomScreen(
             }
         }
     }
-    }
 
     // Theme-Adaptive Export Bottom Sheet
     if (showExportSheet) {
@@ -1303,81 +1081,54 @@ fun DarkroomScreen(
 private fun LooksDialPanel(
     customPresets: List<CustomPresetEntity>,
     activeRecipe: FilmRecipe?,
-    selectedCategory: String,
     recipeAmount: Float,
     tokens: GalleriaTokens,
-    onSelectCategory: (String) -> Unit,
-    onClearRecipe: () -> Unit,
     onSelectRecipe: (FilmRecipe) -> Unit,
     onSelectCustomPreset: (CustomPresetEntity) -> Unit,
     onAmountChange: (Float) -> Unit,
     onCommit: () -> Unit,
     onSaveCustom: () -> Unit,
 ) {
-    val visibleRecipes = remember(selectedCategory) {
-        if (selectedCategory == "All") BuiltInRecipes.ALL
-        else BuiltInRecipes.ALL.filter { it.category == selectedCategory }
-    }
-
     Column(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
         Column {
-            // Category filter strip + Save Current button
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 1.dp),
+                    .padding(horizontal = 18.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    BuiltInRecipes.CATEGORIES.forEach { cat ->
-                        StudioMiniChip(
-                            label = cat,
-                            selected = selectedCategory == cat,
-                            tokens = tokens,
-                            onClick = { onSelectCategory(cat) },
-                        )
-                    }
-                }
-                Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "+ Save",
+                    text = "FILM RECIPES",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        letterSpacing = 1.1.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = tokens.textTertiary,
+                )
+                Text(
+                    text = "+ Save Current",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = tokens.accent,
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onSaveCustom)
-                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
                 )
             }
-            Spacer(Modifier.height(7.dp))
+            Spacer(Modifier.height(6.dp))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // Snapseed-style one-tap Original reset card
-                RecipeCardChip(
-                    name = "Original",
-                    subtitle = "No Look",
-                    swatch = tokens.textTertiary,
-                    selected = activeRecipe == null,
-                    tokens = tokens,
-                    onClick = onClearRecipe,
-                )
-                visibleRecipes.forEach { recipe ->
+                BuiltInRecipes.ALL.forEach { recipe ->
                     val selected = activeRecipe?.id == recipe.id
                     RecipeCardChip(
                         name = recipe.name,
@@ -1388,18 +1139,16 @@ private fun LooksDialPanel(
                         onClick = { onSelectRecipe(recipe) },
                     )
                 }
-                if (selectedCategory == "All") {
-                    customPresets.forEach { preset ->
-                        val selected = activeRecipe?.id == preset.id
-                        RecipeCardChip(
-                            name = preset.name,
-                            subtitle = "Custom",
-                            swatch = tokens.accent,
-                            selected = selected,
-                            tokens = tokens,
-                            onClick = { onSelectCustomPreset(preset) },
-                        )
-                    }
+                customPresets.forEach { preset ->
+                    val selected = activeRecipe?.id == preset.id
+                    RecipeCardChip(
+                        name = preset.name,
+                        subtitle = "Custom",
+                        swatch = tokens.accent,
+                        selected = selected,
+                        tokens = tokens,
+                        onClick = { onSelectCustomPreset(preset) },
+                    )
                 }
             }
         }
@@ -1417,19 +1166,18 @@ private fun LooksDialPanel(
                 onValueChange = onAmountChange,
                 onValueChangeFinished = onCommit,
                 tokens = tokens,
-                compactHeader = true,
                 modifier = Modifier.padding(bottom = 8.dp),
             )
         } else {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(78.dp)
+                    .height(82.dp)
                     .padding(horizontal = 24.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = "Choose any clean optical recipe above, then fine-tune its strength with the weighted dial.",
+                    text = "Select a film recipe above to emulate its stock curve, then dial its intensity.",
                     style = MaterialTheme.typography.bodySmall,
                     color = tokens.textTertiary,
                 )
@@ -1523,49 +1271,26 @@ private fun ToneDialPanel(
                 tokens = tokens,
                 onSelect = onSubModeChange,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                val isHdr = settings.hdr.enabled
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(if (isHdr) tokens.accent else tokens.bgSurface)
-                        .border(
-                            1.dp,
-                            if (isHdr) tokens.accent else tokens.borderSubtle,
-                            RoundedCornerShape(14.dp),
-                        )
-                        .clickable {
-                            onChange(settings.copy(hdr = settings.hdr.copy(enabled = !isHdr)), true)
-                        }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                ) {
-                    Text(
-                        text = "HDR",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = if (isHdr) tokens.accentOn else tokens.textSecondary,
+            val isBw = settings.treatment == "bw"
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (isBw) tokens.accent else tokens.bgSurface)
+                    .border(
+                        1.dp,
+                        if (isBw) tokens.accent else tokens.borderSubtle,
+                        RoundedCornerShape(14.dp),
                     )
-                }
-                val isBw = settings.treatment == "bw"
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(if (isBw) tokens.accent else tokens.bgSurface)
-                        .border(
-                            1.dp,
-                            if (isBw) tokens.accent else tokens.borderSubtle,
-                            RoundedCornerShape(14.dp),
-                        )
-                        .clickable {
-                            onChange(settings.copy(treatment = if (isBw) "color" else "bw"), true)
-                        }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                ) {
-                    Text(
-                        text = "B&W",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = if (isBw) tokens.accentOn else tokens.textSecondary,
-                    )
-                }
+                    .clickable {
+                        onChange(settings.copy(treatment = if (isBw) "color" else "bw"), true)
+                    }
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = "B&W",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = if (isBw) tokens.accentOn else tokens.textSecondary,
+                )
             }
         }
 
@@ -1815,7 +1540,7 @@ private fun ToneDialPanel(
 }
 
 // =========================================================================
-// TAB 3: COLOR (HSL & B&W Mix / Grading Wheels / Point Color / Calibration)
+// TAB 3: COLOR (HSL Band Dots + Tactile Dial / Grading Wheels + Luma Dial)
 // =========================================================================
 
 @Composable
@@ -1825,493 +1550,11 @@ private fun ColorDialPanel(
     hslBandIndex: Int,
     hslChannelMode: Int,
     gradeZone: Int,
-    selectedPointColorId: String?,
-    selectedPointColorParam: String,
-    selectedCalParam: String,
     tokens: GalleriaTokens,
     onSubModeChange: (Int) -> Unit,
     onHslBandChange: (Int) -> Unit,
     onHslChannelModeChange: (Int) -> Unit,
     onGradeZoneChange: (Int) -> Unit,
-    onSelectPointColor: (String?) -> Unit,
-    onSelectPointColorParam: (String) -> Unit,
-    onSelectCalParam: (String) -> Unit,
-    onChange: (DevelopSettings, Boolean) -> Unit,
-    onCommit: () -> Unit,
-) {
-    Column(
-        modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            SegmentedPillBar(
-                options = listOf("HSL", "Grading", "Point", "Calibrate"),
-                selectedIndex = subMode.coerceIn(0, 3),
-                tokens = tokens,
-                onSelect = onSubModeChange,
-            )
-            if (subMode == 0) {
-                val (bandName, _) = HslBandMeta[hslBandIndex.coerceIn(0, HslBandMeta.lastIndex)]
-                val bandKey = bandName.lowercase(Locale.US)
-                val hsl = settings.mixer[bandKey] ?: DevHsl()
-                val bwVal = settings.bwMix[bandKey] ?: 0f
-                val bandModified = if (settings.treatment == "bw") abs(bwVal) > 0.5f else (abs(hsl.hue) > 0.5f || abs(hsl.sat) > 0.5f || abs(hsl.lum) > 0.5f)
-                if (bandModified) {
-                    Text(
-                        text = "Reset $bandName",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = tokens.accent,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable {
-                                if (settings.treatment == "bw") {
-                                    val nextBw = settings.bwMix.toMutableMap().apply { put(bandKey, 0f) }
-                                    onChange(settings.copy(bwMix = nextBw), true)
-                                } else {
-                                    val nextMap = settings.mixer.toMutableMap().apply { put(bandKey, DevHsl()) }
-                                    onChange(settings.copy(mixer = nextMap), true)
-                                }
-                            }
-                            .padding(horizontal = 6.dp, vertical = 3.dp),
-                    )
-                }
-            }
-            if (subMode == 3 && settings.calibration != DevCalibration()) {
-                Text(
-                    text = "Reset",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = tokens.accent,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onChange(settings.copy(calibration = DevCalibration()), true) }
-                        .padding(horizontal = 6.dp, vertical = 3.dp),
-                )
-            }
-        }
-
-        when (subMode) {
-            0 -> {
-                val (bandName, bandColor) = HslBandMeta[hslBandIndex.coerceIn(0, HslBandMeta.lastIndex)]
-                val bandKey = bandName.lowercase(Locale.US)
-                val hsl = settings.mixer[bandKey] ?: DevHsl()
-                val isBw = settings.treatment == "bw"
-
-                // 8 vivid color channel dots
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    HslBandMeta.forEachIndexed { idx, (name, color) ->
-                        val selected = idx == hslBandIndex
-                        val k = name.lowercase(Locale.US)
-                        val modified = if (isBw) {
-                            abs(settings.bwMix[k] ?: 0f) > 0.5f
-                        } else {
-                            val b = settings.mixer[k] ?: DevHsl()
-                            abs(b.hue) > 0.5f || abs(b.sat) > 0.5f || abs(b.lum) > 0.5f
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(if (selected) color.copy(alpha = 0.22f) else Color.Transparent)
-                                .border(
-                                    width = if (selected) 2.dp else if (modified) 1.2.dp else 0.dp,
-                                    color = if (selected) color else if (modified) color.copy(alpha = 0.7f) else Color.Transparent,
-                                    shape = CircleShape,
-                                )
-                                .clickable { onHslBandChange(idx) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(if (selected) 20.dp else 17.dp)
-                                    .clip(CircleShape)
-                                    .background(color),
-                            )
-                        }
-                    }
-                }
-
-                if (isBw) {
-                    val bwMixVal = settings.bwMix[bandKey] ?: 0f
-                    TactileHorizontalDial(
-                        label = "B&W $bandName Luminance",
-                        value = bwMixVal,
-                        min = -100f,
-                        max = 100f,
-                        defaultValue = 0f,
-                        totalTicks = 60,
-                        valueFormatter = ::fmtSigned,
-                        gradientColors = listOf(Color(0xFF20242C), bandColor, Color(0xFFF2F4F8)),
-                        tokens = tokens,
-                        onValueChange = { v ->
-                            val nextBw = settings.bwMix.toMutableMap().apply { put(bandKey, v) }
-                            onChange(settings.copy(bwMix = nextBw), false)
-                        },
-                        onValueChangeFinished = onCommit,
-                        compactHeader = true,
-                        modifier = Modifier.padding(bottom = 8.dp),
-                    )
-                } else {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        val modes = listOf(
-                            Triple(0, "Hue", fmtSigned(hsl.hue)),
-                            Triple(1, "Saturation", fmtSigned(hsl.sat)),
-                            Triple(2, "Luminance", fmtSigned(hsl.lum)),
-                        )
-                        modes.forEach { (idx, label, readout) ->
-                            val sel = hslChannelMode == idx
-                            Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(32.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (sel) bandColor.copy(alpha = 0.18f) else tokens.bgSurface)
-                                    .border(
-                                        width = 1.dp,
-                                        color = if (sel) bandColor else tokens.borderSubtle,
-                                        shape = RoundedCornerShape(12.dp),
-                                    )
-                                    .clickable { onHslChannelModeChange(idx) }
-                                    .padding(horizontal = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
-                                    ),
-                                    color = if (sel) tokens.textPrimary else tokens.textSecondary,
-                                    maxLines = 1,
-                                )
-                                Text(
-                                    text = readout,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = GalleriaMonoFont,
-                                        fontSize = 10.sp,
-                                    ),
-                                    color = if (sel) bandColor else tokens.textTertiary,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                    }
-
-                    val activeHslVal = when (hslChannelMode) {
-                        0 -> hsl.hue
-                        1 -> hsl.sat
-                        else -> hsl.lum
-                    }
-                    val activeHslLabel = when (hslChannelMode) {
-                        0 -> "$bandName Hue"
-                        1 -> "$bandName Saturation"
-                        else -> "$bandName Luminance"
-                    }
-                    val activeGradient = when (hslChannelMode) {
-                        0 -> listOf(
-                            HslBandMeta[(hslBandIndex + 7) % 8].second,
-                            bandColor,
-                            HslBandMeta[(hslBandIndex + 1) % 8].second,
-                        )
-                        1 -> listOf(Color(0xFF7B8090), bandColor)
-                        else -> listOf(Color(0xFF20242C), bandColor, Color(0xFFF2F4F8))
-                    }
-
-                    TactileHorizontalDial(
-                        label = activeHslLabel,
-                        value = activeHslVal,
-                        min = -100f,
-                        max = 100f,
-                        defaultValue = 0f,
-                        totalTicks = 60,
-                        valueFormatter = ::fmtSigned,
-                        gradientColors = activeGradient,
-                        tokens = tokens,
-                        onValueChange = { v ->
-                            val updatedHsl = when (hslChannelMode) {
-                                0 -> hsl.copy(hue = v)
-                                1 -> hsl.copy(sat = v)
-                                else -> hsl.copy(lum = v)
-                            }
-                            val nextMap = settings.mixer.toMutableMap().apply { put(bandKey, updatedHsl) }
-                            onChange(settings.copy(mixer = nextMap), false)
-                        },
-                        onValueChangeFinished = onCommit,
-                        compactHeader = true,
-                        modifier = Modifier.padding(bottom = 8.dp),
-                    )
-                }
-            }
-
-            1 -> {
-                val zones = listOf("Shadows", "Midtones", "Highlights", "Global")
-                val wheel = when (gradeZone) {
-                    0 -> settings.grading.shadows
-                    1 -> settings.grading.midtones
-                    2 -> settings.grading.highlights
-                    else -> settings.grading.global
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    zones.forEachIndexed { idx, lbl ->
-                        StudioMiniChip(
-                            label = lbl,
-                            selected = gradeZone == idx,
-                            tokens = tokens,
-                            onClick = { onGradeZoneChange(idx) },
-                        )
-                    }
-                }
-
-                ColorGradingWheelControl(
-                    label = "${zones[gradeZone]} Tint",
-                    wheel = wheel,
-                    tokens = tokens,
-                    wheelSize = 84.dp,
-                    onWheelChange = { w ->
-                        val nextG = when (gradeZone) {
-                            0 -> settings.grading.copy(shadows = w)
-                            1 -> settings.grading.copy(midtones = w)
-                            2 -> settings.grading.copy(highlights = w)
-                            else -> settings.grading.copy(global = w)
-                        }
-                        onChange(settings.copy(grading = nextG), false)
-                    },
-                    onCommit = onCommit,
-                )
-
-                TactileHorizontalDial(
-                    label = "${zones[gradeZone]} Luminance",
-                    value = wheel.lum,
-                    min = -100f,
-                    max = 100f,
-                    defaultValue = 0f,
-                    totalTicks = 60,
-                    valueFormatter = ::fmtSigned,
-                    tokens = tokens,
-                    compactHeader = true,
-                    onValueChange = { lv ->
-                        val nextG = when (gradeZone) {
-                            0 -> settings.grading.copy(shadows = wheel.copy(lum = lv))
-                            1 -> settings.grading.copy(midtones = wheel.copy(lum = lv))
-                            2 -> settings.grading.copy(highlights = wheel.copy(lum = lv))
-                            else -> settings.grading.copy(global = wheel.copy(lum = lv))
-                        }
-                        onChange(settings.copy(grading = nextG), false)
-                    },
-                    onValueChangeFinished = onCommit,
-                    modifier = Modifier.padding(bottom = 6.dp),
-                )
-            }
-
-            2 -> {
-                // Point Color Swatches (LightCraft v0.21)
-                val activePc = settings.pointColor.firstOrNull { it.id == selectedPointColorId }
-                    ?: settings.pointColor.firstOrNull()
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val quickTargets = listOf(
-                        Triple("Sky", 210f, Color(0xFF38BDF8)),
-                        Triple("Skin", 24f, Color(0xFFE6A57E)),
-                        Triple("Foliage", 120f, Color(0xFF52B788)),
-                        Triple("Warm", 42f, Color(0xFFFFCA3A)),
-                    )
-                    quickTargets.forEach { (label, hue, col) ->
-                        StudioMiniChip(
-                            label = "+ $label",
-                            selected = false,
-                            activeColor = col,
-                            tokens = tokens,
-                            onClick = {
-                                if (settings.pointColor.size < 8) {
-                                    val id = "pc-${System.currentTimeMillis()}"
-                                    val pc = DevPointColor(
-                                        id = id,
-                                        name = label,
-                                        srcHue = hue,
-                                        srcSat = 55f,
-                                        srcLum = 50f,
-                                        range = 40f,
-                                    )
-                                    onSelectPointColor(id)
-                                    onChange(settings.copy(pointColor = settings.pointColor + pc), true)
-                                }
-                            },
-                        )
-                    }
-                    settings.pointColor.forEach { pc ->
-                        StudioMiniChip(
-                            label = pc.name,
-                            selected = pc.id == activePc?.id,
-                            tokens = tokens,
-                            onClick = { onSelectPointColor(pc.id) },
-                        )
-                    }
-                    if (activePc != null) {
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(tokens.bgSurface)
-                                .border(1.dp, tokens.borderSubtle, CircleShape)
-                                .clickable {
-                                    val rem = settings.pointColor.filterNot { it.id == activePc.id }
-                                    onSelectPointColor(rem.firstOrNull()?.id)
-                                    onChange(settings.copy(pointColor = rem), true)
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Rounded.DeleteOutline, "Delete swatch", tint = tokens.danger, modifier = Modifier.size(16.dp))
-                        }
-                    }
-                }
-
-                if (activePc == null) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(140.dp)
-                            .padding(horizontal = 24.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "Add a Point Color swatch (Sky, Skin, Foliage, Warm) to shift specific hues cleanly.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = tokens.textTertiary,
-                        )
-                    }
-                } else {
-                    val pcItems = listOf(
-                        DialParameterItem("src_hue", "Target", Icons.Rounded.ColorLens, activePc.srcHue, 0f, 360f, 200f, "${activePc.srcHue.roundToInt()}°", { "${it.roundToInt()}°" }),
-                        DialParameterItem("hue_shift", "Hue Shift", Icons.Rounded.Palette, activePc.hueShift, -100f, 100f, 0f, fmtSigned(activePc.hueShift), ::fmtSigned),
-                        DialParameterItem("sat_shift", "Sat Shift", Icons.Rounded.WaterDrop, activePc.satShift, -100f, 100f, 0f, fmtSigned(activePc.satShift), ::fmtSigned, gradientColors = SaturationGradient),
-                        DialParameterItem("lum_shift", "Lum Shift", Icons.Rounded.WbSunny, activePc.lumShift, -100f, 100f, 0f, fmtSigned(activePc.lumShift), ::fmtSigned),
-                        DialParameterItem("range", "Range", Icons.Rounded.BlurCircular, activePc.range, 10f, 100f, 40f, "${activePc.range.roundToInt()}", { "${it.roundToInt()}" }),
-                    )
-                    val cur = pcItems.firstOrNull { it.id == selectedPointColorParam } ?: pcItems.first()
-                    DialParameterCarousel(pcItems, cur.id, tokens, onSelect = { onSelectPointColorParam(it.id) })
-                    TactileHorizontalDial(
-                        label = "${activePc.name} ${cur.label}",
-                        value = cur.value,
-                        min = cur.min,
-                        max = cur.max,
-                        defaultValue = cur.defaultValue,
-                        valueFormatter = cur.fullFormatter,
-                        gradientColors = cur.gradientColors,
-                        tokens = tokens,
-                        compactHeader = true,
-                        onValueChange = { v ->
-                            val updated = settings.pointColor.map { item ->
-                                if (item.id != activePc.id) item else when (cur.id) {
-                                    "src_hue" -> item.copy(srcHue = v)
-                                    "hue_shift" -> item.copy(hueShift = v)
-                                    "sat_shift" -> item.copy(satShift = v)
-                                    "lum_shift" -> item.copy(lumShift = v)
-                                    else -> item.copy(range = v)
-                                }
-                            }
-                            onChange(settings.copy(pointColor = updated), false)
-                        },
-                        onValueChangeFinished = onCommit,
-                        modifier = Modifier.padding(bottom = 8.dp),
-                    )
-                }
-            }
-
-            else -> {
-                // Camera Calibration Primaries
-                val cal = settings.calibration
-                val calItems = listOf(
-                    DialParameterItem("shadows_tint", "Sh. Tint", Icons.Rounded.Tonality, cal.shadowsTint, -100f, 100f, 0f, fmtSigned(cal.shadowsTint), ::fmtSigned, gradientColors = TintGradient),
-                    DialParameterItem("red_hue", "Red Hue", Icons.Rounded.Camera, cal.redHue, -100f, 100f, 0f, fmtSigned(cal.redHue), ::fmtSigned),
-                    DialParameterItem("red_sat", "Red Sat", Icons.Rounded.WaterDrop, cal.redSat, -100f, 100f, 0f, fmtSigned(cal.redSat), ::fmtSigned),
-                    DialParameterItem("green_hue", "Grn Hue", Icons.Rounded.Camera, cal.greenHue, -100f, 100f, 0f, fmtSigned(cal.greenHue), ::fmtSigned),
-                    DialParameterItem("green_sat", "Grn Sat", Icons.Rounded.WaterDrop, cal.greenSat, -100f, 100f, 0f, fmtSigned(cal.greenSat), ::fmtSigned),
-                    DialParameterItem("blue_hue", "Blu Hue", Icons.Rounded.Camera, cal.blueHue, -100f, 100f, 0f, fmtSigned(cal.blueHue), ::fmtSigned),
-                    DialParameterItem("blue_sat", "Blu Sat", Icons.Rounded.WaterDrop, cal.blueSat, -100f, 100f, 0f, fmtSigned(cal.blueSat), ::fmtSigned),
-                )
-                val cur = calItems.firstOrNull { it.id == selectedCalParam } ?: calItems.first()
-                DialParameterCarousel(calItems, cur.id, tokens, onSelect = { onSelectCalParam(it.id) })
-                TactileHorizontalDial(
-                    label = "Calibration · ${cur.label}",
-                    value = cur.value,
-                    min = cur.min,
-                    max = cur.max,
-                    defaultValue = cur.defaultValue,
-                    valueFormatter = cur.fullFormatter,
-                    gradientColors = cur.gradientColors,
-                    tokens = tokens,
-                    compactHeader = true,
-                    onValueChange = { v ->
-                        val nextCal = when (cur.id) {
-                            "shadows_tint" -> cal.copy(shadowsTint = v)
-                            "red_hue" -> cal.copy(redHue = v)
-                            "red_sat" -> cal.copy(redSat = v)
-                            "green_hue" -> cal.copy(greenHue = v)
-                            "green_sat" -> cal.copy(greenSat = v)
-                            "blue_hue" -> cal.copy(blueHue = v)
-                            else -> cal.copy(blueSat = v)
-                        }
-                        onChange(settings.copy(calibration = nextCal), false)
-                    },
-                    onValueChangeFinished = onCommit,
-                    modifier = Modifier.padding(bottom = 8.dp),
-                )
-            }
-        }
-    }
-}
-
-// =========================================================================
-// TAB 4: DETAIL, OPTICS, AI LENS BLUR & HEAL/CLONE SPOTS
-// =========================================================================
-
-@Composable
-private fun DetailDialPanel(
-    settings: DevelopSettings,
-    subMode: Int,
-    selectedParamId: String,
-    selectedBlurParam: String,
-    healMode: String,
-    selectedSpotId: String?,
-    selectedSpotParam: String,
-    tokens: GalleriaTokens,
-    onSubModeChange: (Int) -> Unit,
-    onSelectParam: (String) -> Unit,
-    onSelectBlurParam: (String) -> Unit,
-    onHealModeChange: (String) -> Unit,
-    onSelectSpot: (String?) -> Unit,
-    onSelectSpotParam: (String) -> Unit,
     onChange: (DevelopSettings, Boolean) -> Unit,
     onCommit: () -> Unit,
 ) {
@@ -2327,270 +1570,437 @@ private fun DetailDialPanel(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             SegmentedPillBar(
-                options = listOf("Detail & Optics", "AI Blur", "Heal"),
-                selectedIndex = subMode.coerceIn(0, 2),
+                options = listOf("Color Mixer (HSL)", "Grading Wheels"),
+                selectedIndex = subMode,
                 tokens = tokens,
                 onSelect = onSubModeChange,
             )
-            when (subMode) {
-                0 -> {
-                    val caOn = settings.optics.removeCa
-                    StudioMiniChip(
-                        label = if (caOn) "CA On" else "CA Off",
-                        selected = caOn,
-                        tokens = tokens,
-                        onClick = { onChange(settings.copy(optics = settings.optics.copy(removeCa = !caOn)), true) },
+            if (subMode == 0) {
+                val (bandName, _) = HslBandMeta[hslBandIndex.coerceIn(0, HslBandMeta.lastIndex)]
+                val bandKey = bandName.lowercase(Locale.US)
+                val hsl = settings.mixer[bandKey] ?: DevHsl()
+                val bandModified = abs(hsl.hue) > 0.5f || abs(hsl.sat) > 0.5f || abs(hsl.lum) > 0.5f
+                if (bandModified) {
+                    Text(
+                        text = "Reset $bandName",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = tokens.accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                val nextMap = settings.mixer.toMutableMap().apply { put(bandKey, DevHsl()) }
+                                onChange(settings.copy(mixer = nextMap), true)
+                            }
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
                     )
-                }
-                1 -> {
-                    val blurOn = settings.lensBlur.enabled
-                    StudioMiniChip(
-                        label = if (blurOn) "Blur On" else "Enable",
-                        selected = blurOn,
-                        tokens = tokens,
-                        onClick = {
-                            onChange(settings.copy(lensBlur = settings.lensBlur.copy(enabled = !blurOn)), true)
-                        },
-                    )
-                }
-                2 -> {
-                    if (settings.spots.isNotEmpty()) {
-                        Text(
-                            text = "Clear (${settings.spots.size})",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = tokens.danger,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable {
-                                    onSelectSpot(null)
-                                    onChange(settings.copy(spots = emptyList()), true)
-                                }
-                                .padding(horizontal = 6.dp, vertical = 3.dp),
-                        )
-                    }
                 }
             }
         }
 
-        when (subMode) {
-            0 -> {
-                val detailItems = listOf(
-                    DialParameterItem("texture", "Texture", Icons.Rounded.Texture, settings.effects.texture, -100f, 100f, 0f, fmtSigned(settings.effects.texture), ::fmtSigned),
-                    DialParameterItem("clarity", "Clarity", Icons.Rounded.LensBlur, settings.effects.clarity, -100f, 100f, 0f, fmtSigned(settings.effects.clarity), ::fmtSigned),
-                    DialParameterItem("dehaze", "Dehaze", Icons.Rounded.CloudQueue, settings.effects.dehaze, -100f, 100f, 0f, fmtSigned(settings.effects.dehaze), ::fmtSigned),
-                    DialParameterItem("sharpen", "Sharpen", Icons.Rounded.Details, settings.detail.sharpenAmount, 0f, 150f, 0f, "${settings.detail.sharpenAmount.roundToInt()}", { "${it.roundToInt()}" }),
-                    DialParameterItem("luma_nr", "Luma NR", Icons.Rounded.BlurOn, settings.detail.nrLuminance, 0f, 100f, 0f, "${settings.detail.nrLuminance.roundToInt()}", { "${it.roundToInt()}" }),
-                    DialParameterItem("color_nr", "Color NR", Icons.Rounded.BlurCircular, settings.detail.nrColor, 0f, 100f, 0f, "${settings.detail.nrColor.roundToInt()}", { "${it.roundToInt()}" }),
-                    DialParameterItem("vignette", "Vignette", Icons.Rounded.Vignette, settings.vignette.amount, -100f, 100f, 0f, fmtSigned(settings.vignette.amount), ::fmtSigned),
-                    DialParameterItem("midpoint", "Midpoint", Icons.Rounded.RadioButtonUnchecked, settings.vignette.midpoint, 0f, 100f, 50f, "${settings.vignette.midpoint.roundToInt()}", { "${it.roundToInt()}" }),
-                    DialParameterItem("feather", "Feather", Icons.Rounded.BlurCircular, settings.vignette.feather, 0f, 100f, 50f, "${settings.vignette.feather.roundToInt()}", { "${it.roundToInt()}" }),
-                    DialParameterItem("grain", "Grain", Icons.Rounded.Grain, settings.grain.amount, 0f, 100f, 0f, "${settings.grain.amount.roundToInt()}", { "${it.roundToInt()}" }),
-                    DialParameterItem("grain_size", "Grain Size", Icons.Rounded.ScatterPlot, settings.grain.size, 0f, 100f, 25f, "${settings.grain.size.roundToInt()}", { "${it.roundToInt()}" }),
-                    DialParameterItem("distortion", "Distortion", Icons.Rounded.FilterTiltShift, settings.optics.distortion, -100f, 100f, 0f, fmtSigned(settings.optics.distortion), ::fmtSigned),
-                    DialParameterItem("defringe_p", "Defringe P", Icons.Rounded.InvertColors, settings.optics.defringePurpleAmount, 0f, 100f, 0f, "${settings.optics.defringePurpleAmount.roundToInt()}", { "${it.roundToInt()}" }),
-                    DialParameterItem("defringe_g", "Defringe G", Icons.Rounded.InvertColors, settings.optics.defringeGreenAmount, 0f, 100f, 0f, "${settings.optics.defringeGreenAmount.roundToInt()}", { "${it.roundToInt()}" }),
-                )
-                val activeItem = detailItems.firstOrNull { it.id == selectedParamId } ?: detailItems.first()
+        if (subMode == 0) {
+            val (bandName, bandColor) = HslBandMeta[hslBandIndex.coerceIn(0, HslBandMeta.lastIndex)]
+            val bandKey = bandName.lowercase(Locale.US)
+            val hsl = settings.mixer[bandKey] ?: DevHsl()
 
-                DialParameterCarousel(
-                    items = detailItems,
-                    selectedId = activeItem.id,
-                    tokens = tokens,
-                    onSelect = { onSelectParam(it.id) },
-                )
-
-                TactileHorizontalDial(
-                    label = activeItem.label,
-                    value = activeItem.value,
-                    min = activeItem.min,
-                    max = activeItem.max,
-                    defaultValue = activeItem.defaultValue,
-                    totalTicks = activeItem.totalTicks,
-                    majorTickEvery = activeItem.majorTickEvery,
-                    valueFormatter = activeItem.fullFormatter,
-                    tokens = tokens,
-                    onValueChange = { v ->
-                        val next = when (activeItem.id) {
-                            "texture" -> settings.copy(effects = settings.effects.copy(texture = v))
-                            "clarity" -> settings.copy(effects = settings.effects.copy(clarity = v))
-                            "dehaze" -> settings.copy(effects = settings.effects.copy(dehaze = v))
-                            "sharpen" -> settings.copy(detail = settings.detail.copy(sharpenAmount = v))
-                            "luma_nr" -> settings.copy(detail = settings.detail.copy(nrLuminance = v))
-                            "color_nr" -> settings.copy(detail = settings.detail.copy(nrColor = v))
-                            "vignette" -> settings.copy(vignette = settings.vignette.copy(amount = v))
-                            "midpoint" -> settings.copy(vignette = settings.vignette.copy(midpoint = v))
-                            "feather" -> settings.copy(vignette = settings.vignette.copy(feather = v))
-                            "grain" -> settings.copy(grain = settings.grain.copy(amount = v))
-                            "grain_size" -> settings.copy(grain = settings.grain.copy(size = v))
-                            "distortion" -> settings.copy(optics = settings.optics.copy(distortion = v))
-                            "defringe_p" -> settings.copy(optics = settings.optics.copy(defringePurpleAmount = v))
-                            else -> settings.copy(optics = settings.optics.copy(defringeGreenAmount = v))
-                        }
-                        onChange(next, false)
-                    },
-                    onValueChangeFinished = onCommit,
-                    modifier = Modifier.padding(bottom = 8.dp),
-                )
-            }
-
-            1 -> {
-                // AI Lens Blur (Depth Map Bokeh + Tap-to-Focus + 5 Aperture Shapes)
-                val lb = settings.lensBlur
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    StudioMiniChip(
-                        label = if (lb.aiFocus) "AI Subject Focus" else "Point Focus",
-                        selected = lb.aiFocus,
-                        tokens = tokens,
-                        onClick = {
-                            onChange(settings.copy(lensBlur = lb.copy(enabled = true, aiFocus = !lb.aiFocus)), true)
-                        },
-                    )
-                    listOf(
-                        "circle" to "Circle",
-                        "bubble" to "Bubble",
-                        "pentagon" to "5-Blade",
-                        "ring" to "Reflex",
-                        "catseye" to "Cat's Eye",
-                    ).forEach { (key, label) ->
-                        StudioMiniChip(
-                            label = label,
-                            selected = lb.bokehShape == key,
-                            tokens = tokens,
-                            onClick = {
-                                onChange(settings.copy(lensBlur = lb.copy(enabled = true, bokehShape = key)), true)
-                            },
-                        )
-                    }
-                }
-
-                val blurItems = listOf(
-                    DialParameterItem("amount", "Blur Amount", Icons.Rounded.LensBlur, lb.amount, 0f, 100f, 35f, "${lb.amount.roundToInt()}", { "${it.roundToInt()}%" }),
-                    DialParameterItem("focal_range", "Focal Range", Icons.Rounded.CenterFocusStrong, lb.focalRange, 5f, 100f, 30f, "${lb.focalRange.roundToInt()}", { "${it.roundToInt()}%" }),
-                    DialParameterItem("bokeh_boost", "Bokeh Boost", Icons.Rounded.WbSunny, lb.bokehBoost, 0f, 100f, 25f, "${lb.bokehBoost.roundToInt()}", { "${it.roundToInt()}%" }),
-                )
-                val activeBlur = blurItems.firstOrNull { it.id == selectedBlurParam } ?: blurItems.first()
-                DialParameterCarousel(blurItems, activeBlur.id, tokens, onSelect = { onSelectBlurParam(it.id) })
-                TactileHorizontalDial(
-                    label = activeBlur.label,
-                    value = activeBlur.value,
-                    min = activeBlur.min,
-                    max = activeBlur.max,
-                    defaultValue = activeBlur.defaultValue,
-                    valueFormatter = activeBlur.fullFormatter,
-                    tokens = tokens,
-                    compactHeader = true,
-                    onValueChange = { v ->
-                        val nextLb = when (activeBlur.id) {
-                            "amount" -> lb.copy(enabled = true, amount = v)
-                            "focal_range" -> lb.copy(enabled = true, focalRange = v)
-                            else -> lb.copy(enabled = true, bokehBoost = v)
-                        }
-                        onChange(settings.copy(lensBlur = nextLb), false)
-                    },
-                    onValueChangeFinished = onCommit,
-                    modifier = Modifier.padding(bottom = 8.dp),
-                )
-            }
-
-            else -> {
-                // Heal / Clone Spot Retouching
-                val activeSpot = settings.spots.firstOrNull { it.id == selectedSpotId } ?: settings.spots.lastOrNull()
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    StudioMiniChip("Heal", healMode == "heal", tokens) { onHealModeChange("heal") }
-                    StudioMiniChip("Clone", healMode == "clone", tokens) { onHealModeChange("clone") }
-                    settings.spots.forEachIndexed { idx, sp ->
-                        StudioMiniChip(
-                            label = "#${idx + 1}",
-                            selected = sp.id == activeSpot?.id,
-                            tokens = tokens,
-                            onClick = { onSelectSpot(sp.id) },
-                        )
-                    }
-                    if (activeSpot != null) {
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(tokens.bgSurface)
-                                .border(1.dp, tokens.borderSubtle, CircleShape)
-                                .clickable {
-                                    val rem = settings.spots.filterNot { it.id == activeSpot.id }
-                                    onSelectSpot(rem.lastOrNull()?.id)
-                                    onChange(settings.copy(spots = rem), true)
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Rounded.DeleteOutline, "Delete spot", tint = tokens.danger, modifier = Modifier.size(16.dp))
-                        }
-                    }
-                }
-
-                if (activeSpot == null) {
+            // 8 vivid color channel dots
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                HslBandMeta.forEachIndexed { idx, (name, color) ->
+                    val selected = idx == hslBandIndex
+                    val bandVal = settings.mixer[name.lowercase(Locale.US)] ?: DevHsl()
+                    val modified = abs(bandVal.hue) > 0.5f || abs(bandVal.sat) > 0.5f || abs(bandVal.lum) > 0.5f
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .height(140.dp)
-                            .padding(horizontal = 24.dp),
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(if (selected) color.copy(alpha = 0.22f) else Color.Transparent)
+                            .border(
+                                width = if (selected) 2.dp else if (modified) 1.2.dp else 0.dp,
+                                color = if (selected) color else if (modified) color.copy(alpha = 0.7f) else Color.Transparent,
+                                shape = CircleShape,
+                            )
+                            .clickable { onHslBandChange(idx) },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            text = "Tap any blemish or dust spot directly on the photograph to remove it.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = tokens.textTertiary,
+                        Box(
+                            modifier = Modifier
+                                .size(if (selected) 20.dp else 17.dp)
+                                .clip(CircleShape)
+                                .background(color),
                         )
                     }
-                } else {
-                    val spotItems = listOf(
-                        DialParameterItem("radius", "Size", Icons.Rounded.Healing, activeSpot.radius * 100f, 1f, 15f, 4.5f, "${(activeSpot.radius * 100f).roundToInt()}", { "${it.roundToInt()}%" }),
-                        DialParameterItem("feather", "Feather", Icons.Rounded.BlurCircular, activeSpot.feather, 0f, 100f, 50f, "${activeSpot.feather.roundToInt()}", { "${it.roundToInt()}%" }),
-                        DialParameterItem("opacity", "Opacity", Icons.Rounded.Tonality, activeSpot.opacity, 10f, 100f, 100f, "${activeSpot.opacity.roundToInt()}", { "${it.roundToInt()}%" }),
-                    )
-                    val cur = spotItems.firstOrNull { it.id == selectedSpotParam } ?: spotItems.first()
-                    DialParameterCarousel(spotItems, cur.id, tokens, onSelect = { onSelectSpotParam(it.id) })
-                    TactileHorizontalDial(
-                        label = "Spot ${cur.label}",
-                        value = cur.value,
-                        min = cur.min,
-                        max = cur.max,
-                        defaultValue = cur.defaultValue,
-                        valueFormatter = cur.fullFormatter,
+                }
+            }
+
+            // Hue / Saturation / Luminance mode selector pills
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val modes = listOf(
+                    Triple(0, "Hue", fmtSigned(hsl.hue)),
+                    Triple(1, "Saturation", fmtSigned(hsl.sat)),
+                    Triple(2, "Luminance", fmtSigned(hsl.lum)),
+                )
+                modes.forEach { (idx, label, readout) ->
+                    val sel = hslChannelMode == idx
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (sel) bandColor.copy(alpha = 0.18f) else tokens.bgSurface)
+                            .border(
+                                width = 1.dp,
+                                color = if (sel) bandColor else tokens.borderSubtle,
+                                shape = RoundedCornerShape(12.dp),
+                            )
+                            .clickable { onHslChannelModeChange(idx) }
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                            ),
+                            color = if (sel) tokens.textPrimary else tokens.textSecondary,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = readout,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = GalleriaMonoFont,
+                                fontSize = 10.sp,
+                            ),
+                            color = if (sel) bandColor else tokens.textTertiary,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+
+            val activeHslVal = when (hslChannelMode) {
+                0 -> hsl.hue
+                1 -> hsl.sat
+                else -> hsl.lum
+            }
+            val activeHslLabel = when (hslChannelMode) {
+                0 -> "$bandName Hue"
+                1 -> "$bandName Saturation"
+                else -> "$bandName Luminance"
+            }
+            val activeGradient = when (hslChannelMode) {
+                0 -> listOf(
+                    HslBandMeta[(hslBandIndex + 7) % 8].second,
+                    bandColor,
+                    HslBandMeta[(hslBandIndex + 1) % 8].second,
+                )
+                1 -> listOf(Color(0xFF7B8090), bandColor)
+                else -> listOf(Color(0xFF20242C), bandColor, Color(0xFFF2F4F8))
+            }
+
+            TactileHorizontalDial(
+                label = activeHslLabel,
+                value = activeHslVal,
+                min = -100f,
+                max = 100f,
+                defaultValue = 0f,
+                totalTicks = 60,
+                valueFormatter = ::fmtSigned,
+                gradientColors = activeGradient,
+                tokens = tokens,
+                onValueChange = { v ->
+                    val updatedHsl = when (hslChannelMode) {
+                        0 -> hsl.copy(hue = v)
+                        1 -> hsl.copy(sat = v)
+                        else -> hsl.copy(lum = v)
+                    }
+                    val nextMap = settings.mixer.toMutableMap().apply { put(bandKey, updatedHsl) }
+                    onChange(settings.copy(mixer = nextMap), false)
+                },
+                onValueChangeFinished = onCommit,
+                compactHeader = true,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+        } else {
+            val zones = listOf("Shadows", "Midtones", "Highlights", "Global")
+            val wheel = when (gradeZone) {
+                0 -> settings.grading.shadows
+                1 -> settings.grading.midtones
+                2 -> settings.grading.highlights
+                else -> settings.grading.global
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                zones.forEachIndexed { idx, lbl ->
+                    StudioMiniChip(
+                        label = lbl,
+                        selected = gradeZone == idx,
                         tokens = tokens,
-                        compactHeader = true,
-                        onValueChange = { v ->
-                            val nextSpots = settings.spots.map { sp ->
-                                if (sp.id != activeSpot.id) sp else when (cur.id) {
-                                    "radius" -> sp.copy(radius = (v / 100f).coerceIn(0.008f, 0.15f))
-                                    "feather" -> sp.copy(feather = v)
-                                    else -> sp.copy(opacity = v)
-                                }
-                            }
-                            onChange(settings.copy(spots = nextSpots), false)
-                        },
-                        onValueChangeFinished = onCommit,
-                        modifier = Modifier.padding(bottom = 8.dp),
+                        onClick = { onGradeZoneChange(idx) },
                     )
                 }
             }
+
+            ColorGradingWheelControl(
+                label = "${zones[gradeZone]} Tint",
+                wheel = wheel,
+                tokens = tokens,
+                wheelSize = 84.dp,
+                onWheelChange = { w ->
+                    val nextG = when (gradeZone) {
+                        0 -> settings.grading.copy(shadows = w)
+                        1 -> settings.grading.copy(midtones = w)
+                        2 -> settings.grading.copy(highlights = w)
+                        else -> settings.grading.copy(global = w)
+                    }
+                    onChange(settings.copy(grading = nextG), false)
+                },
+                onCommit = onCommit,
+            )
+
+            TactileHorizontalDial(
+                label = "${zones[gradeZone]} Luminance",
+                value = wheel.lum,
+                min = -100f,
+                max = 100f,
+                defaultValue = 0f,
+                totalTicks = 60,
+                valueFormatter = ::fmtSigned,
+                tokens = tokens,
+                compactHeader = true,
+                onValueChange = { lv ->
+                    val nextG = when (gradeZone) {
+                        0 -> settings.grading.copy(shadows = wheel.copy(lum = lv))
+                        1 -> settings.grading.copy(midtones = wheel.copy(lum = lv))
+                        2 -> settings.grading.copy(highlights = wheel.copy(lum = lv))
+                        else -> settings.grading.copy(global = wheel.copy(lum = lv))
+                    }
+                    onChange(settings.copy(grading = nextG), false)
+                },
+                onValueChangeFinished = onCommit,
+                modifier = Modifier.padding(bottom = 6.dp),
+            )
         }
     }
 }
 
 // =========================================================================
-// TAB 5: CROP, TRANSFORM/UPRIGHT & ALL 8 LOCAL MASKS (AI + BRUSH + RANGE)
+// TAB 4: DETAIL & EFFECTS (Circular Parameter Carousel + Tactile Dial)
+// =========================================================================
+
+@Composable
+private fun DetailDialPanel(
+    settings: DevelopSettings,
+    selectedParamId: String,
+    tokens: GalleriaTokens,
+    onSelectParam: (String) -> Unit,
+    onChange: (DevelopSettings, Boolean) -> Unit,
+    onCommit: () -> Unit,
+) {
+    val detailItems = listOf(
+        DialParameterItem(
+            id = "texture",
+            label = "Texture",
+            icon = Icons.Rounded.Texture,
+            value = settings.effects.texture,
+            min = -100f,
+            max = 100f,
+            defaultValue = 0f,
+            shortValue = fmtSigned(settings.effects.texture),
+            fullFormatter = ::fmtSigned,
+        ),
+        DialParameterItem(
+            id = "clarity",
+            label = "Clarity",
+            icon = Icons.Rounded.LensBlur,
+            value = settings.effects.clarity,
+            min = -100f,
+            max = 100f,
+            defaultValue = 0f,
+            shortValue = fmtSigned(settings.effects.clarity),
+            fullFormatter = ::fmtSigned,
+        ),
+        DialParameterItem(
+            id = "dehaze",
+            label = "Dehaze",
+            icon = Icons.Rounded.CloudQueue,
+            value = settings.effects.dehaze,
+            min = -100f,
+            max = 100f,
+            defaultValue = 0f,
+            shortValue = fmtSigned(settings.effects.dehaze),
+            fullFormatter = ::fmtSigned,
+        ),
+        DialParameterItem(
+            id = "sharpen",
+            label = "Sharpen",
+            icon = Icons.Rounded.Details,
+            value = settings.detail.sharpenAmount,
+            min = 0f,
+            max = 150f,
+            defaultValue = 0f,
+            shortValue = "${settings.detail.sharpenAmount.roundToInt()}",
+            fullFormatter = { "${it.roundToInt()}" },
+        ),
+        DialParameterItem(
+            id = "luma_nr",
+            label = "Luma NR",
+            icon = Icons.Rounded.BlurOn,
+            value = settings.detail.nrLuminance,
+            min = 0f,
+            max = 100f,
+            defaultValue = 0f,
+            shortValue = "${settings.detail.nrLuminance.roundToInt()}",
+            fullFormatter = { "${it.roundToInt()}" },
+        ),
+        DialParameterItem(
+            id = "color_nr",
+            label = "Color NR",
+            icon = Icons.Rounded.BlurCircular,
+            value = settings.detail.nrColor,
+            min = 0f,
+            max = 100f,
+            defaultValue = 0f,
+            shortValue = "${settings.detail.nrColor.roundToInt()}",
+            fullFormatter = { "${it.roundToInt()}" },
+        ),
+        DialParameterItem(
+            id = "vignette",
+            label = "Vignette",
+            icon = Icons.Rounded.Vignette,
+            value = settings.vignette.amount,
+            min = -100f,
+            max = 100f,
+            defaultValue = 0f,
+            shortValue = fmtSigned(settings.vignette.amount),
+            fullFormatter = ::fmtSigned,
+        ),
+        DialParameterItem(
+            id = "midpoint",
+            label = "Midpoint",
+            icon = Icons.Rounded.RadioButtonUnchecked,
+            value = settings.vignette.midpoint,
+            min = 0f,
+            max = 100f,
+            defaultValue = 50f,
+            shortValue = "${settings.vignette.midpoint.roundToInt()}",
+            fullFormatter = { "${it.roundToInt()}" },
+        ),
+        DialParameterItem(
+            id = "feather",
+            label = "Feather",
+            icon = Icons.Rounded.BlurCircular,
+            value = settings.vignette.feather,
+            min = 0f,
+            max = 100f,
+            defaultValue = 50f,
+            shortValue = "${settings.vignette.feather.roundToInt()}",
+            fullFormatter = { "${it.roundToInt()}" },
+        ),
+        DialParameterItem(
+            id = "grain",
+            label = "Grain",
+            icon = Icons.Rounded.Grain,
+            value = settings.grain.amount,
+            min = 0f,
+            max = 100f,
+            defaultValue = 0f,
+            shortValue = "${settings.grain.amount.roundToInt()}",
+            fullFormatter = { "${it.roundToInt()}" },
+        ),
+        DialParameterItem(
+            id = "grain_size",
+            label = "Grain Size",
+            icon = Icons.Rounded.ScatterPlot,
+            value = settings.grain.size,
+            min = 0f,
+            max = 100f,
+            defaultValue = 25f,
+            shortValue = "${settings.grain.size.roundToInt()}",
+            fullFormatter = { "${it.roundToInt()}" },
+        ),
+    )
+
+    val activeItem = detailItems.firstOrNull { it.id == selectedParamId } ?: detailItems.first()
+
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "PRESENCE · OPTICS · FILM GRAIN",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    letterSpacing = 1.05.sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = tokens.textTertiary,
+            )
+        }
+
+        DialParameterCarousel(
+            items = detailItems,
+            selectedId = activeItem.id,
+            tokens = tokens,
+            onSelect = { onSelectParam(it.id) },
+        )
+
+        TactileHorizontalDial(
+            label = activeItem.label,
+            value = activeItem.value,
+            min = activeItem.min,
+            max = activeItem.max,
+            defaultValue = activeItem.defaultValue,
+            totalTicks = activeItem.totalTicks,
+            majorTickEvery = activeItem.majorTickEvery,
+            valueFormatter = activeItem.fullFormatter,
+            tokens = tokens,
+            onValueChange = { v ->
+                val next = when (activeItem.id) {
+                    "texture" -> settings.copy(effects = settings.effects.copy(texture = v))
+                    "clarity" -> settings.copy(effects = settings.effects.copy(clarity = v))
+                    "dehaze" -> settings.copy(effects = settings.effects.copy(dehaze = v))
+                    "sharpen" -> settings.copy(detail = settings.detail.copy(sharpenAmount = v))
+                    "luma_nr" -> settings.copy(detail = settings.detail.copy(nrLuminance = v))
+                    "color_nr" -> settings.copy(detail = settings.detail.copy(nrColor = v))
+                    "vignette" -> settings.copy(vignette = settings.vignette.copy(amount = v))
+                    "midpoint" -> settings.copy(vignette = settings.vignette.copy(midpoint = v))
+                    "feather" -> settings.copy(vignette = settings.vignette.copy(feather = v))
+                    "grain" -> settings.copy(grain = settings.grain.copy(amount = v))
+                    else -> settings.copy(grain = settings.grain.copy(size = v))
+                }
+                onChange(next, false)
+            },
+            onValueChangeFinished = onCommit,
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
+    }
+}
+
+// =========================================================================
+// TAB 5: CROP, STRAIGHTEN & LOCAL MASKS
 // =========================================================================
 
 @Composable
@@ -2599,18 +2009,10 @@ private fun CropAndMasksDialPanel(
     subMode: Int,
     activeAspect: String,
     aspectPortrait: Boolean,
-    selectedTransformParam: String,
     activeMaskId: Long?,
     selectedMaskParam: String,
-    brushSize: Float,
-    brushErase: Boolean,
-    showMaskOverlay: Boolean,
     tokens: GalleriaTokens,
     onSubModeChange: (Int) -> Unit,
-    onSelectTransformParam: (String) -> Unit,
-    onBrushSizeChange: (Float) -> Unit,
-    onBrushEraseChange: (Boolean) -> Unit,
-    onToggleMaskOverlay: () -> Unit,
     onAspectSelected: (String) -> Unit,
     onToggleAspectOrientation: () -> Unit,
     onRotate90: () -> Unit,
@@ -2635,8 +2037,8 @@ private fun CropAndMasksDialPanel(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             SegmentedPillBar(
-                options = listOf("Crop", "Transform", "Masks"),
-                selectedIndex = subMode.coerceIn(0, 2),
+                options = listOf("Crop & Rotate", "Local Masks"),
+                selectedIndex = subMode,
                 tokens = tokens,
                 onSelect = onSubModeChange,
             )
@@ -2654,424 +2056,343 @@ private fun CropAndMasksDialPanel(
                             .padding(horizontal = 8.dp, vertical = 3.dp),
                     )
                 }
-            } else if (subMode == 1 && settings.geometry != DevGeometry()) {
-                Text(
-                    text = "Reset",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = tokens.accent,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onChange(settings.copy(geometry = DevGeometry()), true) }
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                )
-            } else if (subMode == 2 && settings.masks.isNotEmpty()) {
-                StudioMiniChip(
-                    label = if (showMaskOverlay) "Mask On" else "Mask Off",
-                    selected = showMaskOverlay,
-                    tokens = tokens,
-                    onClick = onToggleMaskOverlay,
-                )
             }
         }
 
-        when (subMode) {
-            0 -> {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val aspects = listOf(
-                        "free" to "Free",
-                        "original" to "Original",
-                        "1:1" to "1:1",
-                        "4:5" to if (aspectPortrait) "4:5" else "5:4",
-                        "3:2" to if (aspectPortrait) "2:3" else "3:2",
-                        "16:9" to if (aspectPortrait) "9:16" else "16:9",
-                    )
-                    aspects.forEach { (key, label) ->
-                        StudioMiniChip(
-                            label = label,
-                            selected = activeAspect == key,
-                            tokens = tokens,
-                            onClick = { onAspectSelected(key) },
-                        )
-                    }
-                    if (activeAspect in setOf("4:5", "3:2", "16:9")) {
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(tokens.accentSubtle)
-                                .border(1.dp, tokens.accent.copy(alpha = 0.45f), CircleShape)
-                                .clickable(onClick = onToggleAspectOrientation),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                Icons.Rounded.SwapHoriz,
-                                contentDescription = "Flip aspect orientation",
-                                tint = tokens.accent,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                    }
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    GeometryButton(
-                        icon = Icons.Rounded.RotateRight,
-                        label = "Rotate 90°",
-                        tokens = tokens,
-                        modifier = Modifier.weight(1f),
-                        onClick = onRotate90,
-                    )
-                    GeometryButton(
-                        icon = Icons.Rounded.Flip,
-                        label = "Flip H",
-                        active = settings.crop.flipH,
-                        tokens = tokens,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            onChange(settings.copy(crop = settings.crop.copy(flipH = !settings.crop.flipH)), true)
-                        },
-                    )
-                    GeometryButton(
-                        icon = Icons.Rounded.Flip,
-                        label = "Flip V",
-                        active = settings.crop.flipV,
-                        tokens = tokens,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            onChange(settings.copy(crop = settings.crop.copy(flipV = !settings.crop.flipV)), true)
-                        },
-                    )
-                }
-
-                TactileHorizontalDial(
-                    label = "Straighten",
-                    value = settings.crop.geometry.angle,
-                    min = -45f,
-                    max = 45f,
-                    defaultValue = 0f,
-                    totalTicks = 90,
-                    majorTickEvery = 5,
-                    valueFormatter = { String.format(Locale.US, "%+.1f°", it) },
-                    onValueChange = onStraightenChange,
-                    onValueChangeFinished = onStraightenFinished,
-                    onDraggingChange = onStraightenDraggingChange,
-                    tokens = tokens,
-                    compactHeader = true,
-                    modifier = Modifier.padding(bottom = 8.dp),
+        if (subMode == 0) {
+            // Aspect ratio chips + Portrait/Landscape swap button for non-square locked presets
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val aspects = listOf(
+                    "free" to "Free",
+                    "original" to "Original",
+                    "1:1" to "1:1",
+                    "4:5" to if (aspectPortrait) "4:5" else "5:4",
+                    "3:2" to if (aspectPortrait) "2:3" else "3:2",
+                    "16:9" to if (aspectPortrait) "9:16" else "16:9",
                 )
-            }
-
-            1 -> {
-                // Transform / Upright Geometry
-                val geom = settings.geometry
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    listOf(
-                        "off" to "Off",
-                        "auto" to "Auto Upright",
-                        "level" to "Level",
-                        "vertical" to "Vertical",
-                        "full" to "Full",
-                    ).forEach { (key, label) ->
-                        StudioMiniChip(
-                            label = label,
-                            selected = geom.upright == key,
-                            tokens = tokens,
-                            onClick = { onChange(settings.copy(geometry = geom.copy(upright = key)), true) },
-                        )
-                    }
+                aspects.forEach { (key, label) ->
+                    StudioMiniChip(
+                        label = label,
+                        selected = activeAspect == key,
+                        tokens = tokens,
+                        onClick = { onAspectSelected(key) },
+                    )
                 }
-
-                val geomItems = listOf(
-                    DialParameterItem("vertical", "Vertical", Icons.Rounded.Straighten, geom.vertical, -100f, 100f, 0f, fmtSigned(geom.vertical), ::fmtSigned),
-                    DialParameterItem("horizontal", "Horizontal", Icons.Rounded.SwapHoriz, geom.horizontal, -100f, 100f, 0f, fmtSigned(geom.horizontal), ::fmtSigned),
-                    DialParameterItem("rotate", "Fine Angle", Icons.Rounded.RotateRight, geom.rotate, -10f, 10f, 0f, String.format(Locale.US, "%+.1f°", geom.rotate), { String.format(Locale.US, "%+.1f°", it) }),
-                    DialParameterItem("aspect", "Aspect", Icons.Rounded.AspectRatio, geom.aspect, -100f, 100f, 0f, fmtSigned(geom.aspect), ::fmtSigned),
-                    DialParameterItem("scale", "Scale", Icons.Rounded.ZoomOutMap, geom.scale, 50f, 150f, 100f, "${geom.scale.roundToInt()}%", { "${it.roundToInt()}%" }),
-                )
-                val cur = geomItems.firstOrNull { it.id == selectedTransformParam } ?: geomItems.first()
-                DialParameterCarousel(geomItems, cur.id, tokens, onSelect = { onSelectTransformParam(it.id) })
-                TactileHorizontalDial(
-                    label = "Transform · ${cur.label}",
-                    value = cur.value,
-                    min = cur.min,
-                    max = cur.max,
-                    defaultValue = cur.defaultValue,
-                    valueFormatter = cur.fullFormatter,
-                    tokens = tokens,
-                    compactHeader = true,
-                    onValueChange = { v ->
-                        val nextG = when (cur.id) {
-                            "vertical" -> geom.copy(vertical = v)
-                            "horizontal" -> geom.copy(horizontal = v)
-                            "rotate" -> geom.copy(rotate = v)
-                            "aspect" -> geom.copy(aspect = v)
-                            else -> geom.copy(scale = v)
-                        }
-                        onChange(settings.copy(geometry = nextG), false)
-                    },
-                    onValueChangeFinished = onCommit,
-                    modifier = Modifier.padding(bottom = 8.dp),
-                )
-            }
-
-            else -> {
-                // Local Masks Sub-mode (ALL 8 LightCraft v0.21 Mask Types!)
-                val active = settings.masks.firstOrNull { it.id == activeMaskId } ?: settings.masks.firstOrNull()
-                val activeShape = active?.components?.firstOrNull()?.shape
-                val activeKind = activeShape?.kind ?: "radial"
-
-                fun addNewMask(namePrefix: String, shape: DevMaskShape, defaultAdjust: Map<String, Float>) {
-                    if (settings.masks.size < 12) {
-                        val nextId = (settings.masks.maxOfOrNull { it.id } ?: 0L) + 1L
-                        val next = DevMask(
-                            id = nextId,
-                            name = "$namePrefix $nextId",
-                            components = listOf(DevMaskComponent(shape = shape)),
-                            adjust = defaultAdjust,
-                        )
-                        onSelectMask(next.id)
-                        onChange(settings.copy(masks = settings.masks + next), true)
-                    }
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    StudioMiniChip("+ AI Subject", false, tokens) {
-                        addNewMask("Subject", DevMaskShape(kind = "ai_subject"), mapOf("exposure" to 0.25f, "clarity" to 10f))
-                    }
-                    StudioMiniChip("+ AI Sky", false, tokens) {
-                        addNewMask("Sky", DevMaskShape(kind = "ai_sky"), mapOf("exposure" to -0.35f, "dehaze" to 12f))
-                    }
-                    StudioMiniChip("+ AI BG", false, tokens) {
-                        addNewMask("BG", DevMaskShape(kind = "ai_background"), mapOf("exposure" to -0.3f))
-                    }
-                    StudioMiniChip("+ Brush", false, tokens) {
-                        onBrushEraseChange(false)
-                        addNewMask("Brush", DevMaskShape(kind = "brush", strokes = emptyList(), feather = 50f), mapOf("exposure" to 0.35f))
-                    }
-                    StudioMiniChip("+ Radial", false, tokens) {
-                        addNewMask(
-                            "Radial",
-                            DevMaskShape(kind = "radial", center = DevPoint(0.5f, 0.5f), rx = 0.28f, ry = 0.24f, angle = 0f, feather = 50f, invert = false),
-                            mapOf("exposure" to 0.35f),
-                        )
-                    }
-                    StudioMiniChip("+ Linear", false, tokens) {
-                        addNewMask(
-                            "Linear",
-                            DevMaskShape(kind = "linear", start = DevPoint(0.5f, 0.15f), end = DevPoint(0.5f, 0.55f)),
-                            mapOf("exposure" to -0.5f),
-                        )
-                    }
-                    StudioMiniChip("+ Luma", false, tokens) {
-                        addNewMask("Luma", DevMaskShape(kind = "luminance_range", min = 55f, max = 100f, feather = 18f), mapOf("highlights" to -20f))
-                    }
-                    StudioMiniChip("+ Color", false, tokens) {
-                        addNewMask("Color", DevMaskShape(kind = "color_range", hue = 210f, tolerance = 35f, feather = 15f), mapOf("saturation" to 20f))
-                    }
-                }
-
-                // Active mask layer chips + brush tools / invert / delete
-                if (settings.masks.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        settings.masks.forEachIndexed { idx, mask ->
-                            val k = mask.components.firstOrNull()?.shape?.kind ?: "radial"
-                            val tag = when (k) {
-                                "ai_subject" -> "AI Subj"
-                                "ai_sky" -> "AI Sky"
-                                "ai_background" -> "AI BG"
-                                "brush" -> "Brush"
-                                "linear" -> "Linear"
-                                "luminance_range" -> "Luma"
-                                "color_range" -> "Color"
-                                else -> "Radial"
-                            }
-                            StudioMiniChip(
-                                label = "$tag ${idx + 1}",
-                                selected = mask.id == active?.id,
-                                tokens = tokens,
-                                onClick = { onSelectMask(mask.id) },
-                            )
-                        }
-                        if (active != null && activeKind == "brush") {
-                            StudioMiniChip(
-                                label = if (brushErase) "Erase" else "Paint",
-                                selected = brushErase,
-                                tokens = tokens,
-                                onClick = { onBrushEraseChange(!brushErase) },
-                            )
-                            StudioMiniChip(
-                                label = "Size ${(brushSize * 100f).roundToInt()}",
-                                selected = false,
-                                tokens = tokens,
-                                onClick = {
-                                    val nextSize = when {
-                                        brushSize < 0.045f -> 0.06f
-                                        brushSize < 0.09f -> 0.11f
-                                        else -> 0.03f
-                                    }
-                                    onBrushSizeChange(nextSize)
-                                },
-                            )
-                        }
-                        if (active != null) {
-                            StudioMiniChip(
-                                label = if (active.invert) "Inverted" else "Invert",
-                                selected = active.invert,
-                                tokens = tokens,
-                                onClick = {
-                                    val nextMasks = settings.masks.map {
-                                        if (it.id == active.id) it.copy(invert = !it.invert) else it
-                                    }
-                                    onChange(settings.copy(masks = nextMasks), true)
-                                },
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .clip(CircleShape)
-                                    .background(tokens.bgSurface)
-                                    .border(1.dp, tokens.borderSubtle, CircleShape)
-                                    .clickable {
-                                        val remaining = settings.masks.filterNot { it.id == active.id }
-                                        onSelectMask(remaining.firstOrNull()?.id)
-                                        onChange(settings.copy(masks = remaining), true)
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.Rounded.DeleteOutline, "Delete mask", tint = tokens.danger, modifier = Modifier.size(15.dp))
-                            }
-                        }
-                    }
-                }
-
-                if (active == null) {
+                if (activeAspect in setOf("4:5", "3:2", "16:9")) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .height(126.dp)
-                            .padding(horizontal = 24.dp),
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(tokens.accentSubtle)
+                            .border(1.dp, tokens.accent.copy(alpha = 0.45f), CircleShape)
+                            .clickable(onClick = onToggleAspectOrientation),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            text = "Add an AI Subject, AI Sky, Brush, Radial, Linear, Luma, or Color Range mask above.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = tokens.textTertiary,
+                        Icon(
+                            Icons.Rounded.SwapHoriz,
+                            contentDescription = "Flip aspect orientation",
+                            tint = tokens.accent,
+                            modifier = Modifier.size(16.dp),
                         )
                     }
-                } else {
-                    val currentFeather = activeShape?.feather ?: 50f
-                    val maskItems = buildList {
-                        add(DialParameterItem("exposure", "Exposure", Icons.Rounded.WbSunny, active.adjust["exposure"] ?: 0f, -3f, 3f, 0f, String.format(Locale.US, "%+.1f", active.adjust["exposure"] ?: 0f), { String.format(Locale.US, "%+.2f EV", it) }))
-                        add(DialParameterItem("contrast", "Contrast", Icons.Rounded.Contrast, active.adjust["contrast"] ?: 0f, -100f, 100f, 0f, fmtSigned(active.adjust["contrast"] ?: 0f), ::fmtSigned))
-                        add(DialParameterItem("highlights", "Highlights", Icons.Rounded.BrightnessHigh, active.adjust["highlights"] ?: 0f, -100f, 100f, 0f, fmtSigned(active.adjust["highlights"] ?: 0f), ::fmtSigned))
-                        add(DialParameterItem("shadows", "Shadows", Icons.Rounded.BrightnessLow, active.adjust["shadows"] ?: 0f, -100f, 100f, 0f, fmtSigned(active.adjust["shadows"] ?: 0f), ::fmtSigned))
-                        add(DialParameterItem("temp", "Temp", Icons.Rounded.Thermostat, active.adjust["temp"] ?: 0f, -100f, 100f, 0f, fmtSigned(active.adjust["temp"] ?: 0f), ::fmtSigned, gradientColors = TempGradient))
-                        add(DialParameterItem("tint", "Tint", Icons.Rounded.Colorize, active.adjust["tint"] ?: 0f, -100f, 100f, 0f, fmtSigned(active.adjust["tint"] ?: 0f), ::fmtSigned, gradientColors = TintGradient))
-                        add(DialParameterItem("saturation", "Saturation", Icons.Rounded.WaterDrop, active.adjust["saturation"] ?: 0f, -100f, 100f, 0f, fmtSigned(active.adjust["saturation"] ?: 0f), ::fmtSigned, gradientColors = SaturationGradient))
-                        add(DialParameterItem("clarity", "Clarity", Icons.Rounded.LensBlur, active.adjust["clarity"] ?: 0f, -100f, 100f, 0f, fmtSigned(active.adjust["clarity"] ?: 0f), ::fmtSigned))
-                        add(DialParameterItem("dehaze", "Dehaze", Icons.Rounded.CloudQueue, active.adjust["dehaze"] ?: 0f, -100f, 100f, 0f, fmtSigned(active.adjust["dehaze"] ?: 0f), ::fmtSigned))
-                        add(DialParameterItem("sharpness", "Sharpen", Icons.Rounded.Details, active.adjust["sharpness"] ?: 0f, -100f, 100f, 0f, fmtSigned(active.adjust["sharpness"] ?: 0f), ::fmtSigned))
-                        if (activeKind == "luminance_range") {
-                            val rMin = activeShape?.min ?: 20f
-                            val rMax = activeShape?.max ?: 80f
-                            add(DialParameterItem("range_min", "Luma Min", Icons.Rounded.Brightness2, rMin, 0f, 100f, 20f, "${rMin.roundToInt()}%", { "${it.roundToInt()}%" }))
-                            add(DialParameterItem("range_max", "Luma Max", Icons.Rounded.Brightness7, rMax, 0f, 100f, 80f, "${rMax.roundToInt()}%", { "${it.roundToInt()}%" }))
-                        }
-                        if (activeKind == "color_range") {
-                            val rHue = activeShape?.hue ?: 210f
-                            val rTol = activeShape?.tolerance ?: 35f
-                            add(DialParameterItem("range_hue", "Hue", Icons.Rounded.ColorLens, rHue, 0f, 360f, 210f, "${rHue.roundToInt()}°", { "${it.roundToInt()}°" }))
-                            add(DialParameterItem("range_tol", "Tolerance", Icons.Rounded.Brush, rTol, 5f, 120f, 35f, "${rTol.roundToInt()}", { "${it.roundToInt()}" }))
-                        }
-                        if (activeKind == "brush") {
-                            add(DialParameterItem("brush_size", "Brush Size", Icons.Rounded.Brush, brushSize * 100f, 1.5f, 24f, 6f, "${(brushSize * 100f).roundToInt()}", { "${it.roundToInt()}%" }))
-                        }
-                        if (activeKind in setOf("radial", "brush", "luminance_range", "color_range")) {
-                            add(DialParameterItem("feather", "Feather", Icons.Rounded.BlurCircular, currentFeather, 0f, 100f, 50f, "${currentFeather.roundToInt()}%", { "${it.roundToInt()}%" }))
-                        }
-                    }
-                    val activeParam = maskItems.firstOrNull { it.id == selectedMaskParam } ?: maskItems.first()
+                }
+            }
 
-                    DialParameterCarousel(
-                        items = maskItems,
-                        selectedId = activeParam.id,
-                        tokens = tokens,
-                        onSelect = { onSelectMaskParam(it.id) },
-                    )
+            // Geometry quick actions: Rotate 90° / Flip H / Flip V
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                GeometryButton(
+                    icon = Icons.Rounded.RotateRight,
+                    label = "Rotate 90°",
+                    tokens = tokens,
+                    modifier = Modifier.weight(1f),
+                    onClick = onRotate90,
+                )
+                GeometryButton(
+                    icon = Icons.Rounded.Flip,
+                    label = "Flip H",
+                    active = settings.crop.flipH,
+                    tokens = tokens,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        onChange(settings.copy(crop = settings.crop.copy(flipH = !settings.crop.flipH)), true)
+                    },
+                )
+                GeometryButton(
+                    icon = Icons.Rounded.Flip,
+                    label = "Flip V",
+                    active = settings.crop.flipV,
+                    tokens = tokens,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        onChange(settings.copy(crop = settings.crop.copy(flipV = !settings.crop.flipV)), true)
+                    },
+                )
+            }
 
-                    TactileHorizontalDial(
-                        label = if (activeParam.id == "brush_size") "Brush Size" else "Mask ${activeParam.label}",
-                        value = activeParam.value,
-                        min = activeParam.min,
-                        max = activeParam.max,
-                        defaultValue = activeParam.defaultValue,
-                        valueFormatter = activeParam.fullFormatter,
-                        gradientColors = activeParam.gradientColors,
+            // Precision Straighten Mechanical Dial (-45° to +45°, 90 ticks = 1° per tick!)
+            TactileHorizontalDial(
+                label = "Straighten",
+                value = settings.crop.geometry.angle,
+                min = -45f,
+                max = 45f,
+                defaultValue = 0f,
+                totalTicks = 90,
+                majorTickEvery = 5,
+                valueFormatter = { String.format(Locale.US, "%+.1f°", it) },
+                onValueChange = onStraightenChange,
+                onValueChangeFinished = onStraightenFinished,
+                onDraggingChange = onStraightenDraggingChange,
+                tokens = tokens,
+                compactHeader = true,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+        } else {
+            // Local Masks Sub-mode
+            val active = settings.masks.firstOrNull { it.id == activeMaskId } ?: settings.masks.firstOrNull()
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                StudioMiniChip(
+                    label = "+ Radial",
+                    selected = false,
+                    tokens = tokens,
+                    onClick = {
+                        if (settings.masks.size < 8) {
+                            val nextId = (settings.masks.maxOfOrNull { it.id } ?: 0L) + 1L
+                            val next = DevMask(
+                                id = nextId,
+                                name = "Radial $nextId",
+                                components = listOf(
+                                    DevMaskComponent(
+                                        shape = DevMaskShape(
+                                            kind = "radial",
+                                            center = DevPoint(0.5f, 0.5f),
+                                            rx = 0.28f,
+                                            ry = 0.24f,
+                                            feather = 50f,
+                                        ),
+                                    ),
+                                ),
+                                adjust = mapOf("exposure" to 0.35f),
+                            )
+                            onSelectMask(next.id)
+                            onChange(settings.copy(masks = settings.masks + next), true)
+                        }
+                    },
+                )
+                StudioMiniChip(
+                    label = "+ Linear",
+                    selected = false,
+                    tokens = tokens,
+                    onClick = {
+                        if (settings.masks.size < 8) {
+                            val nextId = (settings.masks.maxOfOrNull { it.id } ?: 0L) + 1L
+                            val next = DevMask(
+                                id = nextId,
+                                name = "Linear $nextId",
+                                components = listOf(
+                                    DevMaskComponent(
+                                        shape = DevMaskShape(
+                                            kind = "linear",
+                                            start = DevPoint(0.5f, 0.15f),
+                                            end = DevPoint(0.5f, 0.55f),
+                                            feather = 50f,
+                                        ),
+                                    ),
+                                ),
+                                adjust = mapOf("exposure" to -0.5f),
+                            )
+                            onSelectMask(next.id)
+                            onChange(settings.copy(masks = settings.masks + next), true)
+                        }
+                    },
+                )
+                settings.masks.forEachIndexed { idx, mask ->
+                    val kind = mask.components.firstOrNull()?.shape?.kind ?: "radial"
+                    StudioMiniChip(
+                        label = "${if (kind == "linear") "Lin" else "Rad"} ${idx + 1}",
+                        selected = mask.id == active?.id,
                         tokens = tokens,
-                        onValueChange = { v ->
-                            if (activeParam.id == "brush_size") {
-                                onBrushSizeChange((v / 100f).coerceIn(0.015f, 0.24f))
-                            } else {
-                                val nextMasks = settings.masks.map { m ->
-                                    if (m.id != active.id) {
-                                        m
-                                    } else if (activeParam.id in setOf("feather", "range_min", "range_max", "range_hue", "range_tol") && m.components.isNotEmpty()) {
-                                        val first = m.components.first()
-                                        val nextShape = when (activeParam.id) {
-                                            "feather" -> first.shape.copy(feather = v)
-                                            "range_min" -> first.shape.copy(min = v)
-                                            "range_max" -> first.shape.copy(max = v)
-                                            "range_hue" -> first.shape.copy(hue = v)
-                                            else -> first.shape.copy(tolerance = v)
-                                        }
-                                        m.copy(components = listOf(first.copy(shape = nextShape)) + m.components.drop(1))
-                                    } else {
-                                        m.copy(adjust = m.adjust.toMutableMap().apply { put(activeParam.id, v) })
-                                    }
-                                }
-                                onChange(settings.copy(masks = nextMasks), false)
-                            }
-                        },
-                        onValueChangeFinished = {
-                            if (activeParam.id != "brush_size") onCommit()
-                        },
-                        compactHeader = true,
-                        modifier = Modifier.padding(bottom = 8.dp),
+                        onClick = { onSelectMask(mask.id) },
                     )
                 }
+                if (active != null) {
+                    StudioMiniChip(
+                        label = if (active.invert) "Inverted" else "Invert",
+                        selected = active.invert,
+                        tokens = tokens,
+                        onClick = {
+                            val nextMasks = settings.masks.map {
+                                if (it.id == active.id) it.copy(invert = !it.invert) else it
+                            }
+                            onChange(settings.copy(masks = nextMasks), true)
+                        },
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(tokens.bgSurface)
+                            .border(1.dp, tokens.borderSubtle, CircleShape)
+                            .clickable {
+                                val remaining = settings.masks.filterNot { it.id == active.id }
+                                onSelectMask(remaining.firstOrNull()?.id)
+                                onChange(settings.copy(masks = remaining), true)
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Rounded.DeleteOutline,
+                            contentDescription = "Delete mask",
+                            tint = tokens.danger,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+
+            if (active == null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(130.dp)
+                        .padding(horizontal = 24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "Add a Radial or Linear mask above, then drag its pins directly on the photograph.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.textTertiary,
+                    )
+                }
+            } else {
+                val currentFeather = active.components.firstOrNull()?.shape?.feather ?: 50f
+                val maskItems = listOf(
+                    DialParameterItem(
+                        id = "exposure",
+                        label = "Exposure",
+                        icon = Icons.Rounded.WbSunny,
+                        value = active.adjust["exposure"] ?: 0f,
+                        min = -3f,
+                        max = 3f,
+                        defaultValue = 0f,
+                        shortValue = String.format(Locale.US, "%+.1f", active.adjust["exposure"] ?: 0f),
+                        fullFormatter = { String.format(Locale.US, "%+.2f EV", it) },
+                    ),
+                    DialParameterItem(
+                        id = "contrast",
+                        label = "Contrast",
+                        icon = Icons.Rounded.Contrast,
+                        value = active.adjust["contrast"] ?: 0f,
+                        min = -100f,
+                        max = 100f,
+                        defaultValue = 0f,
+                        shortValue = fmtSigned(active.adjust["contrast"] ?: 0f),
+                        fullFormatter = ::fmtSigned,
+                    ),
+                    DialParameterItem(
+                        id = "shadows",
+                        label = "Shadows",
+                        icon = Icons.Rounded.BrightnessLow,
+                        value = active.adjust["shadows"] ?: 0f,
+                        min = -100f,
+                        max = 100f,
+                        defaultValue = 0f,
+                        shortValue = fmtSigned(active.adjust["shadows"] ?: 0f),
+                        fullFormatter = ::fmtSigned,
+                    ),
+                    DialParameterItem(
+                        id = "temp",
+                        label = "Temp",
+                        icon = Icons.Rounded.Thermostat,
+                        value = active.adjust["temp"] ?: 0f,
+                        min = -100f,
+                        max = 100f,
+                        defaultValue = 0f,
+                        shortValue = fmtSigned(active.adjust["temp"] ?: 0f),
+                        fullFormatter = ::fmtSigned,
+                        gradientColors = TempGradient,
+                    ),
+                    DialParameterItem(
+                        id = "saturation",
+                        label = "Saturation",
+                        icon = Icons.Rounded.WaterDrop,
+                        value = active.adjust["saturation"] ?: 0f,
+                        min = -100f,
+                        max = 100f,
+                        defaultValue = 0f,
+                        shortValue = fmtSigned(active.adjust["saturation"] ?: 0f),
+                        fullFormatter = ::fmtSigned,
+                        gradientColors = SaturationGradient,
+                    ),
+                    DialParameterItem(
+                        id = "feather",
+                        label = "Feather",
+                        icon = Icons.Rounded.BlurCircular,
+                        value = currentFeather,
+                        min = 0f,
+                        max = 100f,
+                        defaultValue = 50f,
+                        shortValue = "${currentFeather.roundToInt()}%",
+                        fullFormatter = { "${it.roundToInt()}%" },
+                    ),
+                )
+                val activeParam = maskItems.firstOrNull { it.id == selectedMaskParam } ?: maskItems.first()
+
+                DialParameterCarousel(
+                    items = maskItems,
+                    selectedId = activeParam.id,
+                    tokens = tokens,
+                    onSelect = { onSelectMaskParam(it.id) },
+                )
+
+                TactileHorizontalDial(
+                    label = "Mask ${activeParam.label}",
+                    value = activeParam.value,
+                    min = activeParam.min,
+                    max = activeParam.max,
+                    defaultValue = activeParam.defaultValue,
+                    valueFormatter = activeParam.fullFormatter,
+                    gradientColors = activeParam.gradientColors,
+                    tokens = tokens,
+                    onValueChange = { v ->
+                        val nextMasks = settings.masks.map { m ->
+                            if (m.id != active.id) {
+                                m
+                            } else if (activeParam.id == "feather" && m.components.isNotEmpty()) {
+                                val first = m.components.first()
+                                m.copy(
+                                    components = listOf(first.copy(shape = first.shape.copy(feather = v))) +
+                                        m.components.drop(1),
+                                )
+                            } else {
+                                m.copy(adjust = m.adjust.toMutableMap().apply { put(activeParam.id, v) })
+                            }
+                        }
+                        onChange(settings.copy(masks = nextMasks), false)
+                    },
+                    onValueChangeFinished = onCommit,
+                    compactHeader = true,
+                    modifier = Modifier.padding(bottom = 8.dp),
+                )
             }
         }
     }
@@ -3327,23 +2648,14 @@ private fun tabHasActiveEdits(tab: DarkroomTab, s: DevelopSettings): Boolean = w
         s.wb != DevelopSettings.DEFAULT.wb ||
         s.color != DevelopSettings.DEFAULT.color ||
         s.treatment == "bw" ||
-        s.hdr.enabled ||
         s.curve != DevelopSettings.DEFAULT.curve
-    DarkroomTab.COLOR -> s.mixer != DevelopSettings.DEFAULT.mixer ||
-        s.bwMix != DevelopSettings.DEFAULT.bwMix ||
-        s.grading != DevelopSettings.DEFAULT.grading ||
-        s.pointColor.isNotEmpty() ||
-        s.calibration != DevelopSettings.DEFAULT.calibration
+    DarkroomTab.COLOR -> s.mixer != DevelopSettings.DEFAULT.mixer || s.grading != DevelopSettings.DEFAULT.grading
     DarkroomTab.DETAIL -> s.effects != DevelopSettings.DEFAULT.effects ||
         s.detail != DevelopSettings.DEFAULT.detail ||
         s.vignette != DevelopSettings.DEFAULT.vignette ||
-        s.grain != DevelopSettings.DEFAULT.grain ||
-        s.optics != DevelopSettings.DEFAULT.optics ||
-        s.lensBlur.enabled ||
-        s.spots.isNotEmpty()
+        s.grain != DevelopSettings.DEFAULT.grain
     DarkroomTab.CROP -> s.crop != DevelopSettings.DEFAULT.crop ||
         s.orientation != "Normal" ||
-        s.geometry != DevelopSettings.DEFAULT.geometry ||
         s.masks.isNotEmpty()
 }
 

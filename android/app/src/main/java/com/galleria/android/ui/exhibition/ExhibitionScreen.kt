@@ -2,7 +2,6 @@ package com.galleria.android.ui.exhibition
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -59,7 +58,6 @@ import com.galleria.android.ui.theme.GalleriaSerifFont
 import com.galleria.android.ui.theme.LocalGalleriaTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
@@ -172,32 +170,11 @@ fun ExhibitionScreen(
         ambientTint = tint
     }
 
-    // CRITICAL: Never key this LaunchedEffect on pagerState.currentPage!
-    // HorizontalPager updates currentPage mid-animation at 50% offset, which previously cancelled
-    // animateScrollToPage halfway between two images.
-    LaunchedEffect(autoWalk, autoWalkSeconds, photos.size) {
-        if (!autoWalk || photos.size <= 1) return@LaunchedEffect
-        while (isActive && autoWalk && photos.size > 1) {
-            // Wait if user is manually swiping
-            while (isActive && pagerState.isScrollInProgress) {
-                delay(120L)
-            }
-            // If left slightly off-center, settle cleanly onto the current full frame first
-            if (abs(pagerState.currentPageOffsetFraction) > 0.01f) {
-                pagerState.animateScrollToPage(
-                    page = pagerState.currentPage,
-                    animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
-                )
-            }
+    LaunchedEffect(autoWalk, pagerState.currentPage, photos.size) {
+        if (autoWalk && photos.size > 1) {
             delay(autoWalkSeconds * 1000L)
-            if (!isActive || !autoWalk) break
-            // Respect user gesture if they started dragging during the pause interval
-            if (pagerState.isScrollInProgress) continue
-            val next = (pagerState.settledPage + 1) % photos.size
-            pagerState.animateScrollToPage(
-                page = next,
-                animationSpec = tween(durationMillis = 640, easing = FastOutSlowInEasing),
-            )
+            val next = (pagerState.currentPage + 1) % photos.size
+            pagerState.animateScrollToPage(next)
         }
     }
 

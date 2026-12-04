@@ -33,7 +33,6 @@
         toggleFavorite,
         pushToast,
         captureHeroOrigin,
-        setGalleryScrolling,
         type Photo,
         type GalleryViewMode,
         type CullFilter,
@@ -48,9 +47,8 @@
     import {
         computeMasonryLayout,
         getVisibleMasonryTiles,
-        getVisibleMosaicRange,
+        getVisibleMosaicItems,
         getVisibleGridRange,
-        quantizeScrollPosition,
         formatPhotoExif,
     } from '../lib/virtualGrid';
     import { getResponsiveExpressiveRowHeight } from '../lib/stores/libraryImport';
@@ -110,133 +108,95 @@
     let scrollContainerEl: HTMLDivElement;
     let expressiveHostEl: HTMLDivElement;
     let containerWidth = 1120;
-    let scrollBucket = 0;
+    let scrollTop = 0;
     let viewportHeight = 860;
-    let isScrolling = false;
     let scrollRaf = 0;
-    let scrollEndTimer: ReturnType<typeof setTimeout> | null = null;
     let resizeTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const SCROLL_BUCKET_PX = 140;
-    const VIRTUAL_OVERSCAN_PX = 420;
-
     function handleScroll() {
-        if (!isScrolling) {
-            isScrolling = true;
-            setGalleryScrolling(true);
-        }
-        if (scrollEndTimer) clearTimeout(scrollEndTimer);
-        scrollEndTimer = setTimeout(() => {
-            scrollEndTimer = null;
-            isScrolling = false;
-            setGalleryScrolling(false);
-        }, 150);
-
         if (scrollRaf) return;
         scrollRaf = requestAnimationFrame(() => {
             scrollRaf = 0;
             if (!scrollContainerEl) return;
-            const nextBucket = quantizeScrollPosition(scrollContainerEl.scrollTop, SCROLL_BUCKET_PX);
-            const nextVh = scrollContainerEl.clientHeight || 860;
-            if (nextBucket !== scrollBucket) scrollBucket = nextBucket;
-            if (nextVh !== viewportHeight) viewportHeight = nextVh;
+            scrollTop = scrollContainerEl.scrollTop;
+            viewportHeight = scrollContainerEl.clientHeight || 860;
         });
     }
 
     onMount(() => {
         if (scrollContainerEl) {
             viewportHeight = scrollContainerEl.clientHeight || 860;
-            scrollContainerEl.addEventListener('scroll', handleScroll, { passive: true });
         }
         if (expressiveHostEl && expressiveHostEl.clientWidth > 0) {
             containerWidth = Math.floor(expressiveHostEl.clientWidth);
         }
 
-        const ro =
-            typeof ResizeObserver !== 'undefined'
-                ? new ResizeObserver((entries) => {
-                      const rect = entries[0]?.contentRect;
-                      if (!rect) return;
-                      const nextW = Math.floor(rect.width);
-                      if (nextW > 0 && Math.abs(nextW - containerWidth) >= 2) {
-                          if (resizeTimer) clearTimeout(resizeTimer);
-                          resizeTimer = setTimeout(() => {
-                              containerWidth = nextW;
-                              if (scrollContainerEl) {
-                                  viewportHeight = scrollContainerEl.clientHeight || 860;
-                              }
-                          }, 60);
-                      }
-                  })
-                : null;
-        if (ro && expressiveHostEl) ro.observe(expressiveHostEl);
+        if (typeof ResizeObserver === 'undefined') return;
+        const ro = new ResizeObserver((entries) => {
+            const rect = entries[0]?.contentRect;
+            if (!rect) return;
+            const nextW = Math.floor(rect.width);
+            if (nextW > 0 && Math.abs(nextW - containerWidth) >= 2) {
+                if (resizeTimer) clearTimeout(resizeTimer);
+                resizeTimer = setTimeout(() => {
+                    containerWidth = nextW;
+                    if (scrollContainerEl) {
+                        viewportHeight = scrollContainerEl.clientHeight || 860;
+                    }
+                }, 60);
+            }
+        });
+        if (expressiveHostEl) ro.observe(expressiveHostEl);
         return () => {
-            ro?.disconnect();
-            scrollContainerEl?.removeEventListener('scroll', handleScroll);
+            ro.disconnect();
             if (scrollRaf) cancelAnimationFrame(scrollRaf);
-            if (scrollEndTimer) clearTimeout(scrollEndTimer);
             if (resizeTimer) clearTimeout(resizeTimer);
-            setGalleryScrolling(false);
         };
     });
 
-    // Compute filter popover facets ONLY when the popover is open (saves O(N) EXIF formatting on every load/hydration!)
-    $: categoryNames = showPopover
-        ? Array.from(
-              new Set($photos.map((p) => getCuratedRecord(p.id)?.category || p.source || p.folderRel || 'Archive')),
-          ).slice(0, 24)
-        : [];
+    $: categoryNames = Array.from(
+        new Set($photos.map((p) => getCuratedRecord(p.id)?.category || p.source || p.folderRel || 'Archive')),
+    ).slice(0, 24);
 
-    $: cameraFacets = showPopover
-        ? extractCameraFacets(
-              $photos.map((p) => {
-                  const rec = getCuratedRecord(p.id);
-                  const exif = formatPhotoExif(p, rec);
-                  return {
-                      id: p.id,
-                      width: p.width ?? 1600,
-                      height: p.height ?? 1200,
-                      camera: exif.camera !== '—' ? exif.camera : undefined,
-                  };
-              }),
-          )
-        : [];
+    $: cameraFacets = extractCameraFacets(
+        $photos.map((p) => {
+            const rec = getCuratedRecord(p.id);
+            const exif = formatPhotoExif(p, rec);
+            return {
+                id: p.id,
+                width: p.width ?? 1600,
+                height: p.height ?? 1200,
+                camera: exif.camera !== '—' ? exif.camera : undefined,
+            };
+        }),
+    );
 
-    $: exifActive = isExifFilterActive(exifFilter);
+    $: visiblePhotos = $filteredPhotos.filter((p) => {
+        const rec = getCuratedRecord(p.id);
+        if (selectedCategory) {
+            const cat = rec?.category || p.source || p.folderRel || 'Archive';
+            if (cat !== selectedCategory) return false;
+        }
+        const rating = $photoRatings[p.id] ?? 0;
+        const flag = $photoFlags[p.id] ?? 'none';
+        if ($cullFilter === 'picked' && flag !== 'pick') return false;
+        if ($cullFilter === 'rated' && rating < 4) return false;
+        if ($cullFilter === 'rejected' && flag !== 'reject') return false;
 
-    // O(1) fast path when no extra category/cull/EXIF filter is active (avoids iterating + formatting EXIF for thousands of photos)
-    $: visiblePhotos =
-        selectedCategory === null && $cullFilter === 'all' && !exifActive
-            ? $filteredPhotos
-            : $filteredPhotos.filter((p) => {
-                  const rec = getCuratedRecord(p.id);
-                  if (selectedCategory) {
-                      const cat = rec?.category || p.source || p.folderRel || 'Archive';
-                      if (cat !== selectedCategory) return false;
-                  }
-                  if ($cullFilter !== 'all') {
-                      const rating = $photoRatings[p.id] ?? 0;
-                      const flag = $photoFlags[p.id] ?? 'none';
-                      if ($cullFilter === 'picked' && flag !== 'pick') return false;
-                      if ($cullFilter === 'rated' && rating < 4) return false;
-                      if ($cullFilter === 'rejected' && flag !== 'reject') return false;
-                  }
-                  if (!exifActive) return true;
-
-                  const exif = formatPhotoExif(p, rec);
-                  return matchesExifFilter(
-                      {
-                          id: p.id,
-                          width: p.width ?? 1600,
-                          height: p.height ?? 1200,
-                          isFavorite: p.isFavorite,
-                          camera: exif.camera !== '—' ? exif.camera : undefined,
-                          focalLength: rec?.focalLength ?? p.focalLength ?? undefined,
-                          hasEdits: Boolean($editedPreviewCache[p.id]),
-                      },
-                      exifFilter,
-                  );
-              });
+        const exif = formatPhotoExif(p, rec);
+        return matchesExifFilter(
+            {
+                id: p.id,
+                width: p.width ?? 1600,
+                height: p.height ?? 1200,
+                isFavorite: p.isFavorite,
+                camera: exif.camera !== '—' ? exif.camera : undefined,
+                focalLength: rec?.focalLength ?? p.focalLength ?? undefined,
+                hasEdits: Boolean($editedPreviewCache[p.id]),
+            },
+            exifFilter,
+        );
+    });
 
     $: activeAlbumObj = $activeAlbumId !== null ? $albums.find((a) => a.id === $activeAlbumId) ?? null : null;
     $: selectedCount = $selectedPhotoIds.size;
@@ -246,7 +206,7 @@
         $filters.selectedFolder !== null ||
         $cullFilter !== 'all' ||
         $searchQuery.trim().length > 0 ||
-        exifActive;
+        isExifFilterActive(exifFilter);
 
     // Reset scroll cleanly when active view or top-level filter changes
     let lastContextKey = '';
@@ -256,12 +216,12 @@
             lastContextKey = ctxKey;
             if (scrollContainerEl && scrollContainerEl.scrollTop > 0) {
                 scrollContainerEl.scrollTop = 0;
-                scrollBucket = 0;
+                scrollTop = 0;
             }
         }
     }
 
-    // ── VIEW 0: Virtualized Expressive Justified Layout (Range-stable slicing for 60-120fps) ──
+    // ── VIEW 0: Virtualized Expressive Justified Layout ──
     $: expressiveRowHeight = getResponsiveExpressiveRowHeight(containerWidth);
     $: expressiveItems =
         $galleryViewMode === 'expressive' && visiblePhotos.length > 0
@@ -273,35 +233,10 @@
               ) as MosaicItem<Photo>[])
             : [];
     $: expressiveTotalHeight = getMosaicTotalHeight(expressiveItems);
-
-    let lastExprSource: MosaicItem<Photo>[] | null = null;
-    let lastExprStart = -1;
-    let lastExprEnd = -1;
-    let visibleExpressiveItems: MosaicItem<Photo>[] = [];
-    $: if ($galleryViewMode === 'expressive') {
-        const range = getVisibleMosaicRange(
-            expressiveItems,
-            Math.max(0, scrollBucket - 80),
-            viewportHeight,
-            VIRTUAL_OVERSCAN_PX,
-        );
-        if (
-            expressiveItems !== lastExprSource ||
-            range.start !== lastExprStart ||
-            range.end !== lastExprEnd
-        ) {
-            lastExprSource = expressiveItems;
-            lastExprStart = range.start;
-            lastExprEnd = range.end;
-            visibleExpressiveItems =
-                range.end > range.start ? expressiveItems.slice(range.start, range.end) : [];
-        }
-    } else if (visibleExpressiveItems.length > 0) {
-        lastExprSource = null;
-        lastExprStart = -1;
-        lastExprEnd = -1;
-        visibleExpressiveItems = [];
-    }
+    $: visibleExpressiveItems =
+        $galleryViewMode === 'expressive'
+            ? getVisibleMosaicItems(expressiveItems, Math.max(0, scrollTop - 80), viewportHeight, 750)
+            : [];
 
     // ── VIEW 1: Virtualized Shortest-Column Masonry (Replaces unvirtualized CSS columns) ──
     $: masonryLayout =
@@ -310,7 +245,7 @@
             : { tiles: [], totalHeight: 0, columns: 1, bucketSize: 600, buckets: [] };
     $: visibleMasonryTiles =
         $galleryViewMode === 'mosaic'
-            ? getVisibleMasonryTiles(masonryLayout, Math.max(0, scrollBucket - 80), viewportHeight, VIRTUAL_OVERSCAN_PX)
+            ? getVisibleMasonryTiles(masonryLayout, Math.max(0, scrollTop - 80), viewportHeight, 750)
             : [];
 
     // ── VIEW 2: Virtualized Museum Wall ──
@@ -319,7 +254,7 @@
     $: wallRowHeight = Math.round((wallCardWidth - 48) * 0.75 + 118);
     $: wallRange =
         $galleryViewMode === 'wall'
-            ? getVisibleGridRange(visiblePhotos.length, wallCols, wallRowHeight, 40, Math.max(0, scrollBucket - 80), viewportHeight, 2)
+            ? getVisibleGridRange(visiblePhotos.length, wallCols, wallRowHeight, 40, Math.max(0, scrollTop - 80), viewportHeight, 2)
             : { startIndex: 0, endIndex: 0, topPadding: 0, bottomPadding: 0, totalHeight: 0, columns: 2 };
     $: visibleWallPhotos = $galleryViewMode === 'wall' ? visiblePhotos.slice(wallRange.startIndex, wallRange.endIndex) : [];
 
@@ -329,7 +264,7 @@
     $: contactRowHeight = Math.round((contactCellW * 2) / 3 + 52);
     $: contactRange =
         $galleryViewMode === 'contact'
-            ? getVisibleGridRange(visiblePhotos.length, contactCols, contactRowHeight, 20, Math.max(0, scrollBucket - 130), viewportHeight, 2)
+            ? getVisibleGridRange(visiblePhotos.length, contactCols, contactRowHeight, 20, Math.max(0, scrollTop - 130), viewportHeight, 3)
             : { startIndex: 0, endIndex: 0, topPadding: 0, bottomPadding: 0, totalHeight: 0, columns: 4 };
     $: visibleContactPhotos =
         $galleryViewMode === 'contact' ? visiblePhotos.slice(contactRange.startIndex, contactRange.endIndex) : [];
@@ -337,7 +272,7 @@
     // ── VIEW 4: Virtualized Pro Metadata List ──
     $: listRange =
         $galleryViewMode === 'list'
-            ? getVisibleGridRange(visiblePhotos.length, 1, 69, 0, Math.max(0, scrollBucket - 120), viewportHeight, 5)
+            ? getVisibleGridRange(visiblePhotos.length, 1, 69, 0, Math.max(0, scrollTop - 120), viewportHeight, 6)
             : { startIndex: 0, endIndex: 0, topPadding: 0, bottomPadding: 0, totalHeight: 0, columns: 1 };
     $: visibleListPhotos = $galleryViewMode === 'list' ? visiblePhotos.slice(listRange.startIndex, listRange.endIndex) : [];
 
@@ -440,8 +375,8 @@
     <!-- Single Scrollable Canvas: Airy Apple Photos Header + Virtualized 120fps Photography -->
     <div
         bind:this={scrollContainerEl}
-        class="flex-1 overflow-y-auto px-4 pb-28 pt-5 sm:px-6 md:px-9 md:pt-6 {isScrolling ? 'gallery-scrolling' : ''}"
-        style="will-change: scroll-position; contain: strict;"
+        on:scroll={handleScroll}
+        class="flex-1 overflow-y-auto px-4 pb-28 pt-5 sm:px-6 md:px-9 md:pt-6"
     >
         <!-- Minimal, Quiet Top Title Row -->
         <header class="mb-5 flex flex-wrap items-center justify-between gap-3 sm:mb-6">
@@ -888,13 +823,13 @@
             <div
                 data-expressive-grid
                 class="relative w-full"
-                style="height: {Math.max(320, expressiveTotalHeight + 24)}px; contain: layout style;"
+                style="height: {Math.max(320, expressiveTotalHeight + 24)}px;"
             >
                 {#each visibleExpressiveItems as item (isMosaicDateBreak(item) ? `db-${item.yOffset}-${item.month}-${item.year}` : `row-${item.yOffset}`)}
                     {#if isMosaicDateBreak(item)}
                         <div
-                            class="absolute left-0 right-0 top-0"
-                            style="transform: translate3d(0, {item.yOffset}px, 0); height: {item.height}px; contain: layout style;"
+                            class="absolute left-0 right-0"
+                            style="top: {item.yOffset}px; height: {item.height}px; contain: layout style;"
                         >
                             <DateBreak month={item.month} year={item.year} />
                         </div>
@@ -908,8 +843,8 @@
                             {@const flag = $photoFlags[photo.id] ?? 'none'}
                             <article
                                 data-expressive-tile={photo.id}
-                                class="gallery-tile group absolute left-0 top-0 overflow-hidden {row.isHero ? 'rounded-[24px]' : 'rounded-[18px]'}"
-                                style="transform: translate3d({Math.round(lp.x)}px, {Math.round(row.yOffset)}px, 0); width: {Math.round(lp.width)}px; height: {Math.round(lp.height)}px; background: var(--bg-surface); outline: {isSel ? '3px solid var(--accent)' : '1px solid var(--border-subtle)'}; outline-offset: {isSel ? '-3px' : '-1px'}; opacity: {flag === 'reject' ? 0.45 : 1}; contain: layout style paint;"
+                                class="group absolute overflow-hidden {row.isHero ? 'rounded-[24px]' : 'rounded-[18px]'}"
+                                style="left: {lp.x}px; top: {row.yOffset}px; width: {lp.width}px; height: {lp.height}px; background: var(--bg-surface); box-shadow: {isSel ? '0 0 0 3px var(--accent)' : 'var(--shadow-sm)'}; opacity: {flag === 'reject' ? 0.45 : 1}; contain: layout style paint;"
                             >
                                 <button
                                     type="button"
@@ -921,7 +856,7 @@
                                         overrideSrc={$editedPreviewCache[photo.id] ?? null}
                                         alt={rec?.title || photo.filename}
                                         fallbackLabel={photo.filename}
-                                        imgClass="gallery-tile-img block h-full w-full object-cover transition-transform duration-200 ease-out group-hover:scale-[1.03]"
+                                        imgClass="block h-full w-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.03]"
                                     />
                                 </button>
 
@@ -1001,7 +936,7 @@
             <div
                 data-mosaic-grid
                 class="relative w-full"
-                style="height: {Math.max(320, masonryLayout.totalHeight + 24)}px; contain: layout style;"
+                style="height: {Math.max(320, masonryLayout.totalHeight + 24)}px;"
             >
                 {#each visibleMasonryTiles as tile (tile.photo.id)}
                     {@const photo = tile.photo}
@@ -1011,8 +946,8 @@
                     {@const flag = $photoFlags[photo.id] ?? 'none'}
                     <article
                         data-mosaic-tile={photo.id}
-                        class="gallery-tile group absolute left-0 top-0 overflow-hidden rounded-[20px]"
-                        style="transform: translate3d({tile.x}px, {tile.y}px, 0); width: {tile.width}px; height: {tile.height}px; background: var(--bg-surface); outline: {isSel ? '3px solid var(--accent)' : '1px solid var(--border-subtle)'}; outline-offset: {isSel ? '-3px' : '-1px'}; opacity: {flag === 'reject' ? 0.45 : 1}; contain: layout style paint;"
+                        class="group absolute overflow-hidden rounded-[20px]"
+                        style="left: {tile.x}px; top: {tile.y}px; width: {tile.width}px; height: {tile.height}px; background: var(--bg-surface); box-shadow: {isSel ? '0 0 0 3px var(--accent)' : 'var(--shadow-sm)'}; opacity: {flag === 'reject' ? 0.45 : 1}; contain: layout style paint;"
                     >
                         <button
                             type="button"
@@ -1024,7 +959,7 @@
                                 overrideSrc={$editedPreviewCache[photo.id] ?? null}
                                 alt={rec?.title || photo.filename}
                                 fallbackLabel={photo.filename}
-                                imgClass="gallery-tile-img block h-full w-full object-cover transition-transform duration-200 ease-out group-hover:scale-[1.025]"
+                                imgClass="block h-full w-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.025]"
                             />
                         </button>
 

@@ -4,8 +4,6 @@ import {
     computeMasonryLayout,
     getVisibleMasonryTiles,
     getVisibleMosaicItems,
-    getVisibleMosaicRange,
-    quantizeScrollPosition,
     getVisibleGridRange,
     getCenteredWindow,
     getSafePhotoAspectRatio,
@@ -87,19 +85,6 @@ test('getVisibleMosaicItems binary-searches Expressive rows accurately', () => {
     const visibleDeep = getVisibleMosaicItems(items, 12000, 900, 500);
     assert.ok(visibleDeep.length > 0 && visibleDeep.length < 20);
     assert.ok(visibleDeep.every((it) => it.yOffset <= 12000 + 900 + 500));
-
-    // Verify range stability & scroll quantization prevent per-pixel slice churn
-    assert.equal(quantizeScrollPosition(-20, 140), 0);
-    assert.equal(quantizeScrollPosition(0, 140), 0);
-    assert.equal(quantizeScrollPosition(139, 140), 0);
-    assert.equal(quantizeScrollPosition(140, 140), 140);
-    assert.equal(quantizeScrollPosition(279, 140), 140);
-
-    const r1 = getVisibleMosaicRange(items, 12000, 900, 420);
-    const r2 = getVisibleMosaicRange(items, 12015, 900, 420);
-    assert.equal(r1.start, r2.start);
-    assert.equal(r1.end, r2.end);
-    assert.deepEqual(items.slice(r1.start, r1.end), getVisibleMosaicItems(items, 12000, 900, 420));
 });
 
 test('getVisibleGridRange slices uniform grids and tables accurately', () => {
