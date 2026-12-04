@@ -176,7 +176,8 @@ class TactileSoundEngine(context: Context) {
     }.getOrNull()
 
     init {
-        if (soundPool != null) {
+        val pool = soundPool
+        if (pool != null) {
             Thread(
                 {
                     runCatching {
@@ -185,9 +186,9 @@ class TactileSoundEngine(context: Context) {
                         val detentFile = writeIfNeeded(dir, "ring_detent_v3.wav", DialHapticEvent.ZERO_DETENT)
                         val boundFile = writeIfNeeded(dir, "ring_bound_v3.wav", DialHapticEvent.BOUNDARY)
                         if (!released) {
-                            tickSoundId = soundPool.load(tickFile.absolutePath, 1)
-                            detentSoundId = soundPool.load(detentFile.absolutePath, 1)
-                            boundarySoundId = soundPool.load(boundFile.absolutePath, 1)
+                            tickSoundId = pool.load(tickFile.absolutePath, 1)
+                            detentSoundId = pool.load(detentFile.absolutePath, 1)
+                            boundarySoundId = pool.load(boundFile.absolutePath, 1)
                         }
                     }
                 },
