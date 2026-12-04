@@ -101,7 +101,8 @@ class MediaStoreRepository(private val context: Context) {
                     val id = cursor.getLong(idCol)
                     val uri = ContentUris.withAppendedId(collection, id)
                     val taken = cursor.getLong(takenCol).takeIf { it > 0L }
-                        ?: (cursor.getLong(modCol) * 1000L)
+                        ?: (cursor.getLong(modCol).takeIf { it > 0L }?.times(1000L))
+                        ?: System.currentTimeMillis()
                     items.add(
                         PhotoItem(
                             id = id,
@@ -235,9 +236,14 @@ class MediaStoreRepository(private val context: Context) {
         mimeType: String = "image/jpeg",
     ): Uri? = withContext(Dispatchers.IO) {
         val safeName = SecuritySanitizer.sanitizeFileName(displayName, "galleria_edit.jpg")
+        val nowMs = System.currentTimeMillis()
+        val nowSec = nowMs / 1000L
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, safeName)
             put(MediaStore.Images.Media.MIME_TYPE, mimeType)
+            put(MediaStore.Images.Media.DATE_TAKEN, nowMs)
+            put(MediaStore.Images.Media.DATE_ADDED, nowSec)
+            put(MediaStore.Images.Media.DATE_MODIFIED, nowSec)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Galleria")
                 put(MediaStore.Images.Media.IS_PENDING, 1)
@@ -254,6 +260,8 @@ class MediaStoreRepository(private val context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 values.clear()
                 values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                values.put(MediaStore.Images.Media.DATE_TAKEN, nowMs)
+                values.put(MediaStore.Images.Media.DATE_MODIFIED, System.currentTimeMillis() / 1000L)
                 resolver.update(inserted, values, null, null)
             }
             inserted

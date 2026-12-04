@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import com.galleria.android.data.model.DevPoint
 import com.galleria.android.data.model.DevWheel
 import com.galleria.android.engine.HistogramData
+import com.galleria.android.engine.KotlinFallbackDevelopEngine
 import com.galleria.android.ui.theme.DarkroomTokens
 import com.galleria.android.ui.theme.GalleriaTokens
 import kotlin.math.abs
@@ -58,22 +59,16 @@ fun LiveRgbHistogram(
     tokens: GalleriaTokens = DarkroomTokens,
     modifier: Modifier = Modifier,
 ) {
-    val bgColor = if (tokens.isDark) {
-        Color(0xA60C0E12)
-    } else {
-        Color(0xD9FFFFFF)
-    }
-    val borderColor = if (tokens.isDark) {
-        Color.White.copy(alpha = 0.14f)
-    } else {
-        Color(0xFF14171F).copy(alpha = 0.12f)
-    }
-    val lumaColor = if (tokens.isDark) Color(0x55FFFFFF) else Color(0x4514171F)
+    // Sleek dark translucent studio glass pill in BOTH Dark and Light modes so it never
+    // sits as an opaque white sticker over photographs.
+    val bgColor = if (tokens.isDark) Color(0x9E0A0C10) else Color(0xA811141C)
+    val borderColor = Color.White.copy(alpha = 0.16f)
+    val lumaColor = Color(0x52FFFFFF)
 
     Box(
         modifier = modifier
-            .width(120.dp)
-            .height(48.dp)
+            .width(108.dp)
+            .height(42.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(bgColor)
             .border(1.dp, borderColor, RoundedCornerShape(10.dp))
@@ -100,9 +95,9 @@ fun LiveRgbHistogram(
                 drawPath(path, color)
             }
 
-            drawChannel(histogram.r, Color(0x78EF4D4D))
-            drawChannel(histogram.g, Color(0x783DC96B))
-            drawChannel(histogram.b, Color(0x784492F5))
+            drawChannel(histogram.r, Color(0x7EEF5350))
+            drawChannel(histogram.g, Color(0x7E4ADE80))
+            drawChannel(histogram.b, Color(0x7E60A5FA))
             drawChannel(histogram.l, lumaColor)
         }
     }
@@ -112,7 +107,7 @@ fun LiveRgbHistogram(
  * Silky-smooth touch Tone Curve editor:
  * - Uses `pointerInput(Unit)` + `rememberUpdatedState` so dragging control points never restarts
  *   mid-gesture!
- * - Adapts cleanly to Light and Dark studio tokens.
+ * - Renders exact Fritsch-Carlson monotone cubic Hermite spline (straight diagonal for default).
  */
 @Composable
 fun TouchToneCurveEditor(
@@ -126,6 +121,7 @@ fun TouchToneCurveEditor(
     val view = LocalView.current
     var activeIndex by remember { mutableIntStateOf(-1) }
     val sorted = remember(points) { points.sortedBy { it.x } }
+    val curveLut = remember(sorted) { KotlinFallbackDevelopEngine.evaluateCurveLut(sorted) }
 
     val latestSorted by rememberUpdatedState(sorted)
     val latestOnChange by rememberUpdatedState(onPointsChange)
@@ -224,8 +220,9 @@ fun TouchToneCurveEditor(
 
             val path = Path()
             for (step in 0..64) {
+                val lutIdx = ((step / 64f) * 255f).roundToInt().coerceIn(0, 255)
                 val x = step / 64f
-                val y = sampleCurve(sorted, x)
+                val y = curveLut[lutIdx]
                 val px = x * size.width
                 val py = (1f - y) * size.height
                 if (step == 0) path.moveTo(px, py) else path.lineTo(px, py)
@@ -382,18 +379,4 @@ fun ColorGradingWheelControl(
             }
         }
     }
-}
-
-private fun sampleCurve(sorted: List<DevPoint>, x: Float): Float {
-    if (sorted.size < 2) return x
-    if (x <= sorted.first().x) return sorted.first().y
-    if (x >= sorted.last().x) return sorted.last().y
-    var seg = 0
-    while (seg < sorted.size - 2 && x > sorted[seg + 1].x) seg++
-    val p0 = sorted[seg]
-    val p1 = sorted[seg + 1]
-    val span = (p1.x - p0.x).coerceAtLeast(0.0001f)
-    val t = ((x - p0.x) / span).coerceIn(0f, 1f)
-    val s = t * t * (3f - 2f * t)
-    return (p0.y + (p1.y - p0.y) * s).coerceIn(0f, 1f)
 }

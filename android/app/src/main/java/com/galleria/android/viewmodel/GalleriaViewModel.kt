@@ -378,6 +378,8 @@ class GalleriaViewModel(application: Application) : AndroidViewModel(application
     fun setDynamicPhotoAccent(enabled: Boolean) = viewModelScope.launch { prefs.setDynamicPhotoAccent(enabled) }
     fun setGridColumns(cols: Int) = viewModelScope.launch { prefs.setGridColumns(cols) }
     fun setShowHistogram(show: Boolean) = viewModelScope.launch { prefs.setShowHistogram(show) }
+    fun setDialHapticsEnabled(enabled: Boolean) = viewModelScope.launch { prefs.setDialHapticsEnabled(enabled) }
+    fun setDialSoundEnabled(enabled: Boolean) = viewModelScope.launch { prefs.setDialSoundEnabled(enabled) }
 
     fun sharePhotoUri(uriString: String, onIntentReady: (Intent) -> Unit) {
         val uri = runCatching { android.net.Uri.parse(uriString) }.getOrNull()

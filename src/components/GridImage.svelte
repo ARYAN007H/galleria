@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { onDestroy, tick } from 'svelte';
+    import { onDestroy } from 'svelte';
     import { convertFileSource } from '../lib/stores/ipc';
     import { isDirectBrowserUrl, requestThumbnail, type ThumbHandle } from '../lib/thumbLoader';
     import { getCachedThumb } from '../lib/thumbnailCache';
@@ -14,6 +14,7 @@
     let imgEl: HTMLImageElement | null = null;
     let resolvedSrc = '';
     let loaded = false;
+    let animateFade = false;
     let failed = false;
     let triedOriginal = false;
     let activeHandle: ThumbHandle | null = null;
@@ -26,18 +27,6 @@
         }
     }
 
-    function checkAlreadyComplete() {
-        if (imgEl && resolvedSrc && imgEl.complete && imgEl.naturalWidth > 0) {
-            loaded = true;
-            failed = false;
-        }
-    }
-
-    function setResolvedSrc(nextSrc: string) {
-        resolvedSrc = nextSrc;
-        tick().then(checkAlreadyComplete);
-    }
-
     function syncSource(srcPath: string, override: string | null) {
         const key = `${override || ''}::${srcPath || ''}`;
         if (key === lastKey) return;
@@ -48,44 +37,51 @@
         triedOriginal = false;
 
         if (override) {
+            animateFade = false;
             loaded = true;
-            setResolvedSrc(override);
+            resolvedSrc = override;
             return;
         }
 
         if (!srcPath) {
             resolvedSrc = '';
             loaded = false;
+            animateFade = false;
             failed = true;
             return;
         }
 
         if (isDirectBrowserUrl(srcPath)) {
-            loaded = false;
-            setResolvedSrc(srcPath);
+            animateFade = false;
+            loaded = true;
+            resolvedSrc = srcPath;
             return;
         }
 
         const cached = getCachedThumb(srcPath);
         if (cached) {
-            loaded = false;
-            setResolvedSrc(cached);
+            // Instant zero-transition display for warm-cache hits prevents Windows WebView2
+            // from re-compositing opacity animations on every newly-mounted virtual tile.
+            animateFade = false;
+            loaded = true;
+            resolvedSrc = cached;
             return;
         }
 
-        // Queue bounded-concurrency thumbnail fetch (cancels automatically if scrolled offscreen)
+        // Queue bounded-concurrency batched thumbnail fetch (cancels automatically if scrolled offscreen)
         resolvedSrc = '';
         loaded = false;
+        animateFade = true;
         const handle = requestThumbnail(srcPath);
         activeHandle = handle;
         handle.promise.then((url) => {
             if (activeHandle !== handle) return;
             activeHandle = null;
             if (url) {
-                setResolvedSrc(url);
+                resolvedSrc = url;
             } else {
                 triedOriginal = true;
-                setResolvedSrc(convertFileSource(srcPath));
+                resolvedSrc = convertFileSource(srcPath);
             }
         });
     }
@@ -106,7 +102,7 @@
             triedOriginal = true;
             const orig = convertFileSource(path);
             if (orig && orig !== resolvedSrc) {
-                setResolvedSrc(orig);
+                resolvedSrc = orig;
                 return;
             }
         }
@@ -140,7 +136,7 @@
             draggable="false"
             on:load={handleLoad}
             on:error={handleError}
-            class="{imgClass} transition-opacity duration-200 {loaded ? 'opacity-100' : 'opacity-0'}"
+            class="{imgClass}{animateFade ? ` transition-opacity duration-150 ${loaded ? 'opacity-100' : 'opacity-0'}` : ''}"
         />
     {/if}
 </div>

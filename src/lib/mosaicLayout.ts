@@ -45,6 +45,62 @@ function getAspectRatio(photo: PhotoLike): number {
     return 1; // square fallback
 }
 
+const MONTH_NAMES = [
+    'January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December',
+] as const;
+
+interface ParsedYearMonth {
+    year: string;
+    monthIndex: number;
+    monthName: string;
+    key: string;
+}
+
+const dateMonthCache = new Map<string, ParsedYearMonth | null>();
+
+function parseYearMonthFast(raw: string | null | undefined): ParsedYearMonth | null {
+    if (!raw) return null;
+    const cached = dateMonthCache.get(raw);
+    if (cached !== undefined) return cached;
+
+    let result: ParsedYearMonth | null = null;
+    // Fast path for ISO-8601 / EXIF dates ("2025-11-04..." or "2025:11:04...")
+    if (raw.length >= 7) {
+        const sep = raw.charCodeAt(4);
+        if (sep === 45 || sep === 58 || sep === 47) {
+            const y = Number(raw.slice(0, 4));
+            const m = Number(raw.slice(5, 7));
+            if (y >= 1970 && y <= 2100 && m >= 1 && m <= 12) {
+                const idx = m - 1;
+                result = {
+                    year: String(y),
+                    monthIndex: idx,
+                    monthName: MONTH_NAMES[idx],
+                    key: `${y}-${idx}`,
+                };
+            }
+        }
+    }
+    if (!result) {
+        const d = new Date(raw);
+        if (!Number.isNaN(d.getTime())) {
+            const y = d.getFullYear();
+            const idx = d.getMonth();
+            result = {
+                year: String(y),
+                monthIndex: idx,
+                monthName: MONTH_NAMES[idx],
+                key: `${y}-${idx}`,
+            };
+        }
+    }
+
+    if (dateMonthCache.size > 16000) dateMonthCache.clear();
+    dateMonthCache.set(raw, result);
+    return result;
+}
+
 function isDateBreak(item: MosaicItem): item is DateBreakItem {
     return 'type' in item && item.type === 'date-break';
 }
@@ -82,11 +138,8 @@ export function calculateMosaicLayout<T extends PhotoLike>(
     }
 
     const monthKeyFor = (p: PhotoLike): string => {
-        const raw = p.dateTaken || p.takenAt || p.modifiedAt;
-        if (!raw) return '';
-        const d = new Date(raw);
-        if (Number.isNaN(d.getTime())) return '';
-        return `${d.getFullYear()}-${d.getMonth()}`;
+        const parsed = parseYearMonthFast(p.dateTaken || p.takenAt || p.modifiedAt);
+        return parsed ? parsed.key : '';
     };
 
     const segments: Segment[] = [];
@@ -349,46 +402,22 @@ function assignOffsetsWithDateBreaks<T extends PhotoLike>(
     const HERO_GAP = 8;
     const items: MosaicItem<T>[] = [];
     let y = 0;
-    let lastMonth = '';
-    let lastYear = '';
+    let lastKey = '';
 
     for (const row of rows) {
         // Check first photo's date for date breaks (supports dateTaken, takenAt, or modifiedAt)
         const firstPhoto = row.photos[0]?.photo;
-        const rawDate = firstPhoto?.dateTaken || firstPhoto?.takenAt || firstPhoto?.modifiedAt;
-        if (rawDate) {
-            try {
-                const d = new Date(rawDate);
-                if (!Number.isNaN(d.getTime())) {
-                    const month = d.toLocaleString('default', { month: 'long' });
-                    const year = d.getFullYear().toString();
-                    const key = `${month}-${year}`;
-
-                    if (lastMonth && key !== `${lastMonth}-${lastYear}`) {
-                        // Insert date break
-                        items.push({
-                            type: 'date-break',
-                            month,
-                            year,
-                            yOffset: y,
-                            height: DATE_BREAK_HEIGHT,
-                        });
-                        y += DATE_BREAK_HEIGHT;
-                    } else if (!lastMonth) {
-                        // First group — still add a date break
-                        items.push({
-                            type: 'date-break',
-                            month,
-                            year,
-                            yOffset: y,
-                            height: DATE_BREAK_HEIGHT,
-                        });
-                        y += DATE_BREAK_HEIGHT;
-                    }
-                    lastMonth = month;
-                    lastYear = year;
-                }
-            } catch { /* no date info */ }
+        const parsed = parseYearMonthFast(firstPhoto?.dateTaken || firstPhoto?.takenAt || firstPhoto?.modifiedAt);
+        if (parsed && parsed.key !== lastKey) {
+            items.push({
+                type: 'date-break',
+                month: parsed.monthName,
+                year: parsed.year,
+                yOffset: y,
+                height: DATE_BREAK_HEIGHT,
+            });
+            y += DATE_BREAK_HEIGHT;
+            lastKey = parsed.key;
         }
 
         // Hero rows get double gap

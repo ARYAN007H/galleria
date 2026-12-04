@@ -539,6 +539,7 @@
                 </div>
                 <input
                     type="range"
+                    aria-label="Outer Margin"
                     min="2"
                     max="14"
                     step="0.5"
@@ -555,12 +556,30 @@
                 </div>
                 <input
                     type="range"
+                    aria-label="Gutter Gap"
                     min="0"
                     max="6"
                     step="0.2"
                     value={cfg.gapPct}
                     class="studio-range"
                     on:input={(e) => updateConfig({ gapPct: inputNum(e) })}
+                />
+            </div>
+
+            <div>
+                <div class="mb-1 flex justify-between text-[11px]">
+                    <span style="color: var(--text-secondary);">Photo Corners</span>
+                    <span class="font-mono-tech" style="color: var(--text-primary);">{cfg.cornerRadius ?? 0}px</span>
+                </div>
+                <input
+                    type="range"
+                    aria-label="Photo Corners"
+                    min="0"
+                    max="32"
+                    step="1"
+                    value={cfg.cornerRadius ?? 0}
+                    class="studio-range"
+                    on:input={(e) => updateConfig({ cornerRadius: inputNum(e) })}
                 />
             </div>
         </div>
