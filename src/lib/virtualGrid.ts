@@ -227,18 +227,35 @@ function getMosaicItemBottom<T extends PhotoLike>(item: MosaicItem<T>): number {
     return item.yOffset + (item as MosaicRow<T>).rowHeight;
 }
 
+export interface IndexRange {
+    start: number;
+    end: number; // exclusive
+}
+
 /**
- * O(log N) binary-search windowing for Expressive justified mosaic items.
- * Assumes items are sorted ascending by `yOffset` (guaranteed by `calculateMosaicLayout`).
+ * Quantize scrollTop into fixed vertical buckets so virtualized slice queries
+ * stay referentially stable across sub-bucket scroll pixels (critical for 60-120fps
+ * on Windows WebView2 where per-pixel Svelte {#each} diffs stall the compositor).
  */
-export function getVisibleMosaicItems<T extends PhotoLike>(
+export function quantizeScrollPosition(scrollTop: number, bucketPx = 140): number {
+    if (scrollTop <= 0) return 0;
+    const step = Math.max(1, Math.floor(bucketPx));
+    return Math.floor(scrollTop / step) * step;
+}
+
+/**
+ * O(log N) binary-search index range for Expressive justified mosaic items.
+ * Returning `{ start, end }` lets callers skip `items.slice()` entirely whenever
+ * the visible row range hasn't changed between scroll frames.
+ */
+export function getVisibleMosaicRange<T extends PhotoLike>(
     items: MosaicItem<T>[],
     scrollTop: number,
     viewportHeight: number,
-    overscanPx = 750,
-): MosaicItem<T>[] {
+    overscanPx = 420,
+): IndexRange {
     const n = items.length;
-    if (n === 0) return [];
+    if (n === 0) return { start: 0, end: 0 };
 
     const minY = Math.max(0, scrollTop - overscanPx);
     const maxY = scrollTop + Math.max(viewportHeight, 400) + overscanPx;
@@ -256,7 +273,7 @@ export function getVisibleMosaicItems<T extends PhotoLike>(
             lo = mid + 1;
         }
     }
-    if (start >= n) return [];
+    if (start >= n) return { start: 0, end: 0 };
 
     // Find last item whose yOffset <= maxY
     lo = start;
@@ -272,6 +289,21 @@ export function getVisibleMosaicItems<T extends PhotoLike>(
         }
     }
 
+    return { start, end };
+}
+
+/**
+ * O(log N) binary-search windowing for Expressive justified mosaic items.
+ * Assumes items are sorted ascending by `yOffset` (guaranteed by `calculateMosaicLayout`).
+ */
+export function getVisibleMosaicItems<T extends PhotoLike>(
+    items: MosaicItem<T>[],
+    scrollTop: number,
+    viewportHeight: number,
+    overscanPx = 420,
+): MosaicItem<T>[] {
+    const { start, end } = getVisibleMosaicRange(items, scrollTop, viewportHeight, overscanPx);
+    if (end <= start) return [];
     return items.slice(start, end);
 }
 

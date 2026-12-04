@@ -52,6 +52,41 @@ export async function getThumbnail(photoPath: string): Promise<string> {
     }
 }
 
+/**
+ * Batched thumbnail path resolver for smooth 60-120fps gallery scrolling on Windows/macOS/Linux.
+ * Resolves up to 32 source paths in a single Tauri IPC round-trip (instant disk-cache hits first).
+ */
+export async function getThumbnailsBatch(photoPaths: string[]): Promise<Record<string, string>> {
+    if (!photoPaths.length) return {}
+    if (!isTauri) {
+        const out: Record<string, string> = {}
+        for (const p of photoPaths) out[p] = p
+        return out
+    }
+    try {
+        const pairs = await invoke<Array<[string, string]>>('get_thumbnail_paths_batch', {
+            sourcePaths: photoPaths,
+        })
+        const out: Record<string, string> = {}
+        if (Array.isArray(pairs)) {
+            for (const [src, thumb] of pairs) {
+                if (src && thumb) out[src] = thumb
+            }
+        }
+        return out
+    } catch {
+        // Graceful fallback if older backend lacks batch command
+        const out: Record<string, string> = {}
+        await Promise.all(
+            photoPaths.map(async (p) => {
+                const thumb = await getThumbnail(p)
+                if (thumb) out[p] = thumb
+            }),
+        )
+        return out
+    }
+}
+
 export async function showMessageBox(msg: string, options?: any): Promise<void> {
     await message(msg, options)
 }

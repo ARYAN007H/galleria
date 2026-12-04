@@ -198,30 +198,48 @@ fun DetailScreen(
             )
         }
 
-        // Top floating minimal chrome (adapts smoothly to Light & Dark mode)
+        // Top floating minimal chrome (crisp frosted glass pills readable over dark & bright photos in both themes)
         AnimatedVisibility(
             visible = chromeVisible && abs(effectiveDismissY) < 30f,
             enter = fadeIn(tween(170)),
             exit = fadeOut(tween(150)),
             modifier = Modifier.align(Alignment.TopCenter),
         ) {
-            val topScrim = if (tokens.isDark) Color.Black.copy(alpha = 0.72f) else tokens.bgBase.copy(alpha = 0.90f)
+            val topScrim = if (tokens.isDark) Color.Black.copy(alpha = 0.64f) else tokens.bgBase.copy(alpha = 0.76f)
+            val pillShape = RoundedCornerShape(22.dp)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Brush.verticalGradient(listOf(topScrim, Color.Transparent)))
                     .statusBarsPadding()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                IconButton(onClick = onClose) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(pillShape)
+                        .background(tokens.bgGlassStrong)
+                        .border(1.dp, tokens.borderDefault, pillShape)
+                        .clickable(onClick = onClose),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Icon(
                         Icons.AutoMirrored.Rounded.ArrowBack,
                         contentDescription = "Back to gallery",
                         tint = tokens.textPrimary,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(tokens.bgGlassStrong)
+                        .border(1.dp, tokens.borderSubtle, RoundedCornerShape(18.dp))
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                ) {
                     Text(
                         text = activePhoto.shortDateLabel,
                         style = MaterialTheme.typography.titleSmall,
@@ -239,8 +257,21 @@ fun DetailScreen(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                IconButton(onClick = { showInfoSheet = true }) {
-                    Icon(Icons.Rounded.Info, contentDescription = "Photo details", tint = tokens.textPrimary)
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(pillShape)
+                        .background(tokens.bgGlassStrong)
+                        .border(1.dp, tokens.borderDefault, pillShape)
+                        .clickable { showInfoSheet = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Rounded.Info,
+                        contentDescription = "Photo details",
+                        tint = tokens.textPrimary,
+                        modifier = Modifier.size(20.dp),
+                    )
                 }
             }
         }

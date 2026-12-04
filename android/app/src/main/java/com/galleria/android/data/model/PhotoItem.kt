@@ -61,12 +61,15 @@ data class ExifInfo(
     val height: Int = 0,
 ) {
     val cameraDisplay: String
+        get() = cameraDisplayOrBlank.ifBlank { "Digital Camera" }
+
+    val cameraDisplayOrBlank: String
         get() = when {
             cameraModel.isNotBlank() && cameraMake.isNotBlank() &&
                 cameraModel.startsWith(cameraMake, ignoreCase = true) -> cameraModel.trim()
             cameraMake.isNotBlank() && cameraModel.isNotBlank() -> "$cameraMake $cameraModel".trim()
             cameraModel.isNotBlank() -> cameraModel.trim()
-            else -> "Digital Camera"
+            else -> ""
         }
 
     val exposureSummary: String
