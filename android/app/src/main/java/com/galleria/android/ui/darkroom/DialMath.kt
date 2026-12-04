@@ -28,60 +28,80 @@ data class TickVisual(
 
 object DialMath {
 
+    /** Natural rotary friction for smooth ball-bearing camera-lens focus/aperture ring coasting. */
+    const val RING_FLING_FRICTION = 3.2f
+
     /**
-     * Weighted mechanical flywheel drag transfer ("viscous precision dial"):
-     * - Slow, deliberate thumb slides (`speed <= 180 px/s`) track 1:1 for effortless fine tuning.
-     * - Faster swipes engage progressive inverse velocity damping (`gain -> 0.14`) and cap single-event
-     *   travel to at most `1.5` ticks, so fast pushes glide slowly with heavy optical resistance
-     *   and never rocket to min/max or ruin the photograph.
+     * Precision camera-lens metal ring drag transfer:
+     * - Deliberate thumb slides (`speed <= 380 px/s`) track pure 1:1 with the knurled ruler so
+     *   every tick moves pixel-for-pixel beneath your thumb with zero lag or stickiness.
+     * - Brisk swipes (`speed > 380 px/s`) smoothly ramp responsiveness up to `1.65x` via `tanh`
+     *   so you can sweep rapidly across wide ranges without fighting sluggish damping.
      */
-    fun computeWeightedDragDelta(
+    fun computeCameraRingDragDelta(
         dragAmountPx: Float,
         dragSpeedPxPerSec: Float,
         totalRulerPx: Float,
         span: Float,
-        totalTicks: Int,
     ): Float {
         if (dragAmountPx == 0f || totalRulerPx <= 1f || span <= 0f) return 0f
-        val safeTicks = totalTicks.coerceAtLeast(10)
         val speed = abs(dragSpeedPxPerSec)
-        val gain = if (speed <= 180f) {
-            1f
+        val gain = if (speed <= 380f) {
+            1.0f
         } else {
-            val excess = (speed - 180f) / 240f
-            (1f / (1f + excess.pow(1.35f))).coerceIn(0.14f, 1f)
+            val fastFactor = tanh(((speed - 380f) / 1450f).toDouble()).toFloat()
+            1.0f + fastFactor * 0.65f
         }
-        val rawDelta = (-dragAmountPx / totalRulerPx) * span * gain
-        val tickSpan = span / safeTicks
-        val maxFrameDelta = tickSpan * 1.5f
-        return rawDelta.coerceIn(-maxFrameDelta, maxFrameDelta)
+        return (-dragAmountPx / totalRulerPx) * span * gain
     }
 
     /**
-     * Heavy flywheel launch velocity on finger release:
-     * Smoothly saturates via `tanh` so a quick flick carries pleasant mechanical momentum for
-     * ~2 to 4.5 ticks and settles cleanly onto an exact tick, never slamming into min/max.
+     * Smooth rotary flywheel momentum on finger release:
+     * - Gentle lifts (`|vx| < 160 px/s`) stop cleanly right where you released.
+     * - Flicks carry fluid ball-bearing inertia proportional to release velocity, smoothly
+     *   coasting ~3 ticks on a soft flick up to ~18-24 ticks on a fast spin, clicking cleanly
+     *   past each tick before easing onto an exact detent.
      */
-    fun computeWeightedFlingVelocity(
+    fun computeCameraRingFlingVelocity(
         vxPxPerSec: Float,
+        totalRulerPx: Float,
         span: Float,
         totalTicks: Int,
-        frictionMultiplier: Float = 7.2f,
+        frictionMultiplier: Float = RING_FLING_FRICTION,
     ): Float {
         val absV = abs(vxPxPerSec)
-        if (absV < 240f || span <= 0f) return 0f
+        if (absV < 160f || totalRulerPx <= 1f || span <= 0f) return 0f
         val safeTicks = totalTicks.coerceAtLeast(10)
+        val safeFriction = frictionMultiplier.coerceAtLeast(1f)
         val tickSpan = span / safeTicks
-        // Compose exponentialDecay distance is approx |v0| / (4.2 * frictionMultiplier)
-        val normalizedPush = tanh(((absV - 240f) / 1100f).toDouble()).toFloat()
-        val targetGlideTicks = 1.1f + normalizedPush * 3.4f // capped softly at ~4.5 ticks max
-        val magnitude = targetGlideTicks * tickSpan * (4.2f * frictionMultiplier.coerceAtLeast(1f))
-        return -sign(vxPxPerSec) * magnitude
+
+        // Compose exponentialDecay distance is approx |v0| / (4.2 * frictionMultiplier).
+        // Scale release velocity for responsive metal-ring glide and apply a soft physical ceiling
+        // (~36% of dial span, 14..26 ticks) so spins feel lively yet always controllable.
+        val rawValueVel = (-vxPxPerSec / totalRulerPx) * span * 2.35f
+        val maxGlideTicks = (safeTicks * 0.36f).coerceIn(14f, 26f)
+        val maxVel = maxGlideTicks * tickSpan * (4.2f * safeFriction)
+        return maxVel * tanh((rawValueVel / maxVel).toDouble()).toFloat()
+    }
+
+    /**
+     * Maps any value onto its discrete tick index `[0..totalTicks]`.
+     */
+    fun tickIndexForValue(
+        value: Float,
+        min: Float,
+        max: Float,
+        totalTicks: Int,
+    ): Int {
+        val span = (max - min).coerceAtLeast(0.0001f)
+        val ticks = totalTicks.coerceAtLeast(10)
+        val norm = ((value - min) / span).coerceIn(0f, 1f)
+        return floor(norm * ticks + 0.5f).toInt().coerceIn(0, ticks)
     }
 
     /**
      * Snaps a continuous wheel value cleanly onto its nearest discrete tick (or `defaultValue`
-     * when sitting right on the home tick).
+     * when resting close to the home tick).
      */
     fun snapToTick(
         value: Float,
@@ -94,19 +114,17 @@ object DialMath {
         val ticks = totalTicks.coerceAtLeast(10)
         val clamped = value.coerceIn(min, max)
         val tickSpan = span / ticks
-        if (abs(clamped - defaultValue) <= tickSpan * 0.55f) {
+        if (abs(clamped - defaultValue) <= tickSpan * 0.42f) {
             return defaultValue
         }
-        val tickIndex = floor(((clamped - min) / span).coerceIn(0f, 1f) * ticks + 0.5f)
-            .toInt()
-            .coerceIn(0, ticks)
+        val tickIndex = tickIndexForValue(clamped, min, max, ticks)
         return (min + (tickIndex.toFloat() / ticks) * span).coerceIn(min, max)
     }
 
     /**
-     * Converts a continuous drag value change into a clamped value with:
-     * - Gentle magnetic snap onto `defaultValue` when moving slowly across zero/home
-     * - Optional discrete tick snapping for crisp mechanical detent feel on every tick
+     * Evaluates one continuous ring step and produces:
+     * - Clamped value (with gentle magnetic snap onto `defaultValue` when passing slowly over home)
+     * - Exact discrete `tickIndex`
      * - Distinct `TICK`, `ZERO_DETENT`, and `BOUNDARY` events without duplicate firing
      */
     fun computeDialStep(
@@ -129,18 +147,17 @@ object DialMath {
             abs(prevValue - defaultValue) > span * 0.001f
         val slowlyEnteredSnap = abs(next - defaultValue) <= snapZone &&
             abs(prevValue - defaultValue) > snapZone &&
-            abs(dragSpeedPx) < 12f
+            abs(dragSpeedPx) < 10f
 
         var snapped = false
         if (crossedDefault || slowlyEnteredSnap) {
-            if (abs(dragSpeedPx) < 18f) {
+            if (abs(dragSpeedPx) < 16f) {
                 next = defaultValue
                 snapped = true
             }
         }
 
-        val norm = ((next - min) / span).coerceIn(0f, 1f)
-        val tickIndex = floor(norm * ticks + 0.5f).toInt().coerceIn(0, ticks)
+        val tickIndex = tickIndexForValue(next, min, max, ticks)
 
         if (snapToTicks && !snapped) {
             next = snapToTick(next, min, max, defaultValue, ticks)

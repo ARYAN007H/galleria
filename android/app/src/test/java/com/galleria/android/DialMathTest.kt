@@ -2,6 +2,7 @@ package com.galleria.android
 
 import com.galleria.android.ui.darkroom.DialHapticEvent
 import com.galleria.android.ui.darkroom.DialMath
+import com.galleria.android.ui.darkroom.TactileWaveforms
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -92,58 +93,86 @@ class DialMathTest {
     }
 
     @Test
-    fun fastSwipeAppliesHeavyInverseVelocityDampingAndNeverRocketsToMax() {
-        val slowDelta = DialMath.computeWeightedDragDelta(
+    fun cameraRingTracksOneToOneWhenSlowAndAcceleratesSmoothlyWhenFast() {
+        val slowDelta = DialMath.computeCameraRingDragDelta(
             dragAmountPx = -20f,
-            dragSpeedPxPerSec = 100f,
-            totalRulerPx = 700f,
+            dragSpeedPxPerSec = 150f,
+            totalRulerPx = 2000f,
             span = 200f,
-            totalTicks = 60,
         )
-        val fastDelta = DialMath.computeWeightedDragDelta(
+        val fastDelta = DialMath.computeCameraRingDragDelta(
             dragAmountPx = -20f,
             dragSpeedPxPerSec = 2400f,
-            totalRulerPx = 700f,
+            totalRulerPx = 2000f,
             span = 200f,
-            totalTicks = 60,
         )
-        // Moving fast must resist and move MUCH slower per pixel than deliberate slow drags
-        assertTrue("Fast drag must be heavily damped relative to slow drag", fastDelta < slowDelta * 0.35f)
-        assertTrue("Fast drag must stay positive for leftward swipe", fastDelta > 0f)
-
-        // Even an extreme single-frame 500px swipe is capped <= 1.5 ticks (<= 5.0 out of 200 span)
-        val extremeDelta = DialMath.computeWeightedDragDelta(
-            dragAmountPx = -500f,
-            dragSpeedPxPerSec = 5000f,
-            totalRulerPx = 700f,
-            span = 200f,
-            totalTicks = 60,
-        )
-        val tickSpan = 200f / 60f
-        assertTrue("Extreme swipe frame must never exceed 1.5 ticks", extremeDelta <= tickSpan * 1.51f)
+        // Slow deliberate move is exact 1:1 (-(-20) / 2000 * 200 = 2.0)
+        assertEquals(2.0f, slowDelta, 0.001f)
+        // Fast swipe responds smoothly faster (never sluggishly damped below 1:1!)
+        assertTrue("Fast swipe must accelerate smoothly above 1:1", fastDelta > slowDelta * 1.3f)
+        assertTrue("Fast swipe gain remains well-controlled <= 1.7x", fastDelta <= slowDelta * 1.7f)
     }
 
     @Test
-    fun weightedFlingVelocityCapsGlideDistanceToGentleFewTicks() {
-        val friction = 7.2f
-        val vHard = DialMath.computeWeightedFlingVelocity(
-            vxPxPerSec = -8000f,
+    fun cameraRingFlingHasSmoothRotaryMomentumScalingWithVelocity() {
+        val friction = DialMath.RING_FLING_FRICTION
+        val vGentle = DialMath.computeCameraRingFlingVelocity(
+            vxPxPerSec = -650f,
+            totalRulerPx = 2070f,
             span = 200f,
             totalTicks = 60,
             frictionMultiplier = friction,
         )
-        val approxGlideDistance = abs(vHard) / (4.2f * friction)
+        val vFast = DialMath.computeCameraRingFlingVelocity(
+            vxPxPerSec = -4500f,
+            totalRulerPx = 2070f,
+            span = 200f,
+            totalTicks = 60,
+            frictionMultiplier = friction,
+        )
         val tickSpan = 200f / 60f
-        assertTrue("Hard flick glide must stay gently capped under 5 ticks", approxGlideDistance <= tickSpan * 5f)
-        assertTrue("Hard flick must still have tactile momentum > 2 ticks", approxGlideDistance >= tickSpan * 2f)
+        val gentleTicks = (abs(vGentle) / (4.2f * friction)) / tickSpan
+        val fastTicks = (abs(vFast) / (4.2f * friction)) / tickSpan
+
+        assertTrue("Gentle flick should glide ~2-6 ticks (was $gentleTicks)", gentleTicks in 2f..6f)
+        assertTrue("Fast flick should carry lively momentum > 12 ticks (was $fastTicks)", fastTicks >= 12f)
+        assertTrue("Fast flick remains softly bounded <= 24 ticks (was $fastTicks)", fastTicks <= 24f)
+
+        // Sub-threshold deliberate release has zero unintended drift
+        val vStop = DialMath.computeCameraRingFlingVelocity(
+            vxPxPerSec = -90f,
+            totalRulerPx = 2070f,
+            span = 200f,
+            totalTicks = 60,
+            frictionMultiplier = friction,
+        )
+        assertEquals(0f, vStop, 0.0001f)
     }
 
     @Test
-    fun snapToTickLocksOntoExactDiscreteTicksAndDefault() {
-        val snappedHome = DialMath.snapToTick(0.8f, -100f, 100f, 0f, 60)
+    fun snapToTickLocksOntoExactDiscreteTicksAndAllowsOneTickAwayFromZero() {
+        val snappedHome = DialMath.snapToTick(0.6f, -100f, 100f, 0f, 60)
         assertEquals(0f, snappedHome, 0.001f)
+
+        // Moving 1 degree on a -45..+45 Straighten dial (90 ticks -> 1 deg/tick) must NOT snap back to 0!
+        val oneDeg = DialMath.snapToTick(1.0f, -45f, 45f, 0f, 90)
+        assertEquals(1.0f, oneDeg, 0.001f)
 
         val snappedTick = DialMath.snapToTick(11.1f, -100f, 100f, 0f, 100)
         assertEquals(12f, snappedTick, 0.001f)
+    }
+
+    @Test
+    fun tactileClickWaveformsAreShortCrispAndValidWav() {
+        val tickPcm = TactileWaveforms.buildPcm16(DialHapticEvent.TICK)
+        val detentPcm = TactileWaveforms.buildPcm16(DialHapticEvent.ZERO_DETENT)
+        assertTrue("Tick click must be short (< 8ms)", tickPcm.size in 120..384)
+        assertTrue("Detent click must be slightly richer than tick", detentPcm.size > tickPcm.size)
+        val wav = TactileWaveforms.encodeWav(tickPcm)
+        assertEquals(44 + tickPcm.size * 2, wav.size)
+        assertEquals('R'.code.toByte(), wav[0])
+        assertEquals('I'.code.toByte(), wav[1])
+        assertEquals('F'.code.toByte(), wav[2])
+        assertEquals('F'.code.toByte(), wav[3])
     }
 }
