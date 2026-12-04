@@ -23,6 +23,8 @@ data class AppearanceState(
     val gridColumns: Int = 3,
     val showHistogramInDarkroom: Boolean = true,
     val exhibitionAutoWalkSec: Int = 6,
+    val dialHapticsEnabled: Boolean = true,
+    val dialSoundEnabled: Boolean = true,
 )
 
 class AppearancePreferences(private val context: Context) {
@@ -34,6 +36,8 @@ class AppearancePreferences(private val context: Context) {
         val GRID_COLUMNS = intPreferencesKey("grid_columns")
         val SHOW_HISTOGRAM = booleanPreferencesKey("show_histogram")
         val EXHIBITION_INTERVAL = intPreferencesKey("exhibition_interval")
+        val DIAL_HAPTICS = booleanPreferencesKey("dial_haptics_enabled")
+        val DIAL_SOUND = booleanPreferencesKey("dial_sound_enabled")
     }
 
     val state: Flow<AppearanceState> = context.galleriaPrefs.data.map { prefs ->
@@ -47,6 +51,8 @@ class AppearancePreferences(private val context: Context) {
             gridColumns = (prefs[Keys.GRID_COLUMNS] ?: 3).coerceIn(2, 5),
             showHistogramInDarkroom = prefs[Keys.SHOW_HISTOGRAM] ?: true,
             exhibitionAutoWalkSec = (prefs[Keys.EXHIBITION_INTERVAL] ?: 6).coerceIn(3, 30),
+            dialHapticsEnabled = prefs[Keys.DIAL_HAPTICS] ?: true,
+            dialSoundEnabled = prefs[Keys.DIAL_SOUND] ?: true,
         )
     }
 
@@ -72,5 +78,13 @@ class AppearancePreferences(private val context: Context) {
 
     suspend fun setShowHistogram(show: Boolean) {
         context.galleriaPrefs.edit { it[Keys.SHOW_HISTOGRAM] = show }
+    }
+
+    suspend fun setDialHapticsEnabled(enabled: Boolean) {
+        context.galleriaPrefs.edit { it[Keys.DIAL_HAPTICS] = enabled }
+    }
+
+    suspend fun setDialSoundEnabled(enabled: Boolean) {
+        context.galleriaPrefs.edit { it[Keys.DIAL_SOUND] = enabled }
     }
 }

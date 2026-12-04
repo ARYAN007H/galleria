@@ -46,6 +46,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import android.app.Activity
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -64,6 +66,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.galleria.android.data.model.PhotoItem
 import com.galleria.android.security.SecuritySanitizer
 import com.galleria.android.ui.components.FloatingBottomPill
+import com.galleria.android.ui.darkroom.LocalTactileFeedbackConfig
+import com.galleria.android.ui.darkroom.LocalTactileSoundEngine
+import com.galleria.android.ui.darkroom.TactileFeedbackConfig
+import com.galleria.android.ui.darkroom.TactileFeedbackRuntime
+import com.galleria.android.ui.darkroom.TactileSoundEngine
 import com.galleria.android.ui.detail.DetailScreen
 import com.galleria.android.ui.gallery.AlbumsSheet
 import com.galleria.android.ui.gallery.PhotosScreen
@@ -84,18 +91,38 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val appearance by viewModel.appearance.collectAsStateWithLifecycle()
+            val soundEngine = remember(applicationContext) { TactileSoundEngine(applicationContext) }
+            DisposableEffect(soundEngine) {
+                onDispose { soundEngine.release() }
+            }
+            SideEffect {
+                TactileFeedbackRuntime.hapticsEnabled = appearance.dialHapticsEnabled
+                TactileFeedbackRuntime.soundEnabled = appearance.dialSoundEnabled
+            }
+
+            val tactileConfig = remember(appearance.dialHapticsEnabled, appearance.dialSoundEnabled) {
+                TactileFeedbackConfig(
+                    hapticsEnabled = appearance.dialHapticsEnabled,
+                    soundEnabled = appearance.dialSoundEnabled,
+                )
+            }
 
             GalleriaTheme(
                 themeMode = appearance.themeMode,
                 palette = appearance.palette,
                 useDynamicMonet = appearance.useDynamicMonet,
             ) {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    GalleriaRoot(
-                        viewModel = viewModel,
-                        onCheckPermission = { hasMediaPermission() },
-                        requiredPermissions = requiredMediaPermissions(),
-                    )
+                CompositionLocalProvider(
+                    LocalTactileFeedbackConfig provides tactileConfig,
+                    LocalTactileSoundEngine provides soundEngine,
+                ) {
+                    Surface(modifier = Modifier.fillMaxSize()) {
+                        GalleriaRoot(
+                            viewModel = viewModel,
+                            onCheckPermission = { hasMediaPermission() },
+                            requiredPermissions = requiredMediaPermissions(),
+                        )
+                    }
                 }
             }
         }
@@ -556,6 +583,8 @@ private fun GalleriaRoot(
             onPaletteChange = viewModel::setPalette,
             onDynamicMonetChange = viewModel::setDynamicMonet,
             onShowHistogramChange = viewModel::setShowHistogram,
+            onDialHapticsChange = viewModel::setDialHapticsEnabled,
+            onDialSoundChange = viewModel::setDialSoundEnabled,
             onImportRecipeFile = {
                 importRecipeLauncher.launch(arrayOf("application/json", "application/rdf+xml", "text/xml", "application/octet-stream", "*/*"))
             },

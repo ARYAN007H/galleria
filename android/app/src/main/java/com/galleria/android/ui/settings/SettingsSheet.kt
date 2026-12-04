@@ -53,6 +53,8 @@ fun SettingsSheet(
     onPaletteChange: (SurfacePalette) -> Unit,
     onDynamicMonetChange: (Boolean) -> Unit,
     onShowHistogramChange: (Boolean) -> Unit,
+    onDialHapticsChange: (Boolean) -> Unit,
+    onDialSoundChange: (Boolean) -> Unit,
     onImportRecipeFile: () -> Unit,
     onExportRecipesBundle: () -> Unit,
     onDismiss: () -> Unit,
@@ -177,6 +179,30 @@ fun SettingsSheet(
                     Text("Show live tonal waveform by default", style = MaterialTheme.typography.bodySmall, color = tokens.textSecondary)
                 }
                 Switch(checked = appearance.showHistogramInDarkroom, onCheckedChange = onShowHistogramChange)
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Dial Vibrations", style = MaterialTheme.typography.titleSmall)
+                    Text("Subtle micro-haptics on ring ticks & detents", style = MaterialTheme.typography.bodySmall, color = tokens.textSecondary)
+                }
+                Switch(checked = appearance.dialHapticsEnabled, onCheckedChange = onDialHapticsChange)
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Dial Click Sound", style = MaterialTheme.typography.titleSmall)
+                    Text("Crisp mechanical camera-ring tick sound", style = MaterialTheme.typography.bodySmall, color = tokens.textSecondary)
+                }
+                Switch(checked = appearance.dialSoundEnabled, onCheckedChange = onDialSoundChange)
             }
 
             HorizontalDivider(color = tokens.borderSubtle)
