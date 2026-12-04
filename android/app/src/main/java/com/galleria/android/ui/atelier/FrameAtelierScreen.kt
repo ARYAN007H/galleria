@@ -13,6 +13,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -55,6 +56,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,15 +68,13 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.galleria.android.ui.darkroom.DialHapticEvent
-import com.galleria.android.ui.darkroom.performDialHaptic
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.galleria.android.data.mediastore.MediaStoreRepository
 import com.galleria.android.data.model.ExifInfo
@@ -87,14 +87,47 @@ import com.galleria.android.engine.FrameTemplate
 import com.galleria.android.engine.PaperSwatch
 import com.galleria.android.engine.SignatureStroke
 import com.galleria.android.engine.WatermarkLayer
+import com.galleria.android.ui.darkroom.DialHapticEvent
+import com.galleria.android.ui.darkroom.DialMath
+import com.galleria.android.ui.darkroom.LocalTactileFeedbackConfig
+import com.galleria.android.ui.darkroom.LocalTactileSoundEngine
+import com.galleria.android.ui.darkroom.TactileHorizontalDial
+import com.galleria.android.ui.darkroom.performDialHaptic
 import com.galleria.android.ui.theme.GalleriaMonoFont
 import com.galleria.android.ui.theme.GalleriaSerifFont
 import com.galleria.android.ui.theme.LocalGalleriaTokens
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
 import kotlin.math.roundToInt
+
+private data class FrameRenderRequest(
+    val source: Bitmap,
+    val exif: ExifInfo,
+    val config: FrameConfig,
+    val title: String,
+    val draft: Boolean,
+)
+
+/** Retains the last framed print across top-tab switches so returning to Frame Atelier is instant. */
+private object FrameAtelierSessionCache {
+    var uri: String? = null
+    var config: FrameConfig = FrameConfig()
+    var sourceBitmap: Bitmap? = null
+    var previewBitmap: Bitmap? = null
+}
+
+private enum class BorderDialParam(val label: String) {
+    BORDER("Border"),
+    CHIN("Chin"),
+    CORNERS("Corners"),
+    KEYLINE("Keyline"),
+    SHADOW("Shadow"),
+    GRAIN("Grain"),
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -111,33 +144,112 @@ fun FrameAtelierScreen(
     val view = LocalView.current
     val scope = rememberCoroutineScope()
 
-    var selectedUri by remember(initialPhotoUri, photos) {
-        mutableStateOf(initialPhotoUri ?: photos.firstOrNull()?.uriString)
+    val resolvedInitialUri = initialPhotoUri ?: FrameAtelierSessionCache.uri ?: photos.firstOrNull()?.uriString
+    var selectedUri by remember(initialPhotoUri, photos.isEmpty()) {
+        mutableStateOf(resolvedInitialUri)
     }
-    var config by remember { mutableStateOf(FrameConfig()) }
-    var activeDeckTab by remember { mutableIntStateOf(0) } // 0=Templates, 1=Paper, 2=EXIF, 3=Watermark
+    var config by remember { mutableStateOf(FrameAtelierSessionCache.config) }
+    var activeDeckTab by remember { mutableIntStateOf(0) } // 0=Templates, 1=Borders, 2=EXIF, 3=Watermark
+    var activeBorderParam by remember { mutableStateOf(BorderDialParam.BORDER) }
     var activeWatermarkId by remember { mutableStateOf<String?>(null) }
     var showSnapX by remember { mutableStateOf(false) }
     var showSnapY by remember { mutableStateOf(false) }
     var showSignaturePad by remember { mutableStateOf(false) }
     var showPhotoPicker by remember { mutableStateOf(false) }
-    var sourceBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var sourceBitmap by remember {
+        mutableStateOf(if (selectedUri == FrameAtelierSessionCache.uri) FrameAtelierSessionCache.sourceBitmap else null)
+    }
+    var previewBitmap by remember {
+        mutableStateOf(if (selectedUri == FrameAtelierSessionCache.uri) FrameAtelierSessionCache.previewBitmap else null)
+    }
     var watermarkInput by remember { mutableStateOf("© Galleria") }
 
+    val activePhoto = remember(selectedUri, photos) {
+        photos.firstOrNull { it.uriString == selectedUri }
+    }
+    val activeTitle = activePhoto?.displayName.orEmpty()
     val activeExif = selectedUri?.let { exifCache[it] } ?: ExifInfo()
+
+    // Single-worker CONFLATED render pipeline: fast 580px drafts while scrubbing, crisp 1200px on settle
+    val renderChannel = remember { Channel<FrameRenderRequest>(Channel.CONFLATED) }
+
+    fun pushFrameRender(nextConfig: FrameConfig, draft: Boolean) {
+        FrameAtelierSessionCache.config = nextConfig
+        val bmp = sourceBitmap ?: return
+        renderChannel.trySend(
+            FrameRenderRequest(
+                source = bmp,
+                exif = activeExif,
+                config = nextConfig,
+                title = activeTitle,
+                draft = draft,
+            ),
+        )
+    }
+
+    fun updateConfig(nextConfig: FrameConfig, draft: Boolean = false) {
+        config = nextConfig
+        pushFrameRender(nextConfig, draft = draft)
+    }
+
+    LaunchedEffect(Unit) {
+        for (firstReq in renderChannel) {
+            var req = firstReq
+            if (!req.draft) {
+                delay(36)
+                renderChannel.tryReceive().getOrNull()?.let { newer -> req = newer }
+            }
+            val rendered = withContext(Dispatchers.Default) {
+                FrameRenderer.renderFramedBitmap(
+                    photo = req.source,
+                    exif = req.exif,
+                    config = req.config,
+                    outputLongEdge = if (req.draft) 580 else 1200,
+                    photoTitle = req.title,
+                    draft = req.draft,
+                )
+            }
+            previewBitmap = rendered
+            FrameAtelierSessionCache.previewBitmap = rendered
+        }
+    }
 
     LaunchedEffect(selectedUri) {
         val uri = selectedUri ?: return@LaunchedEffect
         onRequestExif(uri)
-        sourceBitmap = mediaRepo.decodeSampledBitmap(uri, 1440)
+        val cached = if (uri == FrameAtelierSessionCache.uri && FrameAtelierSessionCache.sourceBitmap != null) {
+            FrameAtelierSessionCache.sourceBitmap
+        } else {
+            null
+        }
+        val decoded = cached ?: mediaRepo.decodeSampledBitmap(uri, 1440)
+        sourceBitmap = decoded
+        FrameAtelierSessionCache.uri = uri
+        FrameAtelierSessionCache.sourceBitmap = decoded
+        if (decoded != null) {
+            renderChannel.trySend(
+                FrameRenderRequest(
+                    source = decoded,
+                    exif = exifCache[uri] ?: ExifInfo(),
+                    config = config,
+                    title = activeTitle,
+                    draft = false,
+                ),
+            )
+        }
     }
 
-    LaunchedEffect(sourceBitmap, activeExif, config) {
+    LaunchedEffect(activeExif, activeTitle) {
         val bmp = sourceBitmap ?: return@LaunchedEffect
-        previewBitmap = withContext(Dispatchers.Default) {
-            FrameRenderer.renderFramedBitmap(bmp, activeExif, config, outputLongEdge = 1080)
-        }
+        renderChannel.trySend(
+            FrameRenderRequest(
+                source = bmp,
+                exif = activeExif,
+                config = config,
+                title = activeTitle,
+                draft = false,
+            ),
+        )
     }
 
     Column(
@@ -165,7 +277,7 @@ fun FrameAtelierScreen(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = config.template.label,
+                    text = "${config.template.label} · ${config.aspect.label}",
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = GalleriaMonoFont),
                     color = tokens.textSecondary,
                     maxLines = 1,
@@ -194,7 +306,14 @@ fun FrameAtelierScreen(
                         scope.launch {
                             val bmp = selectedUri?.let { mediaRepo.decodeSampledBitmap(it, 2600) } ?: sourceBitmap ?: return@launch
                             val hiRes = withContext(Dispatchers.Default) {
-                                FrameRenderer.renderFramedBitmap(bmp, activeExif, config, outputLongEdge = 2400)
+                                FrameRenderer.renderFramedBitmap(
+                                    photo = bmp,
+                                    exif = activeExif,
+                                    config = config,
+                                    outputLongEdge = 2400,
+                                    photoTitle = activeTitle,
+                                    draft = false,
+                                )
                             }
                             val bytes = withContext(Dispatchers.Default) { FrameRenderer.encodeJpeg(hiRes, 95) }
                             val intent = mediaRepo.shareImageBytes(bytes, "galleria_frame.jpg", "image/jpeg")
@@ -212,7 +331,14 @@ fun FrameAtelierScreen(
                             scope.launch {
                                 val bmp = selectedUri?.let { mediaRepo.decodeSampledBitmap(it, 2600) } ?: sourceBitmap ?: return@launch
                                 val hiRes = withContext(Dispatchers.Default) {
-                                    FrameRenderer.renderFramedBitmap(bmp, activeExif, config, outputLongEdge = 2400)
+                                    FrameRenderer.renderFramedBitmap(
+                                        photo = bmp,
+                                        exif = activeExif,
+                                        config = config,
+                                        outputLongEdge = 2400,
+                                        photoTitle = activeTitle,
+                                        draft = false,
+                                    )
                                 }
                                 val bytes = withContext(Dispatchers.Default) { FrameRenderer.encodeJpeg(hiRes, 95) }
                                 val saved = mediaRepo.saveImageToGallery(
@@ -275,7 +401,7 @@ fun FrameAtelierScreen(
                                 )
                             }
                         }
-                        config = curConfig.copy(watermarks = updated)
+                        updateConfig(curConfig.copy(watermarks = updated), draft = true)
                     }
                 },
             contentAlignment = Alignment.Center,
@@ -355,7 +481,9 @@ fun FrameAtelierScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(216.dp)
-                    .verticalScroll(rememberScrollState())
+                    .then(
+                        if (activeDeckTab == 1) Modifier else Modifier.verticalScroll(rememberScrollState()),
+                    )
                     .padding(bottom = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -370,9 +498,10 @@ fun FrameAtelierScreen(
                         ) {
                             FrameTemplate.entries.forEach { tpl ->
                                 val selected = config.template == tpl
+                                val defaultPaper = PaperSwatch.byId(tpl.defaultPaperId)
                                 Column(
                                     modifier = Modifier
-                                        .width(136.dp)
+                                        .width(138.dp)
                                         .clip(RoundedCornerShape(14.dp))
                                         .background(if (selected) tokens.accentSubtle else tokens.bgSurface)
                                         .border(
@@ -380,17 +509,35 @@ fun FrameAtelierScreen(
                                             color = if (selected) tokens.accent else tokens.borderSubtle,
                                             shape = RoundedCornerShape(14.dp),
                                         )
-                                        .clickable { config = config.copy(template = tpl) }
+                                        .clickable {
+                                            performDialHaptic(view, DialHapticEvent.TICK)
+                                            updateConfig(config.withTemplateDefaults(tpl), draft = false)
+                                        }
                                         .padding(horizontal = 12.dp, vertical = 10.dp),
                                 ) {
-                                    Text(
-                                        text = tpl.label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (selected) tokens.accent else tokens.textPrimary,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = tpl.label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (selected) tokens.accent else tokens.textPrimary,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Box(
+                                            modifier = Modifier
+                                                .size(12.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(defaultPaper.bgColor))
+                                                .border(1.dp, tokens.borderDefault, CircleShape),
+                                        )
+                                    }
                                     Spacer(Modifier.height(3.dp))
                                     Text(
                                         text = tpl.subtitle,
@@ -421,7 +568,7 @@ fun FrameAtelierScreen(
                                 AtelierChip(
                                     label = aspect.label,
                                     selected = config.aspect == aspect,
-                                    onClick = { config = config.copy(aspect = aspect) },
+                                    onClick = { updateConfig(config.copy(aspect = aspect), draft = false) },
                                 )
                             }
                         }
@@ -451,24 +598,30 @@ fun FrameAtelierScreen(
                                             color = if (selected) tokens.accent else tokens.borderDefault,
                                             shape = CircleShape,
                                         )
-                                        .clickable { config = config.copy(paper = swatch) },
+                                        .clickable { updateConfig(config.copy(paper = swatch), draft = false) },
                                 )
                             }
                         }
                     }
 
                     1 -> {
-                        // Full Borders, Mat, Corners, Keyline & Drop Shadow Controls
+                        // Desktop-parity Borders, Chin, Corners, Keyline, Shadow & Paper Grain
+                        // powered by our 120fps Tactile Camera-Lens Ring Dial (zero vertical scroll conflict!)
                         Column(
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
                                     PaperSwatch.ALL.forEach { swatch ->
                                         val selected = config.paper.id == swatch.id
                                         Box(
@@ -481,19 +634,14 @@ fun FrameAtelierScreen(
                                                     color = if (selected) tokens.accent else tokens.borderDefault,
                                                     shape = CircleShape,
                                                 )
-                                                .clickable { config = config.copy(paper = swatch) },
+                                                .clickable { updateConfig(config.copy(paper = swatch), draft = false) },
                                         )
                                     }
                                 }
                                 TextButton(
                                     onClick = {
-                                        config = config.copy(
-                                            paddingScale = 1.0f,
-                                            bottomChinScale = 1.0f,
-                                            photoCornerRadius = 0f,
-                                            innerBorderWidth = 0f,
-                                            shadowStrength = 24f,
-                                        )
+                                        performDialHaptic(view, DialHapticEvent.ZERO_DETENT)
+                                        updateConfig(config.resetBorderStyling(), draft = false)
                                     },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                 ) {
@@ -501,41 +649,148 @@ fun FrameAtelierScreen(
                                 }
                             }
 
-                            AtelierSliderRow(
-                                label = "Border Width",
-                                valueText = "${(config.paddingScale * 100f).roundToInt()}%",
-                                value = config.paddingScale,
-                                valueRange = 0f..2.0f,
-                                onValueChange = { config = config.copy(paddingScale = it) },
-                            )
-                            AtelierSliderRow(
-                                label = "Bottom Chin",
-                                valueText = "${(config.bottomChinScale * 100f).roundToInt()}%",
-                                value = config.bottomChinScale,
-                                valueRange = 0.2f..2.0f,
-                                onValueChange = { config = config.copy(bottomChinScale = it) },
-                            )
-                            AtelierSliderRow(
-                                label = "Photo Corners",
-                                valueText = "${config.photoCornerRadius.roundToInt()} px",
-                                value = config.photoCornerRadius,
-                                valueRange = 0f..48f,
-                                onValueChange = { config = config.copy(photoCornerRadius = it) },
-                            )
-                            AtelierSliderRow(
-                                label = "Inner Keyline",
-                                valueText = "${config.innerBorderWidth.roundToInt()} px",
-                                value = config.innerBorderWidth,
-                                valueRange = 0f..12f,
-                                onValueChange = { config = config.copy(innerBorderWidth = it) },
-                            )
-                            AtelierSliderRow(
-                                label = "Drop Shadow",
-                                valueText = "${config.shadowStrength.roundToInt()}%",
-                                value = config.shadowStrength,
-                                valueRange = 0f..100f,
-                                onValueChange = { config = config.copy(shadowStrength = it) },
-                            )
+                            // 6 Desktop-Parity Border Parameters at a glance
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                BorderDialParam.entries.forEach { param ->
+                                    val selected = activeBorderParam == param
+                                    val valueBadge = when (param) {
+                                        BorderDialParam.BORDER -> "${config.borderWidth.roundToInt()}"
+                                        BorderDialParam.CHIN -> "${config.bottomChinExtra.roundToInt()}"
+                                        BorderDialParam.CORNERS -> "${config.photoCornerRadius.roundToInt()}px"
+                                        BorderDialParam.KEYLINE -> String.format(java.util.Locale.US, "%.1f", config.innerBorderWidth)
+                                        BorderDialParam.SHADOW -> "${config.shadowStrength.roundToInt()}%"
+                                        BorderDialParam.GRAIN -> "${config.paperGrain.roundToInt()}%"
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(if (selected) tokens.accentSubtle else tokens.bgSurface)
+                                            .border(
+                                                width = if (selected) 1.2.dp else 1.dp,
+                                                color = if (selected) tokens.accent else tokens.borderSubtle,
+                                                shape = RoundedCornerShape(14.dp),
+                                            )
+                                            .clickable { activeBorderParam = param }
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Text(
+                                            text = param.label,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            ),
+                                            color = if (selected) tokens.accent else tokens.textSecondary,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                        Text(
+                                            text = valueBadge,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = GalleriaMonoFont,
+                                                fontSize = 10.sp,
+                                            ),
+                                            color = if (selected) tokens.accent else tokens.textTertiary,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                            }
+
+                            // 120fps Camera-Lens Precision Ring Dial for the active Border Parameter
+                            when (activeBorderParam) {
+                                BorderDialParam.BORDER -> TactileHorizontalDial(
+                                    label = "Border Width",
+                                    value = config.borderWidth,
+                                    min = 0f,
+                                    max = 100f,
+                                    defaultValue = config.template.defaultBorderWidth,
+                                    totalTicks = 50,
+                                    majorTickEvery = 5,
+                                    valueFormatter = { "${it.roundToInt()}" },
+                                    onValueChange = { v -> updateConfig(config.copy(borderWidth = v), draft = true) },
+                                    onValueChangeFinished = { pushFrameRender(config, draft = false) },
+                                    tokens = tokens,
+                                    compactHeader = true,
+                                )
+                                BorderDialParam.CHIN -> TactileHorizontalDial(
+                                    label = "Bottom Chin",
+                                    value = config.bottomChinExtra,
+                                    min = 0f,
+                                    max = 100f,
+                                    defaultValue = config.template.defaultBottomChin,
+                                    totalTicks = 50,
+                                    majorTickEvery = 5,
+                                    valueFormatter = { "${it.roundToInt()}" },
+                                    onValueChange = { v -> updateConfig(config.copy(bottomChinExtra = v), draft = true) },
+                                    onValueChangeFinished = { pushFrameRender(config, draft = false) },
+                                    tokens = tokens,
+                                    compactHeader = true,
+                                )
+                                BorderDialParam.CORNERS -> TactileHorizontalDial(
+                                    label = "Photo Corners",
+                                    value = config.photoCornerRadius,
+                                    min = 0f,
+                                    max = 40f,
+                                    defaultValue = 0f,
+                                    totalTicks = 40,
+                                    majorTickEvery = 5,
+                                    valueFormatter = { "${it.roundToInt()} px" },
+                                    onValueChange = { v -> updateConfig(config.copy(photoCornerRadius = v), draft = true) },
+                                    onValueChangeFinished = { pushFrameRender(config, draft = false) },
+                                    tokens = tokens,
+                                    compactHeader = true,
+                                )
+                                BorderDialParam.KEYLINE -> TactileHorizontalDial(
+                                    label = "Inner Keyline",
+                                    value = config.innerBorderWidth,
+                                    min = 0f,
+                                    max = 10f,
+                                    defaultValue = 0f,
+                                    totalTicks = 20,
+                                    majorTickEvery = 5,
+                                    valueFormatter = { String.format(java.util.Locale.US, "%.1f px", it) },
+                                    onValueChange = { v -> updateConfig(config.copy(innerBorderWidth = v), draft = true) },
+                                    onValueChangeFinished = { pushFrameRender(config, draft = false) },
+                                    tokens = tokens,
+                                    compactHeader = true,
+                                )
+                                BorderDialParam.SHADOW -> TactileHorizontalDial(
+                                    label = "Print Drop Shadow",
+                                    value = config.shadowStrength,
+                                    min = 0f,
+                                    max = 100f,
+                                    defaultValue = 28f,
+                                    totalTicks = 50,
+                                    majorTickEvery = 5,
+                                    valueFormatter = { "${it.roundToInt()}%" },
+                                    onValueChange = { v -> updateConfig(config.copy(shadowStrength = v), draft = true) },
+                                    onValueChangeFinished = { pushFrameRender(config, draft = false) },
+                                    tokens = tokens,
+                                    compactHeader = true,
+                                )
+                                BorderDialParam.GRAIN -> TactileHorizontalDial(
+                                    label = "Paper Cotton Grain",
+                                    value = config.paperGrain,
+                                    min = 0f,
+                                    max = 100f,
+                                    defaultValue = 14f,
+                                    totalTicks = 50,
+                                    majorTickEvery = 5,
+                                    valueFormatter = { "${it.roundToInt()}%" },
+                                    onValueChange = { v -> updateConfig(config.copy(paperGrain = v), draft = true) },
+                                    onValueChangeFinished = { pushFrameRender(config, draft = false) },
+                                    tokens = tokens,
+                                    compactHeader = true,
+                                )
+                            }
                         }
                     }
 
@@ -552,16 +807,16 @@ fun FrameAtelierScreen(
                                 horizontalArrangement = Arrangement.spacedBy(7.dp),
                             ) {
                                 AtelierChip("Camera", config.showCamera) {
-                                    config = config.copy(showCamera = !config.showCamera)
+                                    updateConfig(config.copy(showCamera = !config.showCamera), draft = false)
                                 }
                                 AtelierChip("Exposure", config.showExposure) {
-                                    config = config.copy(showExposure = !config.showExposure)
+                                    updateConfig(config.copy(showExposure = !config.showExposure), draft = false)
                                 }
                                 AtelierChip("Date", config.showDate) {
-                                    config = config.copy(showDate = !config.showDate)
+                                    updateConfig(config.copy(showDate = !config.showDate), draft = false)
                                 }
                                 AtelierChip("Brand Dot", config.showBrandBadge) {
-                                    config = config.copy(showBrandBadge = !config.showBrandBadge)
+                                    updateConfig(config.copy(showBrandBadge = !config.showBrandBadge), draft = false)
                                 }
                             }
 
@@ -570,12 +825,13 @@ fun FrameAtelierScreen(
                                 valueText = "${(config.exifFontScale * 100f).roundToInt()}%",
                                 value = config.exifFontScale,
                                 valueRange = 0.7f..1.5f,
-                                onValueChange = { config = config.copy(exifFontScale = it) },
+                                onValueChange = { updateConfig(config.copy(exifFontScale = it), draft = true) },
+                                onValueChangeFinished = { pushFrameRender(config, draft = false) },
                             )
 
                             OutlinedTextField(
                                 value = config.customCaption,
-                                onValueChange = { config = config.copy(customCaption = it.take(64)) },
+                                onValueChange = { updateConfig(config.copy(customCaption = it.take(64)), draft = false) },
                                 label = { Text("Custom title / gallery caption") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
@@ -586,14 +842,14 @@ fun FrameAtelierScreen(
                             ) {
                                 OutlinedTextField(
                                     value = config.customCameraLabel,
-                                    onValueChange = { config = config.copy(customCameraLabel = it.take(32)) },
+                                    onValueChange = { updateConfig(config.copy(customCameraLabel = it.take(32)), draft = false) },
                                     label = { Text("Camera override") },
                                     singleLine = true,
                                     modifier = Modifier.weight(1f),
                                 )
                                 OutlinedTextField(
                                     value = config.customSpecsLabel,
-                                    onValueChange = { config = config.copy(customSpecsLabel = it.take(40)) },
+                                    onValueChange = { updateConfig(config.copy(customSpecsLabel = it.take(40)), draft = false) },
                                     label = { Text("Specs override") },
                                     singleLine = true,
                                     modifier = Modifier.weight(1f),
@@ -607,10 +863,13 @@ fun FrameAtelierScreen(
                         val activeWm = config.watermarks.firstOrNull { it.id == activeWatermarkId }
                             ?: config.watermarks.lastOrNull()
 
-                        fun updateActiveWm(transform: (WatermarkLayer) -> WatermarkLayer) {
+                        fun updateActiveWm(draft: Boolean = false, transform: (WatermarkLayer) -> WatermarkLayer) {
                             val targetId = activeWm?.id ?: return
-                            config = config.copy(
-                                watermarks = config.watermarks.map { if (it.id == targetId) transform(it) else it },
+                            updateConfig(
+                                config.copy(
+                                    watermarks = config.watermarks.map { if (it.id == targetId) transform(it) else it },
+                                ),
+                                draft = draft,
                             )
                         }
 
@@ -641,7 +900,7 @@ fun FrameAtelierScreen(
                                                 useDarkInk = config.paper.id in listOf("white", "cotton", "cream"),
                                             )
                                             activeWatermarkId = layer.id
-                                            config = config.copy(watermarks = config.watermarks + layer)
+                                            updateConfig(config.copy(watermarks = config.watermarks + layer), draft = false)
                                         }
                                     },
                                 ) {
@@ -652,8 +911,8 @@ fun FrameAtelierScreen(
                                 }
                                 if (config.watermarks.isNotEmpty()) {
                                     IconButton(onClick = {
-                                        config = config.copy(watermarks = emptyList())
                                         activeWatermarkId = null
+                                        updateConfig(config.copy(watermarks = emptyList()), draft = false)
                                     }) {
                                         Icon(Icons.Rounded.DeleteOutline, contentDescription = "Clear watermarks", tint = tokens.danger)
                                     }
@@ -667,7 +926,6 @@ fun FrameAtelierScreen(
                                     color = tokens.textSecondary,
                                 )
                             } else {
-                                // Active layers strip
                                 if (config.watermarks.size > 1) {
                                     Row(
                                         modifier = Modifier
@@ -684,7 +942,6 @@ fun FrameAtelierScreen(
                                     }
                                 }
 
-                                // Quick Position Anchor Presets
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -707,12 +964,11 @@ fun FrameAtelierScreen(
                                         Triple("BR", 0.84f, 0.88f),
                                     ).forEach { (lbl, px, py) ->
                                         AtelierChip(lbl, false) {
-                                            updateActiveWm { it.copy(x = px, y = py) }
+                                            updateActiveWm(draft = false) { it.copy(x = px, y = py) }
                                         }
                                     }
                                 }
 
-                                // Font Style & Ink Mode
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -723,13 +979,13 @@ fun FrameAtelierScreen(
                                     if (!activeWm.isSignature) {
                                         listOf("sans" to "Sans", "serif" to "Serif", "script" to "Script", "mono" to "Mono").forEach { (key, lbl) ->
                                             AtelierChip(lbl, activeWm.resolvedFontStyle == key) {
-                                                updateActiveWm { it.copy(fontStyle = key, isScript = key == "script") }
+                                                updateActiveWm(draft = false) { it.copy(fontStyle = key, isScript = key == "script") }
                                             }
                                         }
                                     }
                                     listOf("auto" to "Auto Ink", "dark" to "Dark", "light" to "Light", "accent" to "Gold").forEach { (key, lbl) ->
                                         AtelierChip(lbl, activeWm.inkMode == key) {
-                                            updateActiveWm { it.copy(inkMode = key) }
+                                            updateActiveWm(draft = false) { it.copy(inkMode = key) }
                                         }
                                     }
                                 }
@@ -739,21 +995,24 @@ fun FrameAtelierScreen(
                                     valueText = "${(activeWm.scale * 100f).roundToInt()}%",
                                     value = activeWm.scale,
                                     valueRange = 0.4f..2.4f,
-                                    onValueChange = { v -> updateActiveWm { it.copy(scale = v) } },
+                                    onValueChange = { v -> updateActiveWm(draft = true) { it.copy(scale = v) } },
+                                    onValueChangeFinished = { pushFrameRender(config, draft = false) },
                                 )
                                 AtelierSliderRow(
                                     label = "Opacity",
                                     valueText = "${(activeWm.opacity * 100f).roundToInt()}%",
                                     value = activeWm.opacity,
                                     valueRange = 0.1f..1.0f,
-                                    onValueChange = { v -> updateActiveWm { it.copy(opacity = v) } },
+                                    onValueChange = { v -> updateActiveWm(draft = true) { it.copy(opacity = v) } },
+                                    onValueChangeFinished = { pushFrameRender(config, draft = false) },
                                 )
                                 AtelierSliderRow(
                                     label = "Rotation",
                                     valueText = "${activeWm.rotationDeg.roundToInt()}°",
                                     value = activeWm.rotationDeg,
                                     valueRange = -45f..45f,
-                                    onValueChange = { v -> updateActiveWm { it.copy(rotationDeg = v) } },
+                                    onValueChange = { v -> updateActiveWm(draft = true) { it.copy(rotationDeg = v) } },
+                                    onValueChangeFinished = { pushFrameRender(config, draft = false) },
                                 )
                             }
                         }
@@ -773,7 +1032,7 @@ fun FrameAtelierScreen(
                     useDarkInk = config.paper.id in listOf("white", "cotton", "cream"),
                 )
                 activeWatermarkId = layer.id
-                config = config.copy(watermarks = config.watermarks + layer)
+                updateConfig(config.copy(watermarks = config.watermarks + layer), draft = false)
                 showSignaturePad = false
             },
             onDismiss = { showSignaturePad = false },
@@ -954,8 +1213,15 @@ private fun AtelierSliderRow(
     value: Float,
     valueRange: ClosedFloatingPointRange<Float>,
     onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit = {},
 ) {
     val tokens = LocalGalleriaTokens.current
+    val view = LocalView.current
+    val feedback = LocalTactileFeedbackConfig.current
+    val soundEngine = LocalTactileSoundEngine.current
+    var lastTick by remember(label) {
+        mutableIntStateOf(DialMath.tickIndexForValue(value, valueRange.start, valueRange.endInclusive, 32))
+    }
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -975,7 +1241,16 @@ private fun AtelierSliderRow(
         }
         Slider(
             value = value.coerceIn(valueRange.start, valueRange.endInclusive),
-            onValueChange = onValueChange,
+            onValueChange = { next ->
+                val tick = DialMath.tickIndexForValue(next, valueRange.start, valueRange.endInclusive, 32)
+                if (tick != lastTick) {
+                    lastTick = tick
+                    performDialHaptic(view, DialHapticEvent.TICK, enabled = feedback.hapticsEnabled)
+                    soundEngine?.play(DialHapticEvent.TICK, speedNorm = 0.2f, enabled = feedback.soundEnabled)
+                }
+                onValueChange(next)
+            },
+            onValueChangeFinished = onValueChangeFinished,
             valueRange = valueRange,
             colors = SliderDefaults.colors(
                 thumbColor = tokens.accent,

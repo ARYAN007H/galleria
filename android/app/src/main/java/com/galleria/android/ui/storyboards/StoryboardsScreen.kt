@@ -53,6 +53,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import androidx.compose.ui.platform.LocalView
 import com.galleria.android.data.mediastore.MediaStoreRepository
 import com.galleria.android.data.model.PhotoItem
 import com.galleria.android.engine.FrameRenderer
@@ -60,12 +61,31 @@ import com.galleria.android.engine.PaperSwatch
 import com.galleria.android.engine.SlotCropOffset
 import com.galleria.android.engine.StoryboardRenderer
 import com.galleria.android.engine.StoryboardTemplate
+import com.galleria.android.ui.darkroom.DialHapticEvent
+import com.galleria.android.ui.darkroom.DialMath
+import com.galleria.android.ui.darkroom.LocalTactileFeedbackConfig
+import com.galleria.android.ui.darkroom.LocalTactileSoundEngine
+import com.galleria.android.ui.darkroom.performDialHaptic
 import com.galleria.android.ui.theme.GalleriaMonoFont
 import com.galleria.android.ui.theme.GalleriaSerifFont
 import com.galleria.android.ui.theme.LocalGalleriaTokens
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private data class StoryboardRenderRequest(
+    val template: StoryboardTemplate,
+    val bitmaps: List<Bitmap?>,
+    val paper: PaperSwatch,
+    val title: String,
+    val subtitle: String,
+    val marginFrac: Float,
+    val gutterFrac: Float,
+    val cornerRadius: Float,
+    val draft: Boolean,
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -91,26 +111,57 @@ fun StoryboardsScreen(
         )
     }
     var pickingSlot by remember { mutableIntStateOf(-1) }
+    var decodedBitmaps by remember { mutableStateOf<List<Bitmap?>>(emptyList()) }
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
-    LaunchedEffect(template, slotUris, paper, colophonTitle, colophonSubtitle, marginFrac, gutterFrac, cornerRadius) {
-        val bitmaps = slotUris.map { uri ->
+    val renderChannel = remember { Channel<StoryboardRenderRequest>(Channel.CONFLATED) }
+
+    // Decode slot photos ONLY when slotUris actually change — never on border/text/paper tweaks!
+    LaunchedEffect(slotUris) {
+        decodedBitmaps = slotUris.map { uri ->
             if (uri != null) mediaRepo.decodeSampledBitmap(uri, 720) else null
         }
-        previewBitmap = withContext(Dispatchers.Default) {
-            StoryboardRenderer.renderSpread(
+    }
+
+    LaunchedEffect(Unit) {
+        for (firstReq in renderChannel) {
+            var req = firstReq
+            if (!req.draft) {
+                delay(32)
+                renderChannel.tryReceive().getOrNull()?.let { newer -> req = newer }
+            }
+            previewBitmap = withContext(Dispatchers.Default) {
+                StoryboardRenderer.renderSpread(
+                    template = req.template,
+                    slotBitmaps = req.bitmaps,
+                    slotOffsets = emptyMap<Int, SlotCropOffset>(),
+                    paper = req.paper,
+                    colophonTitle = req.title,
+                    colophonSubtitle = req.subtitle,
+                    scaleFactor = if (req.draft) 0.34f else 0.50f,
+                    marginFrac = req.marginFrac,
+                    gutterFrac = req.gutterFrac,
+                    cornerRadius = req.cornerRadius,
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(template, decodedBitmaps, paper, colophonTitle, colophonSubtitle, marginFrac, gutterFrac, cornerRadius) {
+        if (decodedBitmaps.isEmpty() && slotUris.any { it != null }) return@LaunchedEffect
+        renderChannel.trySend(
+            StoryboardRenderRequest(
                 template = template,
-                slotBitmaps = bitmaps,
-                slotOffsets = emptyMap<Int, SlotCropOffset>(),
+                bitmaps = decodedBitmaps,
                 paper = paper,
-                colophonTitle = colophonTitle,
-                colophonSubtitle = colophonSubtitle,
-                scaleFactor = 0.45f,
+                title = colophonTitle,
+                subtitle = colophonSubtitle,
                 marginFrac = marginFrac,
                 gutterFrac = gutterFrac,
                 cornerRadius = cornerRadius,
-            )
-        }
+                draft = false,
+            ),
+        )
     }
 
     Column(
@@ -476,6 +527,12 @@ private fun StoryboardSliderRow(
     onValueChange: (Float) -> Unit,
 ) {
     val tokens = LocalGalleriaTokens.current
+    val view = LocalView.current
+    val feedback = LocalTactileFeedbackConfig.current
+    val soundEngine = LocalTactileSoundEngine.current
+    var lastTick by remember(label) {
+        mutableIntStateOf(DialMath.tickIndexForValue(value, valueRange.start, valueRange.endInclusive, 28))
+    }
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -491,7 +548,15 @@ private fun StoryboardSliderRow(
         }
         Slider(
             value = value.coerceIn(valueRange.start, valueRange.endInclusive),
-            onValueChange = onValueChange,
+            onValueChange = { next ->
+                val tick = DialMath.tickIndexForValue(next, valueRange.start, valueRange.endInclusive, 28)
+                if (tick != lastTick) {
+                    lastTick = tick
+                    performDialHaptic(view, DialHapticEvent.TICK, enabled = feedback.hapticsEnabled)
+                    soundEngine?.play(DialHapticEvent.TICK, speedNorm = 0.2f, enabled = feedback.soundEnabled)
+                }
+                onValueChange(next)
+            },
             valueRange = valueRange,
             colors = SliderDefaults.colors(
                 thumbColor = tokens.accent,
