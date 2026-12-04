@@ -10,6 +10,10 @@ import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.roundToInt
@@ -25,8 +29,8 @@ data class TactileFeedbackConfig(
 
 /**
  * Shared runtime flags synced from DataStore preferences in [com.galleria.android.MainActivity]
- * so every screen (Darkroom, Frame Atelier, Detail, Crop/Masks) immediately obeys the user's
- * Settings toggles without needing extra parameter threading.
+ * so every screen (Darkroom, Frame Atelier, Detail, Crop/Masks, Storyboards) immediately obeys
+ * the user's Settings toggles without needing extra parameter threading.
  */
 object TactileFeedbackRuntime {
     @Volatile
@@ -42,27 +46,33 @@ val LocalTactileSoundEngine = compositionLocalOf<TactileSoundEngine?> { null }
 /**
  * Pure deterministic acoustic synthesizer for precision camera-lens / watch-crown mechanical detents.
  *
- * Unlike synthetic beeps or sine tones, each detent is an ultra-short (4.5-6.5 ms) damped metallic
- * micro-impulse: a sharp filtered impulse attack followed by two tightly damped anodized-metal
- * body resonances. Result: a crisp, subtle physical "tik" that feels mechanical rather than digital.
+ * Each detent is an ultra-short (4.2–6.8 ms) damped anodized-metal micro-impulse followed by
+ * digital silence padded out to [MIN_WAV_SAMPLES] (32 ms at 48 kHz) so Android 14/15
+ * `MediaExtractor` / vendor AudioFlinger pipelines always decode a clean, standard-sized WAV
+ * while the audible click stays bone-dry, crisp, and mechanical.
  */
 object TactileWaveforms {
     const val SAMPLE_RATE = 48_000
 
+    /** Minimum WAV length (32 ms @ 48 kHz = 1,536 samples = 3,072 PCM bytes) for OEM decoder safety. */
+    const val MIN_WAV_SAMPLES = 1_536
+
     /**
-     * Builds a short mono PCM-16 mechanical click waveform for [event].
+     * Builds a short mono PCM-16 mechanical click waveform for [event], padded with trailing
+     * digital silence to [MIN_WAV_SAMPLES].
      */
     fun buildPcm16(event: DialHapticEvent): ShortArray {
-        val durationMs = when (event) {
+        val activeMs = when (event) {
             DialHapticEvent.TICK -> 4.2
             DialHapticEvent.ZERO_DETENT -> 6.0
             DialHapticEvent.BOUNDARY -> 6.8
             DialHapticEvent.NONE -> 0.0
         }
-        val sampleCount = ((SAMPLE_RATE * durationMs) / 1000.0).roundToInt().coerceAtLeast(0)
-        if (sampleCount == 0) return ShortArray(0)
+        val activeSamples = ((SAMPLE_RATE * activeMs) / 1000.0).roundToInt().coerceAtLeast(0)
+        if (activeSamples == 0) return ShortArray(0)
 
-        val pcm = ShortArray(sampleCount)
+        val totalSamples = maxOf(activeSamples, MIN_WAV_SAMPLES)
+        val pcm = ShortArray(totalSamples)
         var rng = when (event) {
             DialHapticEvent.TICK -> 0x5EED1234L
             DialHapticEvent.ZERO_DETENT -> 0x7A91B42FL
@@ -81,7 +91,7 @@ object TactileWaveforms {
         var prevNoise = 0.0
         val attackSamples = (SAMPLE_RATE * 0.00014).coerceAtLeast(2.0) // 0.14ms crisp de-pop ramp
 
-        for (i in 0 until sampleCount) {
+        for (i in 0 until activeSamples) {
             val tSec = i.toDouble() / SAMPLE_RATE
             val tMs = tSec * 1000.0
 
@@ -94,8 +104,8 @@ object TactileWaveforms {
             val attackEnv = (i / attackSamples).coerceIn(0.0, 1.0)
             val bodyEnv = exp(-tMs / decayMs)
             val clickEnv = exp(-tMs / noiseDecayMs)
-            // Fade tail cleanly to zero over final 12% to avoid any DC step
-            val tailRatio = i.toDouble() / sampleCount.toDouble()
+            // Fade active transient cleanly to zero over its final 12% before the silent tail
+            val tailRatio = i.toDouble() / activeSamples.toDouble()
             val tailEnv = if (tailRatio > 0.88) ((1.0 - tailRatio) / 0.12).coerceIn(0.0, 1.0) else 1.0
 
             val tone = 0.62 * sin(2.0 * PI * f1 * tSec) + 0.38 * sin(2.0 * PI * f2 * tSec)
@@ -141,13 +151,22 @@ object TactileWaveforms {
 /**
  * Low-latency mechanical click engine backed by Android [SoundPool].
  *
+ * - Never blocks the UI thread: WAV preparation and `SoundPool.play` execute on a dedicated
+ *   single-thread background daemon executor.
+ * - Waits for `SoundPool.OnLoadCompleteListener` (`status == 0`) before playing any sample ID.
  * - Never requests audio focus (music/podcasts keep playing uninterrupted).
  * - Automatically silent when the device ringer mode is Vibrate or Silent.
- * - Minimum 22 ms rate limiting keeps rapid 120fps flywheel spins crisp and distortion-free.
+ * - Minimum 24 ms rate limiting keeps rapid 120fps flywheel spins crisp and distortion-free.
  */
 class TactileSoundEngine(context: Context) {
     private val appContext = context.applicationContext
-    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private val audioManager = runCatching {
+        appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }.getOrNull()
+
+    private val worker: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "galleria-tactile-sfx").apply { isDaemon = true }
+    }
 
     @Volatile
     private var released = false
@@ -160,6 +179,9 @@ class TactileSoundEngine(context: Context) {
 
     @Volatile
     private var boundarySoundId = 0
+
+    private val loadedSoundIds: MutableSet<Int> =
+        Collections.newSetFromMap(ConcurrentHashMap<Int, Boolean>())
 
     @Volatile
     private var lastTickPlayMs = 0L
@@ -178,28 +200,39 @@ class TactileSoundEngine(context: Context) {
     init {
         val pool = soundPool
         if (pool != null) {
-            Thread(
-                {
+            runCatching {
+                pool.setOnLoadCompleteListener { _, sampleId, status ->
+                    if (status == 0 && !released && sampleId != 0) {
+                        loadedSoundIds.add(sampleId)
+                    }
+                }
+            }
+            runCatching {
+                worker.execute {
                     runCatching {
                         val dir = File(appContext.cacheDir, "galleria_tactile_sfx").apply { mkdirs() }
-                        val tickFile = writeIfNeeded(dir, "ring_tick_v3.wav", DialHapticEvent.TICK)
-                        val detentFile = writeIfNeeded(dir, "ring_detent_v3.wav", DialHapticEvent.ZERO_DETENT)
-                        val boundFile = writeIfNeeded(dir, "ring_bound_v3.wav", DialHapticEvent.BOUNDARY)
+                        // Clean up legacy sub-5ms v3 cache files if present
+                        listOf("ring_tick_v3.wav", "ring_detent_v3.wav", "ring_bound_v3.wav").forEach { old ->
+                            runCatching { File(dir, old).delete() }
+                        }
+                        val tickFile = writeIfNeeded(dir, "ring_tick_v4.wav", DialHapticEvent.TICK)
+                        val detentFile = writeIfNeeded(dir, "ring_detent_v4.wav", DialHapticEvent.ZERO_DETENT)
+                        val boundFile = writeIfNeeded(dir, "ring_bound_v4.wav", DialHapticEvent.BOUNDARY)
                         if (!released) {
                             tickSoundId = pool.load(tickFile.absolutePath, 1)
                             detentSoundId = pool.load(detentFile.absolutePath, 1)
                             boundarySoundId = pool.load(boundFile.absolutePath, 1)
                         }
                     }
-                },
-                "galleria-tactile-sfx-init",
-            ).start()
+                }
+            }
         }
     }
 
     private fun writeIfNeeded(dir: File, name: String, event: DialHapticEvent): File {
         val file = File(dir, name)
-        if (!file.exists() || file.length() < 64L) {
+        val minExpectedBytes = 44L + TactileWaveforms.MIN_WAV_SAMPLES * 2L
+        if (!file.exists() || file.length() < minExpectedBytes) {
             val wav = TactileWaveforms.encodeWav(TactileWaveforms.buildPcm16(event))
             FileOutputStream(file).use { it.write(wav) }
         }
@@ -208,21 +241,11 @@ class TactileSoundEngine(context: Context) {
 
     /**
      * Plays a subtle mechanical ring click for [event].
-     * [speedNorm] in `0f..1f` subtly tightens click pitch (+6%) during brisk spins,
-     * mimicking the acoustic brightness of a machined camera focus/aperture ring.
+     * Returns immediately on the UI thread; actual AudioFlinger submission happens on [worker].
      */
     fun play(event: DialHapticEvent, speedNorm: Float = 0f, enabled: Boolean = TactileFeedbackRuntime.soundEnabled) {
         if (released || !enabled || event == DialHapticEvent.NONE) return
         val pool = soundPool ?: return
-        if (audioManager != null && audioManager.ringerMode != AudioManager.RINGER_MODE_NORMAL) {
-            return
-        }
-
-        val now = SystemClock.uptimeMillis()
-        if (event == DialHapticEvent.TICK && now - lastTickPlayMs < 22L) {
-            return
-        }
-        lastTickPlayMs = now
 
         val soundId = when (event) {
             DialHapticEvent.TICK -> tickSoundId
@@ -230,7 +253,13 @@ class TactileSoundEngine(context: Context) {
             DialHapticEvent.BOUNDARY -> boundarySoundId
             DialHapticEvent.NONE -> 0
         }
-        if (soundId == 0) return
+        if (soundId == 0 || !loadedSoundIds.contains(soundId)) return
+
+        val now = SystemClock.uptimeMillis()
+        if (event == DialHapticEvent.TICK && now - lastTickPlayMs < 24L) {
+            return
+        }
+        lastTickPlayMs = now
 
         val clampedSpeed = speedNorm.coerceIn(0f, 1f)
         val volume = when (event) {
@@ -245,13 +274,25 @@ class TactileSoundEngine(context: Context) {
             DialHapticEvent.BOUNDARY -> 0.96f
             DialHapticEvent.NONE -> 1.0f
         }
+
         runCatching {
-            pool.play(soundId, volume, volume, 1, 0, rate)
+            worker.execute {
+                if (released) return@execute
+                val ringerMode = runCatching {
+                    audioManager?.ringerMode ?: AudioManager.RINGER_MODE_NORMAL
+                }.getOrDefault(AudioManager.RINGER_MODE_NORMAL)
+                if (ringerMode != AudioManager.RINGER_MODE_NORMAL) return@execute
+                runCatching {
+                    pool.play(soundId, volume, volume, 1, 0, rate)
+                }
+            }
         }
     }
 
     fun release() {
         released = true
+        loadedSoundIds.clear()
+        runCatching { worker.shutdownNow() }
         runCatching { soundPool?.release() }
     }
 }

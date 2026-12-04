@@ -36,6 +36,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -115,6 +116,10 @@ fun StoryboardsScreen(
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
     val renderChannel = remember { Channel<StoryboardRenderRequest>(Channel.CONFLATED) }
+
+    DisposableEffect(Unit) {
+        onDispose { renderChannel.close() }
+    }
 
     // Decode slot photos ONLY when slotUris actually change — never on border/text/paper tweaks!
     LaunchedEffect(slotUris) {

@@ -49,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -173,23 +174,29 @@ fun FrameAtelierScreen(
     // Single-worker CONFLATED render pipeline: fast 580px drafts while scrubbing, crisp 1200px on settle
     val renderChannel = remember { Channel<FrameRenderRequest>(Channel.CONFLATED) }
 
-    fun pushFrameRender(nextConfig: FrameConfig, draft: Boolean) {
-        FrameAtelierSessionCache.config = nextConfig
-        val bmp = sourceBitmap ?: return
-        renderChannel.trySend(
-            FrameRenderRequest(
-                source = bmp,
-                exif = activeExif,
-                config = nextConfig,
-                title = activeTitle,
-                draft = draft,
-            ),
-        )
+    DisposableEffect(Unit) {
+        onDispose { renderChannel.close() }
     }
 
-    fun updateConfig(nextConfig: FrameConfig, draft: Boolean = false) {
+    val pushFrameRender: (FrameConfig, Boolean) -> Unit = { nextConfig, draft ->
+        FrameAtelierSessionCache.config = nextConfig
+        val bmp = sourceBitmap
+        if (bmp != null) {
+            renderChannel.trySend(
+                FrameRenderRequest(
+                    source = bmp,
+                    exif = activeExif,
+                    config = nextConfig,
+                    title = activeTitle,
+                    draft = draft,
+                ),
+            )
+        }
+    }
+
+    val updateConfig: (FrameConfig, Boolean) -> Unit = { nextConfig, draft ->
         config = nextConfig
-        pushFrameRender(nextConfig, draft = draft)
+        pushFrameRender(nextConfig, draft)
     }
 
     LaunchedEffect(Unit) {
@@ -260,113 +267,55 @@ fun FrameAtelierScreen(
             .navigationBarsPadding()
             .padding(bottom = 82.dp),
     ) {
-        // Minimal editorial top header
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Frame Atelier",
-                    style = MaterialTheme.typography.headlineSmall.copy(fontFamily = GalleriaSerifFont),
-                    color = tokens.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "${config.template.label} · ${config.aspect.label}",
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = GalleriaMonoFont),
-                    color = tokens.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(
-                    onClick = { showPhotoPicker = true },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                ) {
-                    Text(
-                        text = "Photo",
-                        color = tokens.accent,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-                IconButton(
-                    enabled = sourceBitmap != null,
-                    modifier = Modifier.size(38.dp),
-                    onClick = {
-                        scope.launch {
-                            val bmp = selectedUri?.let { mediaRepo.decodeSampledBitmap(it, 2600) } ?: sourceBitmap ?: return@launch
-                            val hiRes = withContext(Dispatchers.Default) {
-                                FrameRenderer.renderFramedBitmap(
-                                    photo = bmp,
-                                    exif = activeExif,
-                                    config = config,
-                                    outputLongEdge = 2400,
-                                    photoTitle = activeTitle,
-                                    draft = false,
-                                )
-                            }
-                            val bytes = withContext(Dispatchers.Default) { FrameRenderer.encodeJpeg(hiRes, 95) }
-                            val intent = mediaRepo.shareImageBytes(bytes, "galleria_frame.jpg", "image/jpeg")
-                            if (intent != null) onShareIntent(Intent.createChooser(intent, "Share framed print"))
-                        }
-                    },
-                ) {
-                    Icon(Icons.Rounded.Share, contentDescription = "Share print", tint = tokens.textPrimary)
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(tokens.accent)
-                        .clickable(enabled = sourceBitmap != null) {
-                            scope.launch {
-                                val bmp = selectedUri?.let { mediaRepo.decodeSampledBitmap(it, 2600) } ?: sourceBitmap ?: return@launch
-                                val hiRes = withContext(Dispatchers.Default) {
-                                    FrameRenderer.renderFramedBitmap(
-                                        photo = bmp,
-                                        exif = activeExif,
-                                        config = config,
-                                        outputLongEdge = 2400,
-                                        photoTitle = activeTitle,
-                                        draft = false,
-                                    )
-                                }
-                                val bytes = withContext(Dispatchers.Default) { FrameRenderer.encodeJpeg(hiRes, 95) }
-                                val saved = mediaRepo.saveImageToGallery(
-                                    bytes = bytes,
-                                    displayName = "galleria_frame_${System.currentTimeMillis()}.jpg",
-                                )
-                                onStatusMessage(if (saved != null) "Framed print saved to Pictures/Galleria" else "Save failed")
-                            }
-                        }
-                        .padding(horizontal = 13.dp, vertical = 8.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Icon(Icons.Rounded.SaveAlt, contentDescription = null, tint = tokens.accentOn, modifier = Modifier.size(16.dp))
-                        Text(
-                            text = "Save",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = tokens.accentOn,
-                            maxLines = 1,
-                            softWrap = false,
+        FrameAtelierTopBar(
+            subtitle = "${config.template.label} · ${config.aspect.label}",
+            hasSource = sourceBitmap != null,
+            onPickPhoto = { showPhotoPicker = true },
+            onShare = {
+                scope.launch {
+                    val bmp = selectedUri?.let { mediaRepo.decodeSampledBitmap(it, 2600) } ?: sourceBitmap ?: return@launch
+                    val hiRes = withContext(Dispatchers.Default) {
+                        FrameRenderer.renderFramedBitmap(
+                            photo = bmp,
+                            exif = activeExif,
+                            config = config,
+                            outputLongEdge = 2400,
+                            photoTitle = activeTitle,
+                            draft = false,
                         )
                     }
+                    val bytes = withContext(Dispatchers.Default) { FrameRenderer.encodeJpeg(hiRes, 95) }
+                    val intent = mediaRepo.shareImageBytes(bytes, "galleria_frame.jpg", "image/jpeg")
+                    if (intent != null) onShareIntent(Intent.createChooser(intent, "Share framed print"))
                 }
-            }
-        }
+            },
+            onSave = {
+                scope.launch {
+                    val bmp = selectedUri?.let { mediaRepo.decodeSampledBitmap(it, 2600) } ?: sourceBitmap ?: return@launch
+                    val hiRes = withContext(Dispatchers.Default) {
+                        FrameRenderer.renderFramedBitmap(
+                            photo = bmp,
+                            exif = activeExif,
+                            config = config,
+                            outputLongEdge = 2400,
+                            photoTitle = activeTitle,
+                            draft = false,
+                        )
+                    }
+                    val bytes = withContext(Dispatchers.Default) { FrameRenderer.encodeJpeg(hiRes, 95) }
+                    val saved = mediaRepo.saveImageToGallery(
+                        bytes = bytes,
+                        displayName = "galleria_frame_${System.currentTimeMillis()}.jpg",
+                    )
+                    onStatusMessage(if (saved != null) "Framed print saved to Pictures/Galleria" else "Save failed")
+                }
+            },
+        )
 
         // Photo-first live framed print stage with direct touch watermark dragging/pinch/rotate
         val latestConfig by rememberUpdatedState(config)
         val latestActiveWatermarkId by rememberUpdatedState(activeWatermarkId)
+        val latestUpdateConfig by rememberUpdatedState(updateConfig)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -401,7 +350,7 @@ fun FrameAtelierScreen(
                                 )
                             }
                         }
-                        updateConfig(curConfig.copy(watermarks = updated), draft = true)
+                        latestUpdateConfig(curConfig.copy(watermarks = updated), true)
                     }
                 },
             contentAlignment = Alignment.Center,
@@ -443,7 +392,6 @@ fun FrameAtelierScreen(
                 .padding(top = 12.dp, bottom = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Section tabs
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -488,535 +436,32 @@ fun FrameAtelierScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 when (activeDeckTab) {
-                    0 -> {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            FrameTemplate.entries.forEach { tpl ->
-                                val selected = config.template == tpl
-                                val defaultPaper = PaperSwatch.byId(tpl.defaultPaperId)
-                                Column(
-                                    modifier = Modifier
-                                        .width(138.dp)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(if (selected) tokens.accentSubtle else tokens.bgSurface)
-                                        .border(
-                                            width = if (selected) 1.5.dp else 1.dp,
-                                            color = if (selected) tokens.accent else tokens.borderSubtle,
-                                            shape = RoundedCornerShape(14.dp),
-                                        )
-                                        .clickable {
-                                            performDialHaptic(view, DialHapticEvent.TICK)
-                                            updateConfig(config.withTemplateDefaults(tpl), draft = false)
-                                        }
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = tpl.label,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (selected) tokens.accent else tokens.textPrimary,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                        Box(
-                                            modifier = Modifier
-                                                .size(12.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(defaultPaper.bgColor))
-                                                .border(1.dp, tokens.borderDefault, CircleShape),
-                                        )
-                                    }
-                                    Spacer(Modifier.height(3.dp))
-                                    Text(
-                                        text = tpl.subtitle,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = tokens.textSecondary,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-
-                        // Quick Output Aspect Ratio Lock right beneath Templates
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "ASPECT",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = GalleriaMonoFont),
-                                color = tokens.textTertiary,
-                            )
-                            FrameAspect.entries.forEach { aspect ->
-                                AtelierChip(
-                                    label = aspect.label,
-                                    selected = config.aspect == aspect,
-                                    onClick = { updateConfig(config.copy(aspect = aspect), draft = false) },
-                                )
-                            }
-                        }
-
-                        // Quick Paper Swatches
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "PAPER",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = GalleriaMonoFont),
-                                color = tokens.textTertiary,
-                            )
-                            PaperSwatch.ALL.forEach { swatch ->
-                                val selected = config.paper.id == swatch.id
-                                Box(
-                                    modifier = Modifier
-                                        .size(28.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(swatch.bgColor))
-                                        .border(
-                                            width = if (selected) 2.5.dp else 1.dp,
-                                            color = if (selected) tokens.accent else tokens.borderDefault,
-                                            shape = CircleShape,
-                                        )
-                                        .clickable { updateConfig(config.copy(paper = swatch), draft = false) },
-                                )
-                            }
-                        }
-                    }
-
-                    1 -> {
-                        // Desktop-parity Borders, Chin, Corners, Keyline, Shadow & Paper Grain
-                        // powered by our 120fps Tactile Camera-Lens Ring Dial (zero vertical scroll conflict!)
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    PaperSwatch.ALL.forEach { swatch ->
-                                        val selected = config.paper.id == swatch.id
-                                        Box(
-                                            modifier = Modifier
-                                                .size(26.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(swatch.bgColor))
-                                                .border(
-                                                    width = if (selected) 2.2.dp else 1.dp,
-                                                    color = if (selected) tokens.accent else tokens.borderDefault,
-                                                    shape = CircleShape,
-                                                )
-                                                .clickable { updateConfig(config.copy(paper = swatch), draft = false) },
-                                        )
-                                    }
-                                }
-                                TextButton(
-                                    onClick = {
-                                        performDialHaptic(view, DialHapticEvent.ZERO_DETENT)
-                                        updateConfig(config.resetBorderStyling(), draft = false)
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                ) {
-                                    Text("Reset", style = MaterialTheme.typography.labelSmall, color = tokens.accent)
-                                }
-                            }
-
-                            // 6 Desktop-Parity Border Parameters at a glance
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                            ) {
-                                BorderDialParam.entries.forEach { param ->
-                                    val selected = activeBorderParam == param
-                                    val valueBadge = when (param) {
-                                        BorderDialParam.BORDER -> "${config.borderWidth.roundToInt()}"
-                                        BorderDialParam.CHIN -> "${config.bottomChinExtra.roundToInt()}"
-                                        BorderDialParam.CORNERS -> "${config.photoCornerRadius.roundToInt()}px"
-                                        BorderDialParam.KEYLINE -> String.format(java.util.Locale.US, "%.1f", config.innerBorderWidth)
-                                        BorderDialParam.SHADOW -> "${config.shadowStrength.roundToInt()}%"
-                                        BorderDialParam.GRAIN -> "${config.paperGrain.roundToInt()}%"
-                                    }
-                                    Row(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(if (selected) tokens.accentSubtle else tokens.bgSurface)
-                                            .border(
-                                                width = if (selected) 1.2.dp else 1.dp,
-                                                color = if (selected) tokens.accent else tokens.borderSubtle,
-                                                shape = RoundedCornerShape(14.dp),
-                                            )
-                                            .clickable { activeBorderParam = param }
-                                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    ) {
-                                        Text(
-                                            text = param.label,
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            ),
-                                            color = if (selected) tokens.accent else tokens.textSecondary,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                        )
-                                        Text(
-                                            text = valueBadge,
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontFamily = GalleriaMonoFont,
-                                                fontSize = 10.sp,
-                                            ),
-                                            color = if (selected) tokens.accent else tokens.textTertiary,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                        )
-                                    }
-                                }
-                            }
-
-                            // 120fps Camera-Lens Precision Ring Dial for the active Border Parameter
-                            when (activeBorderParam) {
-                                BorderDialParam.BORDER -> TactileHorizontalDial(
-                                    label = "Border Width",
-                                    value = config.borderWidth,
-                                    min = 0f,
-                                    max = 100f,
-                                    defaultValue = config.template.defaultBorderWidth,
-                                    totalTicks = 50,
-                                    majorTickEvery = 5,
-                                    valueFormatter = { "${it.roundToInt()}" },
-                                    onValueChange = { v -> updateConfig(config.copy(borderWidth = v), draft = true) },
-                                    onValueChangeFinished = { pushFrameRender(config, draft = false) },
-                                    tokens = tokens,
-                                    compactHeader = true,
-                                )
-                                BorderDialParam.CHIN -> TactileHorizontalDial(
-                                    label = "Bottom Chin",
-                                    value = config.bottomChinExtra,
-                                    min = 0f,
-                                    max = 100f,
-                                    defaultValue = config.template.defaultBottomChin,
-                                    totalTicks = 50,
-                                    majorTickEvery = 5,
-                                    valueFormatter = { "${it.roundToInt()}" },
-                                    onValueChange = { v -> updateConfig(config.copy(bottomChinExtra = v), draft = true) },
-                                    onValueChangeFinished = { pushFrameRender(config, draft = false) },
-                                    tokens = tokens,
-                                    compactHeader = true,
-                                )
-                                BorderDialParam.CORNERS -> TactileHorizontalDial(
-                                    label = "Photo Corners",
-                                    value = config.photoCornerRadius,
-                                    min = 0f,
-                                    max = 40f,
-                                    defaultValue = 0f,
-                                    totalTicks = 40,
-                                    majorTickEvery = 5,
-                                    valueFormatter = { "${it.roundToInt()} px" },
-                                    onValueChange = { v -> updateConfig(config.copy(photoCornerRadius = v), draft = true) },
-                                    onValueChangeFinished = { pushFrameRender(config, draft = false) },
-                                    tokens = tokens,
-                                    compactHeader = true,
-                                )
-                                BorderDialParam.KEYLINE -> TactileHorizontalDial(
-                                    label = "Inner Keyline",
-                                    value = config.innerBorderWidth,
-                                    min = 0f,
-                                    max = 10f,
-                                    defaultValue = 0f,
-                                    totalTicks = 20,
-                                    majorTickEvery = 5,
-                                    valueFormatter = { String.format(java.util.Locale.US, "%.1f px", it) },
-                                    onValueChange = { v -> updateConfig(config.copy(innerBorderWidth = v), draft = true) },
-                                    onValueChangeFinished = { pushFrameRender(config, draft = false) },
-                                    tokens = tokens,
-                                    compactHeader = true,
-                                )
-                                BorderDialParam.SHADOW -> TactileHorizontalDial(
-                                    label = "Print Drop Shadow",
-                                    value = config.shadowStrength,
-                                    min = 0f,
-                                    max = 100f,
-                                    defaultValue = 28f,
-                                    totalTicks = 50,
-                                    majorTickEvery = 5,
-                                    valueFormatter = { "${it.roundToInt()}%" },
-                                    onValueChange = { v -> updateConfig(config.copy(shadowStrength = v), draft = true) },
-                                    onValueChangeFinished = { pushFrameRender(config, draft = false) },
-                                    tokens = tokens,
-                                    compactHeader = true,
-                                )
-                                BorderDialParam.GRAIN -> TactileHorizontalDial(
-                                    label = "Paper Cotton Grain",
-                                    value = config.paperGrain,
-                                    min = 0f,
-                                    max = 100f,
-                                    defaultValue = 14f,
-                                    totalTicks = 50,
-                                    majorTickEvery = 5,
-                                    valueFormatter = { "${it.roundToInt()}%" },
-                                    onValueChange = { v -> updateConfig(config.copy(paperGrain = v), draft = true) },
-                                    onValueChangeFinished = { pushFrameRender(config, draft = false) },
-                                    tokens = tokens,
-                                    compactHeader = true,
-                                )
-                            }
-                        }
-                    }
-
-                    2 -> {
-                        // EXIF & Editorial Typography Controls
-                        Column(
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                            ) {
-                                AtelierChip("Camera", config.showCamera) {
-                                    updateConfig(config.copy(showCamera = !config.showCamera), draft = false)
-                                }
-                                AtelierChip("Exposure", config.showExposure) {
-                                    updateConfig(config.copy(showExposure = !config.showExposure), draft = false)
-                                }
-                                AtelierChip("Date", config.showDate) {
-                                    updateConfig(config.copy(showDate = !config.showDate), draft = false)
-                                }
-                                AtelierChip("Brand Dot", config.showBrandBadge) {
-                                    updateConfig(config.copy(showBrandBadge = !config.showBrandBadge), draft = false)
-                                }
-                            }
-
-                            AtelierSliderRow(
-                                label = "EXIF Font Size",
-                                valueText = "${(config.exifFontScale * 100f).roundToInt()}%",
-                                value = config.exifFontScale,
-                                valueRange = 0.7f..1.5f,
-                                onValueChange = { updateConfig(config.copy(exifFontScale = it), draft = true) },
-                                onValueChangeFinished = { pushFrameRender(config, draft = false) },
-                            )
-
-                            OutlinedTextField(
-                                value = config.customCaption,
-                                onValueChange = { updateConfig(config.copy(customCaption = it.take(64)), draft = false) },
-                                label = { Text("Custom title / gallery caption") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                OutlinedTextField(
-                                    value = config.customCameraLabel,
-                                    onValueChange = { updateConfig(config.copy(customCameraLabel = it.take(32)), draft = false) },
-                                    label = { Text("Camera override") },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                OutlinedTextField(
-                                    value = config.customSpecsLabel,
-                                    onValueChange = { updateConfig(config.copy(customSpecsLabel = it.take(40)), draft = false) },
-                                    label = { Text("Specs override") },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        }
-                    }
-
-                    else -> {
-                        // Full Watermark & Signature Styling Studio
-                        val activeWm = config.watermarks.firstOrNull { it.id == activeWatermarkId }
-                            ?: config.watermarks.lastOrNull()
-
-                        fun updateActiveWm(draft: Boolean = false, transform: (WatermarkLayer) -> WatermarkLayer) {
-                            val targetId = activeWm?.id ?: return
-                            updateConfig(
-                                config.copy(
-                                    watermarks = config.watermarks.map { if (it.id == targetId) transform(it) else it },
-                                ),
-                                draft = draft,
-                            )
-                        }
-
-                        Column(
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                OutlinedTextField(
-                                    value = watermarkInput,
-                                    onValueChange = { watermarkInput = it.take(36) },
-                                    label = { Text("Watermark text") },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                IconButton(
-                                    onClick = {
-                                        if (watermarkInput.isNotBlank()) {
-                                            val layer = WatermarkLayer(
-                                                id = UUID.randomUUID().toString(),
-                                                text = watermarkInput.trim(),
-                                                fontStyle = "sans",
-                                                inkMode = "auto",
-                                                useDarkInk = config.paper.id in listOf("white", "cotton", "cream"),
-                                            )
-                                            activeWatermarkId = layer.id
-                                            updateConfig(config.copy(watermarks = config.watermarks + layer), draft = false)
-                                        }
-                                    },
-                                ) {
-                                    Icon(Icons.Rounded.Add, contentDescription = "Add watermark", tint = tokens.accent)
-                                }
-                                IconButton(onClick = { showSignaturePad = true }) {
-                                    Icon(Icons.Rounded.Draw, contentDescription = "Handwritten signature", tint = tokens.accent)
-                                }
-                                if (config.watermarks.isNotEmpty()) {
-                                    IconButton(onClick = {
-                                        activeWatermarkId = null
-                                        updateConfig(config.copy(watermarks = emptyList()), draft = false)
-                                    }) {
-                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Clear watermarks", tint = tokens.danger)
-                                    }
-                                }
-                            }
-
-                            if (activeWm == null) {
-                                Text(
-                                    text = "Add text or draw a handwritten signature, then adjust size, opacity, font, ink, or drag directly on the print.",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = tokens.textSecondary,
-                                )
-                            } else {
-                                if (config.watermarks.size > 1) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        config.watermarks.forEachIndexed { idx, layer ->
-                                            val name = if (layer.isSignature) "Signature ${idx + 1}" else layer.text.take(14)
-                                            AtelierChip(name, layer.id == activeWm.id) {
-                                                activeWatermarkId = layer.id
-                                            }
-                                        }
-                                    }
-                                }
-
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = "POS",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = GalleriaMonoFont),
-                                        color = tokens.textTertiary,
-                                    )
-                                    listOf(
-                                        Triple("TL", 0.16f, 0.12f),
-                                        Triple("Top", 0.50f, 0.10f),
-                                        Triple("TR", 0.84f, 0.12f),
-                                        Triple("Center", 0.50f, 0.50f),
-                                        Triple("BL", 0.16f, 0.88f),
-                                        Triple("Chin", 0.50f, 0.90f),
-                                        Triple("BR", 0.84f, 0.88f),
-                                    ).forEach { (lbl, px, py) ->
-                                        AtelierChip(lbl, false) {
-                                            updateActiveWm(draft = false) { it.copy(x = px, y = py) }
-                                        }
-                                    }
-                                }
-
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    if (!activeWm.isSignature) {
-                                        listOf("sans" to "Sans", "serif" to "Serif", "script" to "Script", "mono" to "Mono").forEach { (key, lbl) ->
-                                            AtelierChip(lbl, activeWm.resolvedFontStyle == key) {
-                                                updateActiveWm(draft = false) { it.copy(fontStyle = key, isScript = key == "script") }
-                                            }
-                                        }
-                                    }
-                                    listOf("auto" to "Auto Ink", "dark" to "Dark", "light" to "Light", "accent" to "Gold").forEach { (key, lbl) ->
-                                        AtelierChip(lbl, activeWm.inkMode == key) {
-                                            updateActiveWm(draft = false) { it.copy(inkMode = key) }
-                                        }
-                                    }
-                                }
-
-                                AtelierSliderRow(
-                                    label = "Size",
-                                    valueText = "${(activeWm.scale * 100f).roundToInt()}%",
-                                    value = activeWm.scale,
-                                    valueRange = 0.4f..2.4f,
-                                    onValueChange = { v -> updateActiveWm(draft = true) { it.copy(scale = v) } },
-                                    onValueChangeFinished = { pushFrameRender(config, draft = false) },
-                                )
-                                AtelierSliderRow(
-                                    label = "Opacity",
-                                    valueText = "${(activeWm.opacity * 100f).roundToInt()}%",
-                                    value = activeWm.opacity,
-                                    valueRange = 0.1f..1.0f,
-                                    onValueChange = { v -> updateActiveWm(draft = true) { it.copy(opacity = v) } },
-                                    onValueChangeFinished = { pushFrameRender(config, draft = false) },
-                                )
-                                AtelierSliderRow(
-                                    label = "Rotation",
-                                    valueText = "${activeWm.rotationDeg.roundToInt()}°",
-                                    value = activeWm.rotationDeg,
-                                    valueRange = -45f..45f,
-                                    onValueChange = { v -> updateActiveWm(draft = true) { it.copy(rotationDeg = v) } },
-                                    onValueChangeFinished = { pushFrameRender(config, draft = false) },
-                                )
-                            }
-                        }
-                    }
+                    0 -> FrameTemplatesDeck(
+                        config = config,
+                        onUpdateConfig = updateConfig,
+                    )
+                    1 -> FrameBordersDeck(
+                        config = config,
+                        activeBorderParam = activeBorderParam,
+                        onSelectParam = { activeBorderParam = it },
+                        onUpdateConfig = updateConfig,
+                        onCommitRender = { pushFrameRender(config, false) },
+                    )
+                    2 -> FrameExifDeck(
+                        config = config,
+                        onUpdateConfig = updateConfig,
+                        onCommitRender = { pushFrameRender(config, false) },
+                    )
+                    else -> FrameWatermarkDeck(
+                        config = config,
+                        activeWatermarkId = activeWatermarkId,
+                        watermarkInput = watermarkInput,
+                        onWatermarkInputChange = { watermarkInput = it },
+                        onSelectWatermarkId = { activeWatermarkId = it },
+                        onOpenSignaturePad = { showSignaturePad = true },
+                        onUpdateConfig = updateConfig,
+                        onCommitRender = { pushFrameRender(config, false) },
+                    )
                 }
             }
         }
@@ -1032,7 +477,7 @@ fun FrameAtelierScreen(
                     useDarkInk = config.paper.id in listOf("white", "cotton", "cream"),
                 )
                 activeWatermarkId = layer.id
-                updateConfig(config.copy(watermarks = config.watermarks + layer), draft = false)
+                updateConfig(config.copy(watermarks = config.watermarks + layer), false)
                 showSignaturePad = false
             },
             onDismiss = { showSignaturePad = false },
@@ -1040,47 +485,697 @@ fun FrameAtelierScreen(
     }
 
     if (showPhotoPicker) {
-        ModalBottomSheet(
-            onDismissRequest = { showPhotoPicker = false },
-            containerColor = tokens.bgElevated,
-            contentColor = tokens.textPrimary,
+        FramePhotoPickerSheet(
+            photos = photos,
+            selectedUri = selectedUri,
+            onSelect = { uri ->
+                selectedUri = uri
+                showPhotoPicker = false
+            },
+            onDismiss = { showPhotoPicker = false },
+        )
+    }
+}
+
+@Composable
+private fun FrameAtelierTopBar(
+    subtitle: String,
+    hasSource: Boolean,
+    onPickPhoto: () -> Unit,
+    onShare: () -> Unit,
+    onSave: () -> Unit,
+) {
+    val tokens = LocalGalleriaTokens.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Frame Atelier",
+                style = MaterialTheme.typography.headlineSmall.copy(fontFamily = GalleriaSerifFont),
+                color = tokens.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = GalleriaMonoFont),
+                color = tokens.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
+            TextButton(
+                onClick = onPickPhoto,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = "Photo",
+                    color = tokens.accent,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+            IconButton(
+                enabled = hasSource,
+                modifier = Modifier.size(38.dp),
+                onClick = onShare,
+            ) {
+                Icon(Icons.Rounded.Share, contentDescription = "Share print", tint = tokens.textPrimary)
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(tokens.accent)
+                    .clickable(enabled = hasSource, onClick = onSave)
+                    .padding(horizontal = 13.dp, vertical = 8.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Icon(Icons.Rounded.SaveAlt, contentDescription = null, tint = tokens.accentOn, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = "Save",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = tokens.accentOn,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FrameTemplatesDeck(
+    config: FrameConfig,
+    onUpdateConfig: (FrameConfig, Boolean) -> Unit,
+) {
+    val tokens = LocalGalleriaTokens.current
+    val view = LocalView.current
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        FrameTemplate.entries.forEach { tpl ->
+            val selected = config.template == tpl
+            val defaultPaper = PaperSwatch.byId(tpl.defaultPaperId)
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .width(138.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (selected) tokens.accentSubtle else tokens.bgSurface)
+                    .border(
+                        width = if (selected) 1.5.dp else 1.dp,
+                        color = if (selected) tokens.accent else tokens.borderSubtle,
+                        shape = RoundedCornerShape(14.dp),
+                    )
+                    .clickable {
+                        performDialHaptic(view, DialHapticEvent.TICK)
+                        onUpdateConfig(config.withTemplateDefaults(tpl), false)
+                    }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
-                Text("Select Photograph", style = MaterialTheme.typography.titleMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = tpl.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (selected) tokens.accent else tokens.textPrimary,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(12.dp)
+                            .clip(CircleShape)
+                            .background(Color(defaultPaper.bgColor))
+                            .border(1.dp, tokens.borderDefault, CircleShape),
+                    )
+                }
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = tpl.subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "ASPECT",
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = GalleriaMonoFont),
+            color = tokens.textTertiary,
+        )
+        FrameAspect.entries.forEach { aspect ->
+            AtelierChip(
+                label = aspect.label,
+                selected = config.aspect == aspect,
+                onClick = { onUpdateConfig(config.copy(aspect = aspect), false) },
+            )
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "PAPER",
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = GalleriaMonoFont),
+            color = tokens.textTertiary,
+        )
+        PaperSwatch.ALL.forEach { swatch ->
+            val selected = config.paper.id == swatch.id
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(Color(swatch.bgColor))
+                    .border(
+                        width = if (selected) 2.5.dp else 1.dp,
+                        color = if (selected) tokens.accent else tokens.borderDefault,
+                        shape = CircleShape,
+                    )
+                    .clickable { onUpdateConfig(config.copy(paper = swatch), false) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun FrameBordersDeck(
+    config: FrameConfig,
+    activeBorderParam: BorderDialParam,
+    onSelectParam: (BorderDialParam) -> Unit,
+    onUpdateConfig: (FrameConfig, Boolean) -> Unit,
+    onCommitRender: () -> Unit,
+) {
+    val tokens = LocalGalleriaTokens.current
+    val view = LocalView.current
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PaperSwatch.ALL.forEach { swatch ->
+                    val selected = config.paper.id == swatch.id
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(Color(swatch.bgColor))
+                            .border(
+                                width = if (selected) 2.2.dp else 1.dp,
+                                color = if (selected) tokens.accent else tokens.borderDefault,
+                                shape = CircleShape,
+                            )
+                            .clickable { onUpdateConfig(config.copy(paper = swatch), false) },
+                    )
+                }
+            }
+            TextButton(
+                onClick = {
+                    performDialHaptic(view, DialHapticEvent.ZERO_DETENT)
+                    onUpdateConfig(config.resetBorderStyling(), false)
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+            ) {
+                Text("Reset", style = MaterialTheme.typography.labelSmall, color = tokens.accent)
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            BorderDialParam.entries.forEach { param ->
+                val selected = activeBorderParam == param
+                val valueBadge = when (param) {
+                    BorderDialParam.BORDER -> "${config.borderWidth.roundToInt()}"
+                    BorderDialParam.CHIN -> "${config.bottomChinExtra.roundToInt()}"
+                    BorderDialParam.CORNERS -> "${config.photoCornerRadius.roundToInt()}px"
+                    BorderDialParam.KEYLINE -> String.format(java.util.Locale.US, "%.1f", config.innerBorderWidth)
+                    BorderDialParam.SHADOW -> "${config.shadowStrength.roundToInt()}%"
+                    BorderDialParam.GRAIN -> "${config.paperGrain.roundToInt()}%"
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (selected) tokens.accentSubtle else tokens.bgSurface)
+                        .border(
+                            width = if (selected) 1.2.dp else 1.dp,
+                            color = if (selected) tokens.accent else tokens.borderSubtle,
+                            shape = RoundedCornerShape(14.dp),
+                        )
+                        .clickable { onSelectParam(param) }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        text = param.label,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        ),
+                        color = if (selected) tokens.accent else tokens.textSecondary,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    Text(
+                        text = valueBadge,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = GalleriaMonoFont,
+                            fontSize = 10.sp,
+                        ),
+                        color = if (selected) tokens.accent else tokens.textTertiary,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+
+        when (activeBorderParam) {
+            BorderDialParam.BORDER -> TactileHorizontalDial(
+                label = "Border Width",
+                value = config.borderWidth,
+                min = 0f,
+                max = 100f,
+                defaultValue = config.template.defaultBorderWidth,
+                totalTicks = 50,
+                majorTickEvery = 5,
+                valueFormatter = { "${it.roundToInt()}" },
+                onValueChange = { v -> onUpdateConfig(config.copy(borderWidth = v), true) },
+                onValueChangeFinished = onCommitRender,
+                tokens = tokens,
+                compactHeader = true,
+            )
+            BorderDialParam.CHIN -> TactileHorizontalDial(
+                label = "Bottom Chin",
+                value = config.bottomChinExtra,
+                min = 0f,
+                max = 100f,
+                defaultValue = config.template.defaultBottomChin,
+                totalTicks = 50,
+                majorTickEvery = 5,
+                valueFormatter = { "${it.roundToInt()}" },
+                onValueChange = { v -> onUpdateConfig(config.copy(bottomChinExtra = v), true) },
+                onValueChangeFinished = onCommitRender,
+                tokens = tokens,
+                compactHeader = true,
+            )
+            BorderDialParam.CORNERS -> TactileHorizontalDial(
+                label = "Photo Corners",
+                value = config.photoCornerRadius,
+                min = 0f,
+                max = 40f,
+                defaultValue = 0f,
+                totalTicks = 40,
+                majorTickEvery = 5,
+                valueFormatter = { "${it.roundToInt()} px" },
+                onValueChange = { v -> onUpdateConfig(config.copy(photoCornerRadius = v), true) },
+                onValueChangeFinished = onCommitRender,
+                tokens = tokens,
+                compactHeader = true,
+            )
+            BorderDialParam.KEYLINE -> TactileHorizontalDial(
+                label = "Inner Keyline",
+                value = config.innerBorderWidth,
+                min = 0f,
+                max = 10f,
+                defaultValue = 0f,
+                totalTicks = 20,
+                majorTickEvery = 5,
+                valueFormatter = { String.format(java.util.Locale.US, "%.1f px", it) },
+                onValueChange = { v -> onUpdateConfig(config.copy(innerBorderWidth = v), true) },
+                onValueChangeFinished = onCommitRender,
+                tokens = tokens,
+                compactHeader = true,
+            )
+            BorderDialParam.SHADOW -> TactileHorizontalDial(
+                label = "Print Drop Shadow",
+                value = config.shadowStrength,
+                min = 0f,
+                max = 100f,
+                defaultValue = 28f,
+                totalTicks = 50,
+                majorTickEvery = 5,
+                valueFormatter = { "${it.roundToInt()}%" },
+                onValueChange = { v -> onUpdateConfig(config.copy(shadowStrength = v), true) },
+                onValueChangeFinished = onCommitRender,
+                tokens = tokens,
+                compactHeader = true,
+            )
+            BorderDialParam.GRAIN -> TactileHorizontalDial(
+                label = "Paper Cotton Grain",
+                value = config.paperGrain,
+                min = 0f,
+                max = 100f,
+                defaultValue = 14f,
+                totalTicks = 50,
+                majorTickEvery = 5,
+                valueFormatter = { "${it.roundToInt()}%" },
+                onValueChange = { v -> onUpdateConfig(config.copy(paperGrain = v), true) },
+                onValueChangeFinished = onCommitRender,
+                tokens = tokens,
+                compactHeader = true,
+            )
+        }
+    }
+}
+
+@Composable
+private fun FrameExifDeck(
+    config: FrameConfig,
+    onUpdateConfig: (FrameConfig, Boolean) -> Unit,
+    onCommitRender: () -> Unit,
+) {
+    Column(
+        modifier = Modifier.padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            AtelierChip("Camera", config.showCamera) {
+                onUpdateConfig(config.copy(showCamera = !config.showCamera), false)
+            }
+            AtelierChip("Exposure", config.showExposure) {
+                onUpdateConfig(config.copy(showExposure = !config.showExposure), false)
+            }
+            AtelierChip("Date", config.showDate) {
+                onUpdateConfig(config.copy(showDate = !config.showDate), false)
+            }
+            AtelierChip("Brand Dot", config.showBrandBadge) {
+                onUpdateConfig(config.copy(showBrandBadge = !config.showBrandBadge), false)
+            }
+        }
+
+        AtelierSliderRow(
+            label = "EXIF Font Size",
+            valueText = "${(config.exifFontScale * 100f).roundToInt()}%",
+            value = config.exifFontScale,
+            valueRange = 0.7f..1.5f,
+            onValueChange = { onUpdateConfig(config.copy(exifFontScale = it), true) },
+            onValueChangeFinished = onCommitRender,
+        )
+
+        OutlinedTextField(
+            value = config.customCaption,
+            onValueChange = { onUpdateConfig(config.copy(customCaption = it.take(64)), false) },
+            label = { Text("Custom title / gallery caption") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedTextField(
+                value = config.customCameraLabel,
+                onValueChange = { onUpdateConfig(config.copy(customCameraLabel = it.take(32)), false) },
+                label = { Text("Camera override") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedTextField(
+                value = config.customSpecsLabel,
+                onValueChange = { onUpdateConfig(config.copy(customSpecsLabel = it.take(40)), false) },
+                label = { Text("Specs override") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun FrameWatermarkDeck(
+    config: FrameConfig,
+    activeWatermarkId: String?,
+    watermarkInput: String,
+    onWatermarkInputChange: (String) -> Unit,
+    onSelectWatermarkId: (String?) -> Unit,
+    onOpenSignaturePad: () -> Unit,
+    onUpdateConfig: (FrameConfig, Boolean) -> Unit,
+    onCommitRender: () -> Unit,
+) {
+    val tokens = LocalGalleriaTokens.current
+    val activeWm = config.watermarks.firstOrNull { it.id == activeWatermarkId }
+        ?: config.watermarks.lastOrNull()
+
+    val updateActiveWm: (Boolean, (WatermarkLayer) -> WatermarkLayer) -> Unit = { draft, transform ->
+        val targetId = activeWm?.id
+        if (targetId != null) {
+            onUpdateConfig(
+                config.copy(
+                    watermarks = config.watermarks.map { if (it.id == targetId) transform(it) else it },
+                ),
+                draft,
+            )
+        }
+    }
+
+    Column(
+        modifier = Modifier.padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedTextField(
+                value = watermarkInput,
+                onValueChange = { onWatermarkInputChange(it.take(36)) },
+                label = { Text("Watermark text") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(
+                onClick = {
+                    if (watermarkInput.isNotBlank()) {
+                        val layer = WatermarkLayer(
+                            id = UUID.randomUUID().toString(),
+                            text = watermarkInput.trim(),
+                            fontStyle = "sans",
+                            inkMode = "auto",
+                            useDarkInk = config.paper.id in listOf("white", "cotton", "cream"),
+                        )
+                        onSelectWatermarkId(layer.id)
+                        onUpdateConfig(config.copy(watermarks = config.watermarks + layer), false)
+                    }
+                },
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = "Add watermark", tint = tokens.accent)
+            }
+            IconButton(onClick = onOpenSignaturePad) {
+                Icon(Icons.Rounded.Draw, contentDescription = "Handwritten signature", tint = tokens.accent)
+            }
+            if (config.watermarks.isNotEmpty()) {
+                IconButton(onClick = {
+                    onSelectWatermarkId(null)
+                    onUpdateConfig(config.copy(watermarks = emptyList()), false)
+                }) {
+                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Clear watermarks", tint = tokens.danger)
+                }
+            }
+        }
+
+        if (activeWm == null) {
+            Text(
+                text = "Add text or draw a handwritten signature, then adjust size, opacity, font, ink, or drag directly on the print.",
+                style = MaterialTheme.typography.labelSmall,
+                color = tokens.textSecondary,
+            )
+        } else {
+            if (config.watermarks.size > 1) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    photos.take(36).forEach { p ->
-                        AsyncImage(
-                            model = p.uriString,
-                            contentDescription = p.displayName,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(84.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .border(
-                                    width = if (p.uriString == selectedUri) 2.dp else 0.dp,
-                                    color = tokens.accent,
-                                    shape = RoundedCornerShape(12.dp),
-                                )
-                                .clickable {
-                                    selectedUri = p.uriString
-                                    showPhotoPicker = false
-                                },
-                        )
+                    config.watermarks.forEachIndexed { idx, layer ->
+                        val name = if (layer.isSignature) "Signature ${idx + 1}" else layer.text.take(14)
+                        AtelierChip(name, layer.id == activeWm.id) {
+                            onSelectWatermarkId(layer.id)
+                        }
                     }
                 }
-                Spacer(Modifier.height(8.dp))
             }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "POS",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = GalleriaMonoFont),
+                    color = tokens.textTertiary,
+                )
+                listOf(
+                    Triple("TL", 0.16f, 0.12f),
+                    Triple("Top", 0.50f, 0.10f),
+                    Triple("TR", 0.84f, 0.12f),
+                    Triple("Center", 0.50f, 0.50f),
+                    Triple("BL", 0.16f, 0.88f),
+                    Triple("Chin", 0.50f, 0.90f),
+                    Triple("BR", 0.84f, 0.88f),
+                ).forEach { (lbl, px, py) ->
+                    AtelierChip(lbl, false) {
+                        updateActiveWm(false) { it.copy(x = px, y = py) }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (!activeWm.isSignature) {
+                    listOf("sans" to "Sans", "serif" to "Serif", "script" to "Script", "mono" to "Mono").forEach { (key, lbl) ->
+                        AtelierChip(lbl, activeWm.resolvedFontStyle == key) {
+                            updateActiveWm(false) { it.copy(fontStyle = key, isScript = key == "script") }
+                        }
+                    }
+                }
+                listOf("auto" to "Auto Ink", "dark" to "Dark", "light" to "Light", "accent" to "Gold").forEach { (key, lbl) ->
+                    AtelierChip(lbl, activeWm.inkMode == key) {
+                        updateActiveWm(false) { it.copy(inkMode = key) }
+                    }
+                }
+            }
+
+            AtelierSliderRow(
+                label = "Size",
+                valueText = "${(activeWm.scale * 100f).roundToInt()}%",
+                value = activeWm.scale,
+                valueRange = 0.4f..2.4f,
+                onValueChange = { v -> updateActiveWm(true) { it.copy(scale = v) } },
+                onValueChangeFinished = onCommitRender,
+            )
+            AtelierSliderRow(
+                label = "Opacity",
+                valueText = "${(activeWm.opacity * 100f).roundToInt()}%",
+                value = activeWm.opacity,
+                valueRange = 0.1f..1.0f,
+                onValueChange = { v -> updateActiveWm(true) { it.copy(opacity = v) } },
+                onValueChangeFinished = onCommitRender,
+            )
+            AtelierSliderRow(
+                label = "Rotation",
+                valueText = "${activeWm.rotationDeg.roundToInt()}°",
+                value = activeWm.rotationDeg,
+                valueRange = -45f..45f,
+                onValueChange = { v -> updateActiveWm(true) { it.copy(rotationDeg = v) } },
+                onValueChangeFinished = onCommitRender,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FramePhotoPickerSheet(
+    photos: List<PhotoItem>,
+    selectedUri: String?,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val tokens = LocalGalleriaTokens.current
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = tokens.bgElevated,
+        contentColor = tokens.textPrimary,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("Select Photograph", style = MaterialTheme.typography.titleMedium)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                photos.take(36).forEach { p ->
+                    AsyncImage(
+                        model = p.uriString,
+                        contentDescription = p.displayName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(84.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .border(
+                                width = if (p.uriString == selectedUri) 2.dp else 0.dp,
+                                color = tokens.accent,
+                                shape = RoundedCornerShape(12.dp),
+                            )
+                            .clickable { onSelect(p.uriString) },
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
         }
     }
 }

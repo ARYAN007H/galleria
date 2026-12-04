@@ -163,16 +163,34 @@ class DialMathTest {
     }
 
     @Test
-    fun tactileClickWaveformsAreShortCrispAndValidWav() {
+    fun tactileClickWaveformsHaveDryCrispTransientAndSafe32MsWavBuffer() {
         val tickPcm = TactileWaveforms.buildPcm16(DialHapticEvent.TICK)
         val detentPcm = TactileWaveforms.buildPcm16(DialHapticEvent.ZERO_DETENT)
-        assertTrue("Tick click must be short (< 8ms)", tickPcm.size in 120..384)
-        assertTrue("Detent click must be slightly richer than tick", detentPcm.size > tickPcm.size)
+        val boundaryPcm = TactileWaveforms.buildPcm16(DialHapticEvent.BOUNDARY)
+        val nonePcm = TactileWaveforms.buildPcm16(DialHapticEvent.NONE)
+
+        assertEquals(0, nonePcm.size)
+        assertTrue("Tick buffer must be >= 32ms for OEM decoders", tickPcm.size >= TactileWaveforms.MIN_WAV_SAMPLES)
+        assertTrue("Detent buffer must be >= 32ms for OEM decoders", detentPcm.size >= TactileWaveforms.MIN_WAV_SAMPLES)
+        assertTrue("Boundary buffer must be >= 32ms for OEM decoders", boundaryPcm.size >= TactileWaveforms.MIN_WAV_SAMPLES)
+
+        val tickLastNonZero = tickPcm.indexOfLast { it.toInt() != 0 }
+        val detentLastNonZero = detentPcm.indexOfLast { it.toInt() != 0 }
+        assertTrue("Tick active click must stay ultra-short (< 6ms)", tickLastNonZero in 120..288)
+        assertTrue("Detent click must be slightly richer than tick", detentLastNonZero > tickLastNonZero)
+        assertTrue("Tick must have audible crisp impulse peak", tickPcm.take(200).maxOf { abs(it.toInt()) } > 2000)
+        assertTrue("Tick tail after 8ms must be pure digital silence", tickPcm.drop(384).all { it == 0.toShort() })
+        assertTrue("Detent tail after 8ms must be pure digital silence", detentPcm.drop(384).all { it == 0.toShort() })
+
         val wav = TactileWaveforms.encodeWav(tickPcm)
         assertEquals(44 + tickPcm.size * 2, wav.size)
         assertEquals('R'.code.toByte(), wav[0])
         assertEquals('I'.code.toByte(), wav[1])
         assertEquals('F'.code.toByte(), wav[2])
         assertEquals('F'.code.toByte(), wav[3])
+        assertEquals('W'.code.toByte(), wav[8])
+        assertEquals('A'.code.toByte(), wav[9])
+        assertEquals('V'.code.toByte(), wav[10])
+        assertEquals('E'.code.toByte(), wav[11])
     }
 }
