@@ -256,8 +256,11 @@ fun TactileHorizontalDial(
         }
     }
 
-    val activeDisplay = if (isDragging || isFlinging) displayWheelValue else value.coerceIn(min, max)
-    val isModified = abs(activeDisplay - defaultValue) > span * 0.004f
+    // Header readout & badge track discrete snapped ticks (lastEmittedValue) so sub-tick 120Hz
+    // finger motion NEVER triggers composable recompositions; Canvas reads displayWheelValue
+    // directly inside the draw phase for tear-free 120fps scrolling.
+    val headerDisplay = if (isDragging || isFlinging) lastEmittedValue else value.coerceIn(min, max)
+    val isModified = abs(headerDisplay - defaultValue) > span * 0.004f
     val engaged = isDragging || isFlinging
 
     val badgeBg by animateColorAsState(
@@ -373,7 +376,7 @@ fun TactileHorizontalDial(
                         .padding(horizontal = 10.dp, vertical = 3.dp),
                 ) {
                     Text(
-                        text = valueFormatter(activeDisplay),
+                        text = valueFormatter(headerDisplay),
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontFamily = GalleriaMonoFont,
                             fontSize = 11.5.sp,
@@ -413,17 +416,22 @@ fun TactileHorizontalDial(
 
                     detectHorizontalDragGestures(
                         onDragStart = {
+                            val wasFlinging = isFlinging
                             flingJob?.cancel()
                             isFlinging = false
                             velocityTracker.resetTracking()
-                            val startVal = latestValue.coerceIn(min, max)
+                            val startVal = if (wasFlinging) {
+                                displayWheelValue.coerceIn(min, max)
+                            } else {
+                                latestValue.coerceIn(min, max)
+                            }
                             displayWheelValue = startVal
-                            lastEmittedValue = startVal
+                            lastEmittedValue = DialMath.snapToTick(startVal, min, max, defaultValue, safeTicks)
                             lastTickIndex = DialMath.tickIndexForValue(startVal, min, max, safeTicks)
                             lastEventUptimeMs = 0L
                             isDragging = true
                             latestOnDragging?.invoke(true)
-                            reportHud(true, startVal)
+                            reportHud(true, lastEmittedValue)
                         },
                         onHorizontalDrag = { change, dragAmount ->
                             change.consume()

@@ -54,9 +54,9 @@ object TactileWaveforms {
      */
     fun buildPcm16(event: DialHapticEvent): ShortArray {
         val durationMs = when (event) {
-            DialHapticEvent.TICK -> 4.6
-            DialHapticEvent.ZERO_DETENT -> 6.4
-            DialHapticEvent.BOUNDARY -> 7.2
+            DialHapticEvent.TICK -> 4.2
+            DialHapticEvent.ZERO_DETENT -> 6.0
+            DialHapticEvent.BOUNDARY -> 6.8
             DialHapticEvent.NONE -> 0.0
         }
         val sampleCount = ((SAMPLE_RATE * durationMs) / 1000.0).roundToInt().coerceAtLeast(0)
@@ -70,25 +70,25 @@ object TactileWaveforms {
             DialHapticEvent.NONE -> 1L
         }
 
-        // Two damped mechanical resonances + micro-impulse transient
+        // Ultra-tight damped anodized-metal aperture detent + crisp micro-impulse transient
         val (f1, f2, decayMs, noiseDecayMs, peakGain) = when (event) {
-            DialHapticEvent.TICK -> WaveformParams(2650.0, 5400.0, 1.05, 0.42, 0.62)
-            DialHapticEvent.ZERO_DETENT -> WaveformParams(1620.0, 3450.0, 1.55, 0.55, 0.78)
-            DialHapticEvent.BOUNDARY -> WaveformParams(980.0, 2100.0, 1.85, 0.65, 0.72)
+            DialHapticEvent.TICK -> WaveformParams(2480.0, 5120.0, 0.78, 0.36, 0.64)
+            DialHapticEvent.ZERO_DETENT -> WaveformParams(1540.0, 3280.0, 1.32, 0.48, 0.80)
+            DialHapticEvent.BOUNDARY -> WaveformParams(920.0, 1980.0, 1.65, 0.56, 0.74)
             DialHapticEvent.NONE -> WaveformParams(1000.0, 2000.0, 1.0, 0.5, 0.0)
         }
 
         var prevNoise = 0.0
-        val attackSamples = (SAMPLE_RATE * 0.00018).coerceAtLeast(2.0) // 0.18ms de-pop ramp
+        val attackSamples = (SAMPLE_RATE * 0.00014).coerceAtLeast(2.0) // 0.14ms crisp de-pop ramp
 
         for (i in 0 until sampleCount) {
             val tSec = i.toDouble() / SAMPLE_RATE
             val tMs = tSec * 1000.0
 
-            // Fast deterministic LCG noise high-passed for crisp metal detent transient
+            // Fast deterministic LCG noise high-passed for crisp dry metal detent transient
             rng = rng * 6364136223846793005L + 1442695040888963407L
             val white = ((rng ushr 33).toDouble() / 2147483647.0) * 2.0 - 1.0
-            val hpNoise = white - prevNoise * 0.82
+            val hpNoise = white - prevNoise * 0.84
             prevNoise = white
 
             val attackEnv = (i / attackSamples).coerceIn(0.0, 1.0)
@@ -98,8 +98,8 @@ object TactileWaveforms {
             val tailRatio = i.toDouble() / sampleCount.toDouble()
             val tailEnv = if (tailRatio > 0.88) ((1.0 - tailRatio) / 0.12).coerceIn(0.0, 1.0) else 1.0
 
-            val tone = 0.65 * sin(2.0 * PI * f1 * tSec) + 0.35 * sin(2.0 * PI * f2 * tSec)
-            val sample = (tone * bodyEnv * 0.72 + hpNoise * clickEnv * 0.38) * attackEnv * tailEnv * peakGain
+            val tone = 0.62 * sin(2.0 * PI * f1 * tSec) + 0.38 * sin(2.0 * PI * f2 * tSec)
+            val sample = (tone * bodyEnv * 0.56 + hpNoise * clickEnv * 0.48) * attackEnv * tailEnv * peakGain
             val clamped = sample.coerceIn(-0.98, 0.98)
             pcm[i] = (clamped * Short.MAX_VALUE).roundToInt().toShort()
         }
@@ -181,9 +181,9 @@ class TactileSoundEngine(context: Context) {
                 {
                     runCatching {
                         val dir = File(appContext.cacheDir, "galleria_tactile_sfx").apply { mkdirs() }
-                        val tickFile = writeIfNeeded(dir, "ring_tick_v2.wav", DialHapticEvent.TICK)
-                        val detentFile = writeIfNeeded(dir, "ring_detent_v2.wav", DialHapticEvent.ZERO_DETENT)
-                        val boundFile = writeIfNeeded(dir, "ring_bound_v2.wav", DialHapticEvent.BOUNDARY)
+                        val tickFile = writeIfNeeded(dir, "ring_tick_v3.wav", DialHapticEvent.TICK)
+                        val detentFile = writeIfNeeded(dir, "ring_detent_v3.wav", DialHapticEvent.ZERO_DETENT)
+                        val boundFile = writeIfNeeded(dir, "ring_bound_v3.wav", DialHapticEvent.BOUNDARY)
                         if (!released) {
                             tickSoundId = soundPool.load(tickFile.absolutePath, 1)
                             detentSoundId = soundPool.load(detentFile.absolutePath, 1)
