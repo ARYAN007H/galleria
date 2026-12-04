@@ -508,9 +508,10 @@ fun MaskStudioOverlay(
                         // Instant 120fps overlay update
                         liveMask = updated
 
-                        // Throttle heavy pixel render dispatch (~22fps) during active drag so touch feels silky smooth
+                        // Throttle heavy pixel render dispatch during active brush/handle drag so touch stays silky 120fps
+                        val minIntervalMs = if (dragMode == MaskDragMode.BRUSH_PAINT) 75L else 48L
                         val now = System.currentTimeMillis()
-                        if (now - lastRenderDispatchMs >= 45L) {
+                        if (now - lastRenderDispatchMs >= minIntervalMs) {
                             lastRenderDispatchMs = now
                             latestOnMaskMove(updated)
                         }
@@ -633,9 +634,9 @@ fun MaskStudioOverlay(
                             val pts = stroke.points
                             if (pts.isEmpty()) continue
                             val strokeCol = if (stroke.erase) {
-                                Color.White.copy(alpha = 0.20f)
+                                Color.White.copy(alpha = 0.28f)
                             } else {
-                                rubyOverlay.copy(alpha = 0.34f)
+                                rubyOverlay.copy(alpha = 0.44f)
                             }
                             val widthPx = (stroke.size * dim * 1.65f).coerceIn(6f, maxOf(12f, dim * 0.45f))
                             if (pts.size == 1) {
@@ -701,10 +702,10 @@ fun MaskStudioOverlay(
         if (badgeText != null) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 8.dp)
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 8.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(Color.Black.copy(alpha = 0.68f))
+                    .background(Color.Black.copy(alpha = 0.72f))
                     .border(1.dp, tokens.accent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
                     .padding(horizontal = 10.dp, vertical = 4.dp),
             ) {
@@ -870,10 +871,10 @@ fun LensBlurFocusOverlay(
 
         Box(
             modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 8.dp)
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 8.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(Color.Black.copy(alpha = 0.68f))
+                .background(Color.Black.copy(alpha = 0.72f))
                 .border(1.dp, tokens.accent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
                 .padding(horizontal = 10.dp, vertical = 4.dp),
         ) {
@@ -1047,10 +1048,10 @@ fun HealSpotsOverlay(
 
         Box(
             modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 8.dp)
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 8.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(Color.Black.copy(alpha = 0.68f))
+                .background(Color.Black.copy(alpha = 0.72f))
                 .border(1.dp, tokens.accent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
                 .padding(horizontal = 10.dp, vertical = 4.dp),
         ) {

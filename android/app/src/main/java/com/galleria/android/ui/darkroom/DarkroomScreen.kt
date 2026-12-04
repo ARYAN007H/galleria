@@ -299,7 +299,7 @@ fun DarkroomScreen(
     var activeRecipe by remember { mutableStateOf<FilmRecipe?>(null) }
     var selectedRecipeCategory by remember { mutableStateOf("All") }
     var recipeAmount by remember { mutableFloatStateOf(100f) }
-    var dialHud by remember { mutableStateOf(DialHudState()) }
+    val dialHudController = remember { DialHudController() }
 
     val inCropMode = activeTab == DarkroomTab.CROP && cropSubMode == 0
     val inMaskEditMode = activeTab == DarkroomTab.CROP && cropSubMode == 2
@@ -343,26 +343,31 @@ fun DarkroomScreen(
         onSettingsSaved(settings)
     }
 
-    // Single-worker frame loop: zero cancellation thrash
+    // Single-worker frame loop: zero cancellation thrash & throttled histogram updates on drafts
     LaunchedEffect(photoUri, isEngineReady) {
         if (!isEngineReady) return@LaunchedEffect
+        var lastHistogramUpdateMs = 0L
         for (firstReq in renderChannel) {
             var req = firstReq
             if (!req.draft) {
-                delay(55)
+                delay(48)
                 // If a newer draft or final request arrived while settling, supersede it immediately
                 renderChannel.tryReceive().getOrNull()?.let { newer -> req = newer }
             }
             val frame = controller.renderPreview(
                 settings = req.settings,
                 draft = req.draft,
-                maxEdge = if (req.draft) 480 else 1440,
+                maxEdge = if (req.draft) 400 else 1440,
                 applyCrop = req.applyCrop,
             )
             if (frame != null) {
                 renderedBitmap = frame.bitmap
                 if (frame.histogram.hasData()) {
-                    histogram = frame.histogram
+                    val now = android.os.SystemClock.uptimeMillis()
+                    if (!req.draft || now - lastHistogramUpdateMs >= 110L) {
+                        lastHistogramUpdateMs = now
+                        histogram = frame.histogram
+                    }
                 }
             }
         }
@@ -417,7 +422,7 @@ fun DarkroomScreen(
     }
 
     CompositionLocalProvider(
-        LocalDialHudReporter provides { nextHud -> dialHud = nextHud },
+        LocalDialHudController provides dialHudController,
     ) {
     Column(
         modifier = Modifier
@@ -426,18 +431,18 @@ fun DarkroomScreen(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        // 1. Compact, Theme-Adaptive Top Studio Bar
+        // 1. Compact, Theme-Adaptive Top Studio Bar (sized cleanly so Export never clips on 360dp phones)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp)
-                .padding(horizontal = 12.dp),
+                .height(50.dp)
+                .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 StudioIconPill(
                     icon = Icons.AutoMirrored.Rounded.ArrowBack,
@@ -451,16 +456,16 @@ fun DarkroomScreen(
                 )
                 Row(
                     modifier = Modifier
-                        .height(36.dp)
-                        .clip(RoundedCornerShape(18.dp))
+                        .height(33.dp)
+                        .clip(RoundedCornerShape(17.dp))
                         .background(tokens.bgElevated)
-                        .border(1.dp, tokens.borderSubtle, RoundedCornerShape(18.dp))
+                        .border(1.dp, tokens.borderSubtle, RoundedCornerShape(17.dp))
                         .padding(horizontal = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(32.dp)
+                            .size(29.dp)
                             .clip(CircleShape)
                             .clickable(enabled = undoStack.isNotEmpty()) {
                                 redoStack.add(settings)
@@ -480,7 +485,7 @@ fun DarkroomScreen(
                     }
                     Box(
                         modifier = Modifier
-                            .size(32.dp)
+                            .size(29.dp)
                             .clip(CircleShape)
                             .clickable(enabled = redoStack.isNotEmpty()) {
                                 undoStack.add(settings)
@@ -495,7 +500,7 @@ fun DarkroomScreen(
                             Icons.AutoMirrored.Rounded.Redo,
                             contentDescription = "Redo",
                             tint = if (redoStack.isNotEmpty()) tokens.textPrimary else tokens.textTertiary.copy(alpha = 0.45f),
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(17.dp),
                         )
                     }
                 }
@@ -503,7 +508,7 @@ fun DarkroomScreen(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 StudioIconPill(
                     icon = Icons.Rounded.Compare,
@@ -590,14 +595,14 @@ fun DarkroomScreen(
                     }
                 }
 
-                // Crisp single-line Export pill
+                // Crisp single-line Export pill (never truncates on compact phones)
                 Box(
                     modifier = Modifier
-                        .height(36.dp)
-                        .clip(RoundedCornerShape(18.dp))
+                        .height(33.dp)
+                        .clip(RoundedCornerShape(17.dp))
                         .background(tokens.accent)
                         .clickable { showExportSheet = true }
-                        .padding(horizontal = 14.dp),
+                        .padding(horizontal = 12.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -838,80 +843,16 @@ fun DarkroomScreen(
                 }
             }
 
-            // Snapseed-Inspired Floating Live Scrubbing HUD Pill (so your thumb never hides the value)
-            androidx.compose.animation.AnimatedVisibility(
-                visible = dialHud.active && !showOriginal,
-                enter = fadeIn(tween(90)),
-                exit = fadeOut(tween(150)),
+            // Isolated Floating Live Scrubbing HUD Pill at BottomCenter (never collides with Histogram
+            // and never triggers parent DarkroomScreen recompositions during 120fps dial scrubbing!)
+            FloatingDialHudOverlay(
+                controller = dialHudController,
+                hidden = showOriginal,
+                tokens = tokens,
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 12.dp),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color.Black.copy(alpha = 0.76f))
-                        .border(1.dp, tokens.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-                        .padding(horizontal = 14.dp, vertical = 7.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(
-                            text = dialHud.label.uppercase(Locale.US),
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.sp,
-                                letterSpacing = 0.8.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                            color = Color.White.copy(alpha = 0.78f),
-                        )
-                        Text(
-                            text = dialHud.formattedValue,
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                fontFamily = GalleriaMonoFont,
-                                fontWeight = FontWeight.Bold,
-                            ),
-                            color = Color.White,
-                        )
-                    }
-                    // Precision bipolar/unipolar progress rail
-                    Canvas(
-                        modifier = Modifier
-                            .width(124.dp)
-                            .height(3.dp),
-                    ) {
-                        val w = size.width
-                        val cy = size.height / 2f
-                        drawLine(
-                            color = Color.White.copy(alpha = 0.22f),
-                            start = Offset(0f, cy),
-                            end = Offset(w, cy),
-                            strokeWidth = size.height,
-                            cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                        )
-                        val startX = minOf(dialHud.defaultProgress, dialHud.progress) * w
-                        val endX = maxOf(dialHud.defaultProgress, dialHud.progress) * w
-                        if (endX - startX > 1f) {
-                            drawLine(
-                                color = tokens.accent,
-                                start = Offset(startX, cy),
-                                end = Offset(endX, cy),
-                                strokeWidth = size.height,
-                                cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                            )
-                        }
-                        drawCircle(
-                            color = Color.White,
-                            radius = 2.6.dp.toPx(),
-                            center = Offset(dialHud.progress * w, cy),
-                        )
-                    }
-                }
-            }
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 12.dp),
+            )
         }
 
         // 3. Tactile Studio Control Sheet (Zero Scroll Fighting — Parameter Carousel + Precision Dial)
@@ -1224,13 +1165,28 @@ fun DarkroomScreen(
                 scope.launch {
                     isExporting = true
                     val rawBytes = mediaRepo.readBoundedBytes(photoUri)
-                    val fallbackFull = mediaRepo.decodeSampledBitmap(photoUri, if (maxEdge > 0) maxEdge else 3200)
-                    val exported = controller.exportBytes(
-                        sourceBytes = rawBytes,
-                        fallbackFullBitmap = fallbackFull,
-                        settings = settings,
-                        options = ExportOptions(format = format, quality = quality, maxLongEdge = maxEdge),
-                    )
+                    val exportOpts = ExportOptions(format = format, quality = quality, maxLongEdge = maxEdge)
+                    // Fast path: run native LightCraft export directly without wasting seconds pre-decoding
+                    // a 3200px Android Bitmap; only decode fallback Bitmap if native export fails.
+                    val nativeResult = if (com.galleria.android.engine.NativeLightCraftBridge.isNativeAvailable && rawBytes != null) {
+                        controller.exportBytes(
+                            sourceBytes = rawBytes,
+                            fallbackFullBitmap = null,
+                            settings = settings,
+                            options = exportOpts,
+                        )
+                    } else {
+                        null
+                    }
+                    val exported = nativeResult ?: run {
+                        val fallbackFull = mediaRepo.decodeSampledBitmap(photoUri, if (maxEdge > 0) maxEdge else 3200)
+                        controller.exportBytes(
+                            sourceBytes = null,
+                            fallbackFullBitmap = fallbackFull,
+                            settings = settings,
+                            options = exportOpts,
+                        )
+                    }
                     isExporting = false
                     showExportSheet = false
                     if (exported == null || exported.isEmpty()) {
@@ -3082,6 +3038,86 @@ private fun CropAndMasksDialPanel(
 // =========================================================================
 
 @Composable
+private fun FloatingDialHudOverlay(
+    controller: DialHudController,
+    hidden: Boolean,
+    tokens: GalleriaTokens,
+    modifier: Modifier = Modifier,
+) {
+    val hud = controller.state
+    androidx.compose.animation.AnimatedVisibility(
+        visible = hud.active && !hidden,
+        enter = fadeIn(tween(80)),
+        exit = fadeOut(tween(140)),
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color.Black.copy(alpha = 0.78f))
+                .border(1.dp, tokens.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                .padding(horizontal = 14.dp, vertical = 7.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = hud.label.uppercase(Locale.US),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        letterSpacing = 0.8.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = Color.White.copy(alpha = 0.78f),
+                )
+                Text(
+                    text = hud.formattedValue,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontFamily = GalleriaMonoFont,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = Color.White,
+                )
+            }
+            Canvas(
+                modifier = Modifier
+                    .width(124.dp)
+                    .height(3.dp),
+            ) {
+                val w = size.width
+                val cy = size.height / 2f
+                drawLine(
+                    color = Color.White.copy(alpha = 0.22f),
+                    start = Offset(0f, cy),
+                    end = Offset(w, cy),
+                    strokeWidth = size.height,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                )
+                val startX = minOf(hud.defaultProgress, hud.progress) * w
+                val endX = maxOf(hud.defaultProgress, hud.progress) * w
+                if (endX - startX > 1f) {
+                    drawLine(
+                        color = tokens.accent,
+                        start = Offset(startX, cy),
+                        end = Offset(endX, cy),
+                        strokeWidth = size.height,
+                        cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                    )
+                }
+                drawCircle(
+                    color = Color.White,
+                    radius = 2.6.dp.toPx(),
+                    center = Offset(hud.progress * w, cy),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun StudioIconPill(
     icon: ImageVector,
     contentDescription: String,
@@ -3092,7 +3128,7 @@ private fun StudioIconPill(
 ) {
     Box(
         modifier = Modifier
-            .size(36.dp)
+            .size(33.dp)
             .clip(CircleShape)
             .background(if (active) tokens.accentSubtle else tokens.bgElevated)
             .border(
@@ -3103,7 +3139,7 @@ private fun StudioIconPill(
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(18.dp))
+        Icon(icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(17.dp))
     }
 }
 
