@@ -324,3 +324,13 @@ input[type="range"].studio-range::-webkit-slider-thumb {
 input[type="range"].studio-range::-webkit-slider-thumb:hover {
     transform: scale(1.18);
 }
+
+/* Windows WebView2 / DirectComposition 60-120fps scroll discipline:
+   suppress pointer hit-testing and hover scale/opacity repaints while wheel-flinging */
+.gallery-scrolling .gallery-tile {
+    pointer-events: none;
+}
+
+.gallery-scrolling .gallery-tile-img {
+    transition: none !important;
+}
