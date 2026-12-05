@@ -43,6 +43,10 @@
     import LibraryManagerModal from './components/LibraryManagerModal.svelte';
     import OnboardingModal from './components/OnboardingModal.svelte';
     import AppModalHost from './components/AppModalHost.svelte';
+    import DemoBanner from './components/DemoBanner.svelte';
+
+    /* Browser demo build only — never set in the desktop or Android shells. */
+    const showDemoBanner = import.meta.env.VITE_GALLERIA_DEMO === '1';
 
     let darkroomPhoto: Photo | null = null;
     let showCommandPalette = false;
@@ -192,6 +196,9 @@
     class="relative flex h-screen w-screen flex-col overflow-hidden"
     style="background: var(--bg-base); color: var(--text-primary);"
 >
+    {#if showDemoBanner}
+        <DemoBanner />
+    {/if}
     <main class="relative min-h-0 flex-1 overflow-hidden">
         {#if $activeWorkspace === 'gallery'}
             <PhotoGrid

@@ -74,6 +74,16 @@
     --shadow-lg: 0 24px 64px rgba(0, 0, 0, 0.62);
 }
 
+/* Browser demo banner. Deliberately outside the M3 surface set: it borrows the
+   portfolio's print palette (mustard spot ink, #22213A as ink) so the notice
+   reads like a strip of hazard tape pasted onto the app. Identical in both
+   themes — printed notices don't invert. */
+:root {
+    --demo-banner-bg: #FFC53D;
+    --demo-banner-ink: #22213A;
+    --demo-banner-paper: #FBF7ED;
+}
+
 /* M3 Expressive Tonal Surface Palettes (full surface-container hierarchy: base, elevated, surface, glass, pill & borders) */
 [data-theme="light"][data-palette="lavender"] {
     --bg-base: #EFEAF9;
