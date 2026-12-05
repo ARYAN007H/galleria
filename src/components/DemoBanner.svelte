@@ -3,6 +3,10 @@
      * Rendered only in the browser demo build (`VITE_GALLERIA_DEMO=1`), never in
      * the Tauri/Android shells. Sits as the first flex row of App.svelte so the
      * layout below simply gives up its height instead of being overlaid.
+     *
+     * Styled from the portfolio's print palette (mustard spot ink, hard black
+     * offset shadows, mono caps) rather than the M3 surfaces — it is a notice
+     * pasted over the app, not a part of it.
      */
     export let href = 'https://humon.is-a.dev/projects/galleria#download';
 </script>
@@ -23,33 +27,37 @@
         flex: none;
         display: flex;
         align-items: center;
-        gap: 12px;
+        gap: 14px;
         min-height: 46px;
         padding: 8px 16px;
-        background: var(--accent);
-        color: var(--accent-on);
-        font-size: 12.5px;
+        background: var(--demo-banner-bg);
+        color: var(--demo-banner-ink);
+        border-bottom: 2px solid var(--demo-banner-ink);
+        font-family: ui-monospace, "Space Mono", "Courier New", monospace;
+        font-size: 11.5px;
         line-height: 1.35;
+        letter-spacing: 0.03em;
         -webkit-font-smoothing: antialiased;
     }
 
     .flag {
         flex: none;
-        padding: 2px 8px;
-        border: 1px solid currentColor;
-        border-radius: 999px;
+        padding: 3px 8px;
+        border: 2px solid var(--demo-banner-ink);
+        border-radius: 3px;
+        background: var(--demo-banner-paper);
+        color: var(--demo-banner-ink);
         font-size: 10px;
         font-weight: 700;
-        letter-spacing: 0.12em;
+        letter-spacing: 0.18em;
         text-transform: uppercase;
-        opacity: 0.9;
+        transform: rotate(-3deg);
     }
 
     .copy {
         min-width: 0;
         flex: 1 1 auto;
         margin: 0;
-        opacity: 0.92;
     }
 
     .short {
@@ -61,26 +69,35 @@
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        padding: 7px 14px;
-        border-radius: 999px;
-        background: var(--accent-on);
-        color: var(--accent);
-        font-size: 12px;
-        font-weight: 650;
-        letter-spacing: 0.01em;
+        padding: 7px 13px;
+        border: 2px solid var(--demo-banner-ink);
+        border-radius: 4px;
+        background: var(--demo-banner-ink);
+        color: var(--demo-banner-bg);
+        font-size: 10.5px;
+        font-weight: 700;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
         text-decoration: none;
         white-space: nowrap;
-        transition: transform 140ms ease, opacity 140ms ease;
+        box-shadow: 3px 3px 0 var(--demo-banner-ink);
+        transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1),
+            box-shadow 140ms cubic-bezier(0.22, 1, 0.36, 1);
     }
 
     .cta:hover {
-        opacity: 0.88;
-        transform: translateY(-1px);
+        transform: translate(-1px, -1px);
+        box-shadow: 4px 4px 0 var(--demo-banner-ink);
+    }
+
+    .cta:active {
+        transform: translate(2px, 2px);
+        box-shadow: 0 0 0 var(--demo-banner-ink);
     }
 
     .cta:focus-visible {
-        outline: 2px solid var(--accent-on);
-        outline-offset: 2px;
+        outline: 2px solid var(--demo-banner-ink);
+        outline-offset: 3px;
     }
 
     @media (max-width: 640px) {
@@ -88,6 +105,7 @@
             min-height: 42px;
             padding: 6px 12px;
             gap: 8px;
+            font-size: 11px;
         }
 
         .long {
@@ -103,8 +121,10 @@
         }
 
         .cta {
-            padding: 6px 11px;
-            font-size: 11.5px;
+            padding: 6px 10px;
+            font-size: 10px;
+            letter-spacing: 0.08em;
+            box-shadow: 2px 2px 0 var(--demo-banner-ink);
         }
     }
 
