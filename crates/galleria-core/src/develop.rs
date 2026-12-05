@@ -164,6 +164,513 @@ fn parse_settings(value: &serde_json::Value) -> Result<DevelopSettings, String> 
     serde_json::from_value(value.clone()).map_err(|e| format!("Invalid LightCraft v0.21 settings: {e}"))
 }
 
+#[derive(Debug, Clone)]
+struct LensBlurPostParams {
+    amount: f32,
+    bokeh_boost: f32,
+    bokeh_shape: String,
+    focus_x: f32,
+    focus_y: f32,
+    focal_range: f32,
+    auto_subject_focus: bool,
+    visualize_depth: bool,
+}
+
+/// Extract shape-aware Lens Blur params and return a settings copy with LightCraft's
+/// shape-agnostic blur disabled so we never double-blur.
+fn extract_shape_bokeh_settings(
+    settings: &serde_json::Value,
+) -> Result<(DevelopSettings, Option<LensBlurPostParams>), String> {
+    let lb = settings.get("lens_blur");
+    let enabled = lb
+        .and_then(|v| v.get("enabled"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let amount = lb
+        .and_then(|v| v.get("amount"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0) as f32;
+    let visualize_depth = lb
+        .and_then(|v| v.get("visualize_depth"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    if enabled && (amount >= 0.5 || visualize_depth) {
+        let params = LensBlurPostParams {
+            amount: amount.clamp(0.0, 100.0),
+            bokeh_boost: lb
+                .and_then(|v| v.get("bokeh_boost"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(25.0)
+                .clamp(0.0, 100.0) as f32,
+            bokeh_shape: lb
+                .and_then(|v| v.get("bokeh_shape"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("circle")
+                .to_ascii_lowercase(),
+            focus_x: lb
+                .and_then(|v| v.get("focus_x"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.5)
+                .clamp(0.0, 1.0) as f32,
+            focus_y: lb
+                .and_then(|v| v.get("focus_y"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.45)
+                .clamp(0.0, 1.0) as f32,
+            focal_range: lb
+                .and_then(|v| v.get("focal_range"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(30.0)
+                .clamp(0.0, 100.0) as f32,
+            auto_subject_focus: lb
+                .and_then(|v| v.get("ai_focus"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true),
+            visualize_depth,
+        };
+        let mut stripped = settings.clone();
+        if let Some(obj) = stripped.get_mut("lens_blur").and_then(|v| v.as_object_mut()) {
+            obj.insert("enabled".to_string(), serde_json::Value::Bool(false));
+        }
+        return Ok((parse_settings(&stripped)?, Some(params)));
+    }
+    Ok((parse_settings(settings)?, None))
+}
+
+fn smoothstep_f32(edge0: f32, edge1: f32, x: f32) -> f32 {
+    if edge1 <= edge0 {
+        return if x >= edge1 { 1.0 } else { 0.0 };
+    }
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn box_blur_grid_f32(src: &[f32], w: usize, h: usize, radius: usize) -> Vec<f32> {
+    if radius == 0 || w == 0 || h == 0 {
+        return src.to_vec();
+    }
+    let r = radius as isize;
+    let win = (radius * 2 + 1) as f32;
+    let mut tmp = vec![0.0f32; w * h];
+    let mut out = vec![0.0f32; w * h];
+    for y in 0..h {
+        let row = y * w;
+        let mut acc = 0.0f32;
+        for k in -r..=r {
+            let cx = k.clamp(0, (w - 1) as isize) as usize;
+            acc += src[row + cx];
+        }
+        tmp[row] = acc / win;
+        for x in 1..w {
+            let rx = (x as isize - r - 1).clamp(0, (w - 1) as isize) as usize;
+            let ax = (x as isize + r).clamp(0, (w - 1) as isize) as usize;
+            acc += src[row + ax] - src[row + rx];
+            tmp[row + x] = acc / win;
+        }
+    }
+    for x in 0..w {
+        let mut acc = 0.0f32;
+        for k in -r..=r {
+            let cy = k.clamp(0, (h - 1) as isize) as usize;
+            acc += tmp[cy * w + x];
+        }
+        out[x] = acc / win;
+        for y in 1..h {
+            let ry = (y as isize - r - 1).clamp(0, (h - 1) as isize) as usize;
+            let ay = (y as isize + r).clamp(0, (h - 1) as isize) as usize;
+            acc += tmp[ay * w + x] - tmp[ry * w + x];
+            out[y * w + x] = acc / win;
+        }
+    }
+    out
+}
+
+fn compute_subject_saliency_rgba(rgba: &[u8], width: usize, height: usize) -> (usize, usize, Vec<f32>) {
+    let max_dim = 96.0f32;
+    let scale = (max_dim / width.max(height).max(1) as f32).min(1.0);
+    let gw = ((width as f32 * scale).round() as usize).max(8);
+    let gh = ((height as f32 * scale).round() as usize).max(8);
+    let n = gw * gh;
+    let mut r = vec![0.0f32; n];
+    let mut g = vec![0.0f32; n];
+    let mut b = vec![0.0f32; n];
+    let mut luma = vec![0.0f32; n];
+    let sx_step = width as f32 / gw as f32;
+    let sy_step = height as f32 / gh as f32;
+
+    for y in 0..gh {
+        let sy = (((y as f32 + 0.5) * sy_step) as usize).min(height - 1);
+        for x in 0..gw {
+            let sx = (((x as f32 + 0.5) * sx_step) as usize).min(width - 1);
+            let si = (sy * width + sx) * 4;
+            let rv = rgba[si] as f32 / 255.0;
+            let gv = rgba[si + 1] as f32 / 255.0;
+            let bv = rgba[si + 2] as f32 / 255.0;
+            let di = y * gw + x;
+            r[di] = rv;
+            g[di] = gv;
+            b[di] = bv;
+            luma[di] = 0.2126 * rv + 0.7152 * gv + 0.0722 * bv;
+        }
+    }
+
+    let border = ((gw.min(gh) as f32 * 0.06) as usize).max(1);
+    let (mut bgr, mut bgg, mut bgb, mut bgl, mut cnt) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    for y in 0..gh {
+        for x in 0..gw {
+            if y < border || x < border || x >= gw - border {
+                let i = y * gw + x;
+                bgr += r[i];
+                bgg += g[i];
+                bgb += b[i];
+                bgl += luma[i];
+                cnt += 1.0;
+            }
+        }
+    }
+    if cnt > 0.0 {
+        bgr /= cnt;
+        bgg /= cnt;
+        bgb /= cnt;
+        bgl /= cnt;
+    }
+
+    let rs = box_blur_grid_f32(&r, gw, gh, 2);
+    let gs = box_blur_grid_f32(&g, gw, gh, 2);
+    let bs = box_blur_grid_f32(&b, gw, gh, 2);
+
+    let mut edges = vec![0.0f32; n];
+    for y in 1..gh.saturating_sub(1) {
+        for x in 1..gw.saturating_sub(1) {
+            let rm1 = (y - 1) * gw;
+            let r0 = y * gw;
+            let rp1 = (y + 1) * gw;
+            let gx = -luma[rm1 + x - 1] + luma[rm1 + x + 1]
+                - 2.0 * luma[r0 + x - 1] + 2.0 * luma[r0 + x + 1]
+                - luma[rp1 + x - 1] + luma[rp1 + x + 1];
+            let gy = -luma[rm1 + x - 1] - 2.0 * luma[rm1 + x] - luma[rm1 + x + 1]
+                + luma[rp1 + x - 1] + 2.0 * luma[rp1 + x] + luma[rp1 + x + 1];
+            edges[r0 + x] = (gx.hypot(gy) * 0.55).min(1.0);
+        }
+    }
+    let er = ((gw.min(gh) as f32 * 0.06).round() as usize).max(2);
+    let edge_d = box_blur_grid_f32(&box_blur_grid_f32(&edges, gw, gh, er), gw, gh, er);
+
+    let mut contrast = vec![0.0f32; n];
+    let mut max_c = 0.001f32;
+    let mut max_e = 0.001f32;
+    for i in 0..n {
+        let dr = rs[i] - bgr;
+        let dg = gs[i] - bgg;
+        let db = bs[i] - bgb;
+        let dl = luma[i] - bgl;
+        let d = (dr * dr * 0.35 + dg * dg * 0.45 + db * db * 0.25 + dl * dl * 0.35).sqrt();
+        contrast[i] = d;
+        if d > max_c { max_c = d; }
+        if edge_d[i] > max_e { max_e = edge_d[i]; }
+    }
+
+    let mut raw = vec![0.0f32; n];
+    for y in 0..gh {
+        let ny = (y as f32 + 0.5) / gh as f32;
+        let wy = 1.0 - 0.18 * ((ny - 0.54) * 2.0).powi(2);
+        for x in 0..gw {
+            let nx = (x as f32 + 0.5) / gw as f32;
+            let wx = 1.0 - 0.14 * ((nx - 0.5) * 2.0).powi(2);
+            let prior = (wx * wy).clamp(0.0, 1.0);
+            let i = y * gw + x;
+            raw[i] = ((contrast[i] / max_c) * 0.54 + (edge_d[i] / max_e) * 0.36 + prior * 0.10)
+                * (0.72 + 0.28 * prior);
+        }
+    }
+
+    let sr = ((gw.min(gh) as f32 * 0.035).round() as usize).max(2);
+    let smoothed = box_blur_grid_f32(&box_blur_grid_f32(&raw, gw, gh, sr), gw, gh, sr);
+    let mut sorted = smoothed.clone();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let low_p = sorted.get((n as f32 * 0.32) as usize).copied().unwrap_or(0.2);
+    let high_p = sorted.get((n as f32 * 0.88) as usize).copied().unwrap_or(0.8);
+    let span = (high_p - low_p).max(0.06);
+    let data = smoothed
+        .into_iter()
+        .map(|v| smoothstep_f32(0.0, 1.0, (v - low_p) / span))
+        .collect();
+    (gw, gh, data)
+}
+
+fn sample_grid_bilinear(grid: &[f32], gw: usize, gh: usize, nx: f32, ny: f32) -> f32 {
+    let gx = nx.clamp(0.0, 1.0) * (gw - 1) as f32;
+    let gy = ny.clamp(0.0, 1.0) * (gh - 1) as f32;
+    let x0 = gx.floor() as usize;
+    let y0 = gy.floor() as usize;
+    let x1 = (x0 + 1).min(gw - 1);
+    let y1 = (y0 + 1).min(gh - 1);
+    let fx = gx - x0 as f32;
+    let fy = gy - y0 as f32;
+    let r0 = y0 * gw;
+    let r1 = y1 * gw;
+    let top = grid[r0 + x0] + (grid[r0 + x1] - grid[r0 + x0]) * fx;
+    let bot = grid[r1 + x0] + (grid[r1 + x1] - grid[r1 + x0]) * fx;
+    top + (bot - top) * fy
+}
+
+fn build_bokeh_taps(shape: &str) -> Vec<(f32, f32, f32)> {
+    use std::f32::consts::PI;
+    let mut taps = Vec::with_capacity(64);
+    match shape {
+        "ring" => {
+            for &(r, n, w) in &[(0.72f32, 14usize, 0.85f32), (0.90, 20, 1.35), (1.0, 16, 0.95)] {
+                for i in 0..n {
+                    let a = (i as f32 / n as f32) * 2.0 * PI;
+                    taps.push((a.cos() * r, a.sin() * r, w));
+                }
+            }
+        }
+        "bubble" => {
+            taps.push((0.0, 0.0, 0.35));
+            for i in 0..8 {
+                let a = (i as f32 / 8.0) * 2.0 * PI;
+                taps.push((a.cos() * 0.45, a.sin() * 0.45, 0.28));
+            }
+            for i in 0..24 {
+                let a = (i as f32 / 24.0) * 2.0 * PI;
+                taps.push((a.cos() * 0.96, a.sin() * 0.96, 1.8));
+            }
+        }
+        "pentagon" => {
+            let cos_pi5 = (PI / 5.0).cos();
+            let sector = 2.0 * PI / 5.0;
+            let mut dy = -1.0f32;
+            while dy <= 1.001 {
+                let mut dx = -1.0f32;
+                while dx <= 1.001 {
+                    let r = dx.hypot(dy);
+                    if r <= 1.02 {
+                        let theta = dy.atan2(dx) + PI * 0.5;
+                        let rel = ((theta % sector) + sector) % sector - sector * 0.5;
+                        let max_r = cos_pi5 / rel.cos();
+                        if r <= max_r {
+                            taps.push((dx, dy, if r > max_r * 0.8 { 1.15 } else { 1.0 }));
+                        }
+                    }
+                    dx += 0.28;
+                }
+                dy += 0.28;
+            }
+        }
+        "catseye" => {
+            let shift = 0.56f32;
+            let mut dy = -1.0f32;
+            while dy <= 1.001 {
+                let mut dx = -1.0f32;
+                while dx <= 1.001 {
+                    let sx = dx * 1.15;
+                    let sy = dy * 0.95;
+                    if (sx - shift).hypot(sy) <= 1.0 && (sx + shift).hypot(sy) <= 1.0 {
+                        taps.push((dx * 0.72, dy * 1.18, 1.0));
+                    }
+                    dx += 0.25;
+                }
+                dy += 0.25;
+            }
+        }
+        _ => {
+            taps.push((0.0, 0.0, 1.0));
+            for &(r, n, w) in &[(0.34f32, 8usize, 1.0f32), (0.67, 14, 1.0), (0.98, 20, 0.92)] {
+                for i in 0..n {
+                    let a = (i as f32 / n as f32) * 2.0 * PI + r * 0.5;
+                    taps.push((a.cos() * r, a.sin() * r, w));
+                }
+            }
+        }
+    }
+    taps
+}
+
+/// Apply genuine 5-shape aperture bokeh + specular highlight bloom + optional saliency subject focus
+/// directly onto an RGBA8 pixel buffer (fast downsampled working pass).
+fn apply_shape_bokeh_rgba(rgba: &mut [u8], width: usize, height: usize, params: &LensBlurPostParams) {
+    if width < 4 || height < 4 || rgba.len() < width * height * 4 {
+        return;
+    }
+    let subject_map = if params.auto_subject_focus {
+        Some(compute_subject_saliency_rgba(rgba, width, height))
+    } else {
+        None
+    };
+
+    let work_max = 360.0f32;
+    let scale = (work_max / width.max(height) as f32).min(1.0);
+    let ww = ((width as f32 * scale).round() as usize).max(8);
+    let wh = ((height as f32 * scale).round() as usize).max(8);
+    let wn = ww * wh;
+
+    let mut src_r = vec![0.0f32; wn];
+    let mut src_g = vec![0.0f32; wn];
+    let mut src_b = vec![0.0f32; wn];
+    let mut src_spec = vec![1.0f32; wn];
+
+    let sx_step = width as f32 / ww as f32;
+    let sy_step = height as f32 / wh as f32;
+    let boost_gain = 0.65 + (params.bokeh_boost / 100.0) * 7.5;
+
+    for y in 0..wh {
+        let sy = (((y as f32 + 0.5) * sy_step) as usize).min(height - 1);
+        for x in 0..ww {
+            let sx = (((x as f32 + 0.5) * sx_step) as usize).min(width - 1);
+            let si = (sy * width + sx) * 4;
+            let r = rgba[si] as f32 / 255.0;
+            let g = rgba[si + 1] as f32 / 255.0;
+            let b = rgba[si + 2] as f32 / 255.0;
+            let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            let hi = smoothstep_f32(0.52, 0.96, luma);
+            let di = y * ww + x;
+            src_r[di] = r;
+            src_g[di] = g;
+            src_b[di] = b;
+            src_spec[di] = 1.0 + boost_gain * hi * hi * hi;
+        }
+    }
+
+    let mut out_r = vec![0.0f32; wn];
+    let mut out_g = vec![0.0f32; wn];
+    let mut out_b = vec![0.0f32; wn];
+
+    if params.amount >= 0.5 {
+        let blur_radius = ((params.amount / 100.0) * ww.min(wh) as f32 * 0.068).max(1.5);
+        let taps: Vec<(f32, f32, f32)> = build_bokeh_taps(params.bokeh_shape.as_str())
+            .into_iter()
+            .map(|(dx, dy, w)| (dx * blur_radius, dy * blur_radius, w))
+            .collect();
+        let is_catseye = params.bokeh_shape == "catseye";
+        let half_w = ww as f32 * 0.5;
+        let half_h = wh as f32 * 0.5;
+        let max_x = (ww - 1) as isize;
+        let max_y = (wh - 1) as isize;
+
+        for y in 0..wh {
+            let cy = y as f32 - half_h;
+            for x in 0..ww {
+                let (mut sr, mut sg, mut sb, mut sw) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                if is_catseye {
+                    let cx = x as f32 - half_w;
+                    let dist = cx.hypot(cy);
+                    let (cos_a, sin_a) = if dist > 1e-3 { (-cy / dist, cx / dist) } else { (1.0, 0.0) };
+                    for &(dx, dy, tw) in &taps {
+                        let ox = dx * cos_a - dy * sin_a;
+                        let oy = dx * sin_a + dy * cos_a;
+                        let tx = ((x as f32 + ox).round() as isize).clamp(0, max_x) as usize;
+                        let ty = ((y as f32 + oy).round() as isize).clamp(0, max_y) as usize;
+                        let ti = ty * ww + tx;
+                        let w = tw * src_spec[ti];
+                        sr += src_r[ti] * w;
+                        sg += src_g[ti] * w;
+                        sb += src_b[ti] * w;
+                        sw += w;
+                    }
+                } else {
+                    for &(dx, dy, tw) in &taps {
+                        let tx = ((x as f32 + dx).round() as isize).clamp(0, max_x) as usize;
+                        let ty = ((y as f32 + dy).round() as isize).clamp(0, max_y) as usize;
+                        let ti = ty * ww + tx;
+                        let w = tw * src_spec[ti];
+                        sr += src_r[ti] * w;
+                        sg += src_g[ti] * w;
+                        sb += src_b[ti] * w;
+                        sw += w;
+                    }
+                }
+                let inv_w = if sw > 1e-6 { 1.0 / sw } else { 1.0 };
+                let oi = y * ww + x;
+                out_r[oi] = (sr * inv_w).min(1.0);
+                out_g[oi] = (sg * inv_w).min(1.0);
+                out_b[oi] = (sb * inv_w).min(1.0);
+            }
+        }
+    }
+
+    let inner_r = 0.08 + (params.focal_range / 100.0) * 0.24;
+    let outer_r = inner_r + 0.16 + (params.focal_range / 100.0) * 0.24;
+    let inv_span = 1.0 / (outer_r - inner_r).max(0.05);
+    let blur_max_blend = if params.amount >= 0.5 {
+        (0.25 + (params.amount / 100.0) * 0.75).min(1.0)
+    } else {
+        0.0
+    };
+    let focus_subj_val = subject_map
+        .as_ref()
+        .map(|(gw, gh, data)| sample_grid_bilinear(data, *gw, *gh, params.focus_x, params.focus_y))
+        .unwrap_or(0.0);
+    let inv_w_full = 1.0 / (width - 1).max(1) as f32;
+    let inv_h_full = 1.0 / (height - 1).max(1) as f32;
+    let aspect = (width as f32 / height.max(1) as f32).clamp(0.67, 1.5);
+
+    for y in 0..height {
+        let ny = y as f32 * inv_h_full;
+        let wy = ny * (wh - 1) as f32;
+        let wy0 = wy.floor() as usize;
+        let wy1 = (wy0 + 1).min(wh - 1);
+        let fy = wy - wy0 as f32;
+        let w_row0 = wy0 * ww;
+        let w_row1 = wy1 * ww;
+        let row_off = y * width;
+
+        for x in 0..width {
+            let nx = x as f32 * inv_w_full;
+            let dist = ((nx - params.focus_x) * aspect).hypot(ny - params.focus_y);
+            let defocus = if let Some((gw, gh, ref sdata)) = subject_map {
+                let subj = sample_grid_bilinear(sdata, gw, gh, nx, ny);
+                let spatial_dof = smoothstep_f32(inner_r * 0.85, outer_r * 1.15, dist);
+                let keep = if focus_subj_val > 0.28 {
+                    subj
+                } else {
+                    (subj * 0.65).max(1.0 - spatial_dof)
+                };
+                let subj_defocus = (1.0 - keep * (0.72 + 0.28 * (params.focal_range / 100.0))).clamp(0.0, 1.0);
+                (subj_defocus * 0.72 + spatial_dof * 0.28).clamp(0.0, 1.0)
+            } else {
+                let t = ((dist - inner_r) * inv_span).clamp(0.0, 1.0);
+                t * t * (3.0 - 2.0 * t)
+            };
+
+            let idx = (row_off + x) * 4;
+            if blur_max_blend > 0.0 && defocus > 0.004 {
+                let wx = nx * (ww - 1) as f32;
+                let wx0 = wx.floor() as usize;
+                let wx1 = (wx0 + 1).min(ww - 1);
+                let fx = wx - wx0 as f32;
+                let i00 = w_row0 + wx0;
+                let i10 = w_row0 + wx1;
+                let i01 = w_row1 + wx0;
+                let i11 = w_row1 + wx1;
+
+                let br = (out_r[i00] + (out_r[i10] - out_r[i00]) * fx) * (1.0 - fy)
+                    + (out_r[i01] + (out_r[i11] - out_r[i01]) * fx) * fy;
+                let bg = (out_g[i00] + (out_g[i10] - out_g[i00]) * fx) * (1.0 - fy)
+                    + (out_g[i01] + (out_g[i11] - out_g[i01]) * fx) * fy;
+                let bb = (out_b[i00] + (out_b[i10] - out_b[i00]) * fx) * (1.0 - fy)
+                    + (out_b[i01] + (out_b[i11] - out_b[i01]) * fx) * fy;
+
+                let blend = defocus * blur_max_blend;
+                let inv_blend = 1.0 - blend;
+                rgba[idx] = (rgba[idx] as f32 * inv_blend + br * 255.0 * blend).round().clamp(0.0, 255.0) as u8;
+                rgba[idx + 1] = (rgba[idx + 1] as f32 * inv_blend + bg * 255.0 * blend).round().clamp(0.0, 255.0) as u8;
+                rgba[idx + 2] = (rgba[idx + 2] as f32 * inv_blend + bb * 255.0 * blend).round().clamp(0.0, 255.0) as u8;
+            }
+            if params.visualize_depth {
+                let warm = 1.0 - defocus;
+                let or = warm * 250.0 + defocus * 72.0;
+                let og = warm * 190.0 + defocus * 68.0;
+                let ob = warm * 68.0 + defocus * 215.0;
+                rgba[idx] = (rgba[idx] as f32 * 0.58 + or * 0.42).round().clamp(0.0, 255.0) as u8;
+                rgba[idx + 1] = (rgba[idx + 1] as f32 * 0.58 + og * 0.42).round().clamp(0.0, 255.0) as u8;
+                rgba[idx + 2] = (rgba[idx + 2] as f32 * 0.58 + ob * 0.42).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
 fn histogram_of(h: &lightcraft_raster::Histogram) -> HistogramSnapshot {
     let total = h.total.max(1) as f32;
     let hi = h.luma.last().copied().unwrap_or(0) as f32;
@@ -285,7 +792,7 @@ impl DevelopSession {
             });
         }
         let loaded = self.ensure_loaded(image_path)?;
-        let s = parse_settings(settings)?;
+        let (s, bokeh_params) = extract_shape_bokeh_settings(settings)?;
         let edge = max_preview_edge.max(64);
         let mut req = RenderRequest::fit(edge, edge);
         req.quality = if draft { Quality::Draft } else { Quality::Full };
@@ -299,9 +806,13 @@ impl DevelopSession {
             Some(&loaded.cache),
             true,
         );
-        let img = rendered.image;
-        let histogram = Some(histogram_of(&rendered.histogram));
+        let mut img = rendered.image;
         let (w, h) = (img.width, img.height);
+        if let Some(ref bp) = bokeh_params {
+            let pixels_mut: &mut [u8] = bytemuck::cast_slice_mut(&mut img.data);
+            apply_shape_bokeh_rgba(pixels_mut, w, h, bp);
+        }
+        let histogram = Some(histogram_of(&rendered.histogram));
         let pixels: &[u8] = bytemuck::cast_slice(&img.data);
 
         if pixels.len() / 4 <= PIXELS_INLINE_LIMIT {
@@ -348,7 +859,7 @@ impl DevelopSession {
             return Ok(BinaryPreviewFrame::pack(0, 0, false, &[]));
         }
         let loaded = self.ensure_loaded(image_path)?;
-        let s = parse_settings(settings)?;
+        let (s, bokeh_params) = extract_shape_bokeh_settings(settings)?;
         let edge = max_preview_edge.max(64);
         let mut req = RenderRequest::fit(edge, edge);
         req.quality = if draft { Quality::Draft } else { Quality::Full };
@@ -362,7 +873,12 @@ impl DevelopSession {
             Some(&loaded.cache),
             true,
         );
-        let img = rendered.image;
+        let mut img = rendered.image;
+        if let Some(ref bp) = bokeh_params {
+            let (w, h) = (img.width, img.height);
+            let pixels_mut: &mut [u8] = bytemuck::cast_slice_mut(&mut img.data);
+            apply_shape_bokeh_rgba(pixels_mut, w, h, bp);
+        }
         let pixels: &[u8] = bytemuck::cast_slice(&img.data);
         let hdr = settings
             .get("hdr")
@@ -410,7 +926,7 @@ impl DevelopSession {
         export_target_allowed(in_path, out, fmt.as_str()).map_err(|e| e.to_string())?;
 
         let (src, info) = load_photo(image_path, usize::MAX)?;
-        let s = parse_settings(settings)?;
+        let (s, bokeh_params) = extract_shape_bokeh_settings(settings)?;
         let req = if options.max_long_edge > 0 {
             let edge = options.max_long_edge as usize;
             RenderRequest::fit(edge, edge)
@@ -418,7 +934,12 @@ impl DevelopSession {
             let (nw, nh) = lightcraft_pipeline::native_output_size(src.width, src.height, &s);
             RenderRequest::fit(nw.round().max(1.0) as usize, nh.round().max(1.0) as usize)
         };
-        let img = render(&src, &info, &s, &req).image;
+        let mut img = render(&src, &info, &s, &req).image;
+        if let Some(ref bp) = bokeh_params {
+            let (w, h) = (img.width, img.height);
+            let pixels_mut: &mut [u8] = bytemuck::cast_slice_mut(&mut img.data);
+            apply_shape_bokeh_rgba(pixels_mut, w, h, bp);
+        }
         let enc = EncodeImage::rgba8(&img);
         let meta = EncodeMeta::default();
         let subsampling = if options.quality >= 90 {
@@ -567,7 +1088,7 @@ impl DevelopSession {
                 .clone()
                 .ok_or_else(|| "No photograph loaded in develop session".to_string())?
         };
-        let s = parse_settings(settings)?;
+        let (s, bokeh_params) = extract_shape_bokeh_settings(settings)?;
         let edge = max_preview_edge.clamp(64, 4096);
         let mut req = RenderRequest::fit(edge, edge);
         req.quality = if draft { Quality::Draft } else { Quality::Full };
@@ -581,7 +1102,12 @@ impl DevelopSession {
             Some(&loaded.cache),
             true,
         );
-        let img = rendered.image;
+        let mut img = rendered.image;
+        if let Some(ref bp) = bokeh_params {
+            let (w, h) = (img.width, img.height);
+            let pixels_mut: &mut [u8] = bytemuck::cast_slice_mut(&mut img.data);
+            apply_shape_bokeh_rgba(pixels_mut, w, h, bp);
+        }
         let histogram = histogram_of(&rendered.histogram);
         let pixels: &[u8] = bytemuck::cast_slice(&img.data);
         Ok((img.width, img.height, pixels.to_vec(), histogram))
@@ -630,7 +1156,7 @@ impl DevelopSession {
         let native = native_long_edge(source_bytes, &src);
         info.native_long = Some(native);
 
-        let s = parse_settings(settings)?;
+        let (s, bokeh_params) = extract_shape_bokeh_settings(settings)?;
         let req = if options.max_long_edge > 0 {
             let edge = (options.max_long_edge as usize).clamp(64, 16384);
             RenderRequest::fit(edge, edge)
@@ -639,7 +1165,12 @@ impl DevelopSession {
             RenderRequest::fit(nw.round().max(1.0) as usize, nh.round().max(1.0) as usize)
         };
 
-        let img = render(&src, &info, &s, &req).image;
+        let mut img = render(&src, &info, &s, &req).image;
+        if let Some(ref bp) = bokeh_params {
+            let (w, h) = (img.width, img.height);
+            let pixels_mut: &mut [u8] = bytemuck::cast_slice_mut(&mut img.data);
+            apply_shape_bokeh_rgba(pixels_mut, w, h, bp);
+        }
         let enc = EncodeImage::rgba8(&img);
         let meta = EncodeMeta::default();
         let quality = options.quality.clamp(1, 100);

@@ -45,12 +45,16 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.palette.graphics.Palette
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
+import coil.size.Size
 import com.galleria.android.data.mediastore.MediaStoreRepository
 import com.galleria.android.data.model.ExifInfo
 import com.galleria.android.data.model.PhotoItem
@@ -261,8 +265,17 @@ fun ExhibitionScreen(
                         .padding(18.dp),
                     contentAlignment = Alignment.Center,
                 ) {
+                    val ctx = LocalContext.current
+                    val plateRequest = remember(photo.uriString) {
+                        ImageRequest.Builder(ctx)
+                            .data(photo.uriString)
+                            .size(Size(1920, 1920))
+                            .precision(Precision.INEXACT)
+                            .crossfade(160)
+                            .build()
+                    }
                     AsyncImage(
-                        model = photo.uriString,
+                        model = plateRequest,
                         contentDescription = photo.displayName,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxWidth(),

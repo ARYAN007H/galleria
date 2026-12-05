@@ -523,9 +523,10 @@ export function renderFramedCanvas(
             const leftX = box.photoX;
             const rightX = box.photoX + box.photoW;
             ctx.textAlign = 'left';
-            if (showCam) {
+            const leicaHeadline = (showCam && exif.camera) || exif.title || '';
+            if (leicaHeadline) {
                 ctx.font = `600 ${Math.round(21 * baseScale)}px "Plus Jakarta Sans", sans-serif`;
-                ctx.fillText(exif.camera || 'LEICA M11', leftX, midY - 11 * baseScale);
+                ctx.fillText(leicaHeadline, leftX, midY - 11 * baseScale);
             }
             const subLeft = recipe.customCaption || (showLens ? exif.lens : '') || (showStock ? exif.filmStock || '' : '');
             if (subLeft) {
@@ -558,15 +559,16 @@ export function renderFramedCanvas(
             const leftX = box.photoX;
             const rightX = box.photoX + box.photoW;
             ctx.textAlign = 'left';
-            if (showStock) {
+            if (showStock && exif.filmStock) {
                 ctx.fillStyle = recipe.accentColor;
                 ctx.font = `600 ${Math.round(13 * baseScale)}px "JetBrains Mono", monospace`;
-                ctx.fillText((exif.filmStock || 'CLASSIC CHROME').toUpperCase(), leftX, midY - 13 * baseScale);
+                ctx.fillText(exif.filmStock.toUpperCase(), leftX, midY - 13 * baseScale);
             }
-            if (showCam) {
+            const fujiHeadline = (showCam && exif.camera) || exif.title || '';
+            if (fujiHeadline) {
                 ctx.fillStyle = recipe.inkColor;
                 ctx.font = `600 ${Math.round(19 * baseScale)}px "Plus Jakarta Sans", sans-serif`;
-                ctx.fillText(exif.camera || 'FUJIFILM X-T5', leftX, midY + 11 * baseScale);
+                ctx.fillText(fujiHeadline, leftX, midY + (showStock && exif.filmStock ? 11 : 0) * baseScale);
             }
 
             ctx.textAlign = 'right';

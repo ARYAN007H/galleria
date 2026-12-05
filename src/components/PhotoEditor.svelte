@@ -36,7 +36,9 @@
         type HistogramData,
         type ExportImageOptions,
     } from '../lib/editing/imageProcessor';
-    import { evalMaskWeight } from '../lib/editing/browserEngine';
+    import { evalMaskWeight, type ContentMaskMaps } from '../lib/editing/browserEngine';
+    import { computeSkyMap, computeSubjectSaliencyMap } from '../lib/editing/bokehAndMasks';
+    import { getCachedThumb } from '../lib/thumbLoader';
     import {
         applyClippingOverlay,
         computeLoupeZoom,
@@ -202,6 +204,34 @@
         });
     }
 
+    function isUnmodifiedState(adj: AdjustmentState): boolean {
+        try {
+            return JSON.stringify(toDevelopSettings(adj)) === JSON.stringify(toDevelopSettings(defaultAdjustments));
+        } catch {
+            return false;
+        }
+    }
+
+    function paintInstantThumb(target: Photo, myInit: number): void {
+        const quickSrc = $editedPreviewCache[target.id] || getCachedThumb(target.path);
+        if (!quickSrc || typeof Image === 'undefined') return;
+        const img = new Image();
+        img.onload = () => {
+            if (myInit !== initSeq || !canvasEl || lastRenderedRgba) return;
+            const w = img.naturalWidth;
+            const h = img.naturalHeight;
+            if (w <= 0 || h <= 0) return;
+            canvasEl.width = w;
+            canvasEl.height = h;
+            const ctx = canvasEl.getContext('2d');
+            if (ctx) {
+                ctx.drawImage(img, 0, 0, w, h);
+                isLoading = false;
+            }
+        };
+        img.src = quickSrc;
+    }
+
     async function initForPhoto(target: Photo) {
         const myInit = ++initSeq;
         isLoading = true;
@@ -212,28 +242,31 @@
         previewAdjustments = null;
         showMaskOverlay = false;
         draggingFocus = false;
+        lastRenderedRgba = null;
+        lastRenderedW = 0;
+        lastRenderedH = 0;
         loupe = { zoom: 1, panX: 0, panY: 0 };
         clearHistory();
 
+        // Paint cached thumbnail on frame 0 so Darkroom never shows a multi-second black stall
+        paintInstantThumb(target, myInit);
+
         try {
-            await loadEditorSource(target.path);
+            const [, rawEdit] = await Promise.all([
+                loadEditorSource(target.path),
+                invokeCommand<string | null>('load_edit_params', {
+                    photoPath: target.path,
+                    photoId: target.id,
+                }).catch(() => null),
+            ]);
             if (myInit !== initSeq) return;
 
             let initial = cloneAdjustments(defaultAdjustments);
-            try {
-                const raw = await invokeCommand<string | null>('load_edit_params', {
-                    photoPath: target.path,
-                    photoId: target.id,
-                });
-                if (myInit !== initSeq) return;
-                if (raw) {
-                    const parsed = safeJsonParse<unknown>(raw);
-                    if (parsed && isDevelopSettings(parsed)) {
-                        initial = applyDevelopSettings(parsed);
-                    }
+            if (rawEdit) {
+                const parsed = safeJsonParse<unknown>(rawEdit);
+                if (parsed && isDevelopSettings(parsed)) {
+                    initial = applyDevelopSettings(parsed);
                 }
-            } catch {
-                // Fresh start
             }
 
             if (initialRecipeId) {
@@ -247,17 +280,47 @@
             adjustments = initial;
             initHistory(initial);
 
-            await renderOriginalCanvas(target.path, initial, true);
-            if (myInit !== initSeq) return;
-            if (webglRenderer && origCanvasEl && origCanvasEl.width > 0) {
-                webglRenderer.uploadSource(origCanvasEl);
-            }
-            const ok = await runDevelopRender(false);
-            if (myInit !== initSeq) return;
-            if (!ok) {
-                loadError = true;
+            if (isUnmodifiedState(initial)) {
+                // Single 1600px render populates BOTH origCanvasEl and canvasEl (cuts open time in half!)
+                const origRes = await renderOriginalCanvas(target.path, initial, true);
+                if (myInit !== initSeq) return;
+                if (origRes?.imageData && canvasEl) {
+                    if (webglRenderer && origCanvasEl && origCanvasEl.width > 0) {
+                        webglRenderer.uploadSource(origCanvasEl);
+                    }
+                    lastRenderedW = origRes.imageData.width;
+                    lastRenderedH = origRes.imageData.height;
+                    lastRenderedRgba = new Uint8ClampedArray(origRes.imageData.data);
+                    canvasEl.width = origRes.imageData.width;
+                    canvasEl.height = origRes.imageData.height;
+                    const ctx = canvasEl.getContext('2d');
+                    ctx?.putImageData(origRes.imageData, 0, 0);
+                    if (origRes.histogram) histogram = origRes.histogram;
+                    loadError = false;
+                    isLoading = false;
+                    runHeroEntryAnimation(target.id);
+                } else {
+                    const ok = await runDevelopRender(false);
+                    if (myInit !== initSeq) return;
+                    if (!ok) loadError = true;
+                    else runHeroEntryAnimation(target.id);
+                }
             } else {
-                runHeroEntryAnimation(target.id);
+                // Edited photo: render developed canvas first so the user sees edits immediately
+                const ok = await runDevelopRender(false);
+                if (myInit !== initSeq) return;
+                if (!ok) {
+                    loadError = true;
+                } else {
+                    isLoading = false;
+                    runHeroEntryAnimation(target.id);
+                    // Populate Before/After reference + WebGL source in background
+                    renderOriginalCanvas(target.path, initial, true).then(() => {
+                        if (myInit === initSeq && webglRenderer && origCanvasEl && origCanvasEl.width > 0) {
+                            webglRenderer.uploadSource(origCanvasEl);
+                        }
+                    });
+                }
             }
         } catch (err) {
             if (myInit !== initSeq) return;
@@ -292,6 +355,7 @@
             const ctx = origCanvasEl.getContext('2d');
             ctx?.putImageData(res.imageData, 0, 0);
         }
+        return res;
     }
 
     function renderRubylithCanvas() {
@@ -315,29 +379,55 @@
             rubylithCanvasEl.height = h;
         }
 
-        // Downsample source RGBA only when needed for lum/color range masks
+        // Downsample source RGBA when needed for lum/color range or content-aware smart masks
         let sampleRgba: Uint8ClampedArray | undefined;
+        let rubylithMaps: ContentMaskMaps | undefined;
+        const needsSmartContent =
+            selectedMask.type === 'ai_subject' ||
+            selectedMask.type === 'ai_background' ||
+            selectedMask.type === 'ai_sky';
         if (
-            (selectedMask.type === 'luminance_range' || selectedMask.type === 'color_range') &&
+            (selectedMask.type === 'luminance_range' ||
+                selectedMask.type === 'color_range' ||
+                needsSmartContent) &&
             lastRenderedRgba &&
             lastRenderedW > 0
         ) {
-            sampleRgba = new Uint8ClampedArray(w * h * 4);
-            for (let y = 0; y < h; y++) {
-                const sy = Math.min(lastRenderedH - 1, Math.floor((y / h) * lastRenderedH));
-                for (let x = 0; x < w; x++) {
-                    const sx = Math.min(lastRenderedW - 1, Math.floor((x / w) * lastRenderedW));
-                    const srcIdx = (sy * lastRenderedW + sx) * 4;
-                    const dstIdx = (y * w + x) * 4;
-                    sampleRgba[dstIdx] = lastRenderedRgba[srcIdx];
-                    sampleRgba[dstIdx + 1] = lastRenderedRgba[srcIdx + 1];
-                    sampleRgba[dstIdx + 2] = lastRenderedRgba[srcIdx + 2];
-                    sampleRgba[dstIdx + 3] = 255;
+            if (selectedMask.type === 'luminance_range' || selectedMask.type === 'color_range') {
+                sampleRgba = new Uint8ClampedArray(w * h * 4);
+                for (let y = 0; y < h; y++) {
+                    const sy = Math.min(lastRenderedH - 1, Math.floor((y / h) * lastRenderedH));
+                    for (let x = 0; x < w; x++) {
+                        const sx = Math.min(lastRenderedW - 1, Math.floor((x / w) * lastRenderedW));
+                        const srcIdx = (sy * lastRenderedW + sx) * 4;
+                        const dstIdx = (y * w + x) * 4;
+                        sampleRgba[dstIdx] = lastRenderedRgba[srcIdx];
+                        sampleRgba[dstIdx + 1] = lastRenderedRgba[srcIdx + 1];
+                        sampleRgba[dstIdx + 2] = lastRenderedRgba[srcIdx + 2];
+                        sampleRgba[dstIdx + 3] = 255;
+                    }
                 }
+            }
+            if (needsSmartContent) {
+                rubylithMaps = {
+                    subject:
+                        selectedMask.type === 'ai_subject' || selectedMask.type === 'ai_background'
+                            ? computeSubjectSaliencyMap(lastRenderedRgba, lastRenderedW, lastRenderedH)
+                            : undefined,
+                    sky:
+                        selectedMask.type === 'ai_sky'
+                            ? computeSkyMap(lastRenderedRgba, lastRenderedW, lastRenderedH)
+                            : undefined,
+                };
             }
         }
 
-        const overlay = buildRubylithOverlay(w, h, selectedMask, evalMaskWeight, sampleRgba);
+        const evalWithMaps = rubylithMaps
+            ? (m: MaskLayer, u: number, v: number, lum: number, hue: number) =>
+                  evalMaskWeight(m, u, v, lum, hue, rubylithMaps)
+            : evalMaskWeight;
+
+        const overlay = buildRubylithOverlay(w, h, selectedMask, evalWithMaps, sampleRgba);
         ctx.putImageData(new ImageData(new Uint8ClampedArray(overlay), w, h), 0, 0);
     }
 
@@ -957,6 +1047,11 @@
         window.removeEventListener('pointerup', handleCanvasPointerUp);
         if (maskScrubRaf) cancelAnimationFrame(maskScrubRaf);
         webglRenderer?.dispose();
+        webglRenderer = null;
+        lastRenderedRgba = null;
+        if (canvasEl) { canvasEl.width = 0; canvasEl.height = 0; }
+        if (origCanvasEl) { origCanvasEl.width = 0; origCanvasEl.height = 0; }
+        if (rubylithCanvasEl) { rubylithCanvasEl.width = 0; rubylithCanvasEl.height = 0; }
         unloadEditorSource();
     });
 

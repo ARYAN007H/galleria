@@ -60,9 +60,9 @@ let pendingRequest: {
 
 let requestVersion = 0;
 
-// Cached decoded HTMLImageElement for instant JS fallback rendering (blob:, data:, or Tauri fallback)
+// Cached decoded HTMLImageElement for instant JS fallback rendering (bounded to 4 to keep desktop RAM low)
 const fallbackImageCache = new Map<string, HTMLImageElement>();
-const FALLBACK_CACHE_MAX = 12;
+const FALLBACK_CACHE_MAX = 4;
 
 function loadHtmlImageForFallback(rawPath: string): Promise<HTMLImageElement | null> {
     if (typeof document === 'undefined' || !rawPath) return Promise.resolve(null);
@@ -163,6 +163,7 @@ export async function loadEditorSource(imagePath: string): Promise<LoadSourceRes
 }
 
 export async function unloadEditorSource(): Promise<void> {
+    fallbackImageCache.clear();
     try {
         await invokeCommand('unload_editor_source');
     } catch (err) {
@@ -284,7 +285,10 @@ async function loadPreviewFile(previewPath: string): Promise<ImageData | null> {
                     const ctx = canvas.getContext('2d');
                     if (!ctx) return resolve(null);
                     ctx.drawImage(img, 0, 0);
-                    resolve(ctx.getImageData(0, 0, canvas.width, canvas.height));
+                    const data = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                    canvas.width = 0;
+                    canvas.height = 0;
+                    resolve(data);
                 } catch {
                     resolve(null);
                 }

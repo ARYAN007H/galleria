@@ -33,9 +33,9 @@
     $: activeMaskIndex = adjustments.masks.findIndex((m) => m.id === selectedMaskId);
 
     const MASK_CREATORS: Array<{ type: MaskType; label: string; icon: typeof Sparkles }> = [
-        { type: 'ai_subject', label: 'AI Subject', icon: Sparkles },
-        { type: 'ai_sky', label: 'AI Sky', icon: Sparkles },
-        { type: 'ai_background', label: 'AI Background', icon: Sparkles },
+        { type: 'ai_subject', label: 'Auto Subject', icon: Sparkles },
+        { type: 'ai_sky', label: 'Auto Sky', icon: Sparkles },
+        { type: 'ai_background', label: 'Background', icon: Sparkles },
         { type: 'brush', label: 'Brush', icon: Paintbrush },
         { type: 'linear_gradient', label: 'Linear', icon: Minus },
         { type: 'radial_gradient', label: 'Radial', icon: Circle },
@@ -290,7 +290,7 @@
         </div>
     {:else}
         <p class="py-3 text-center text-[11px]" style="color: var(--text-tertiary);">
-            Choose an AI, Brush, Gradient, or Range mask above to sculpt local tone and color.
+            Choose a Smart, Brush, Gradient, or Range mask above to sculpt local tone and color.
         </p>
     {/if}
 </div>

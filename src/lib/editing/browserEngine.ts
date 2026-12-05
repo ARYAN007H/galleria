@@ -5,6 +5,18 @@
 
 import type { AdjustmentState, MaskLayer, ToneCurvePoint } from './adjustments';
 import { applyDevelopSettings, type DevelopSettings } from './developSettings';
+import {
+    applyShapeBokeh,
+    computeSkyMap,
+    computeSubjectSaliencyMap,
+    sampleMaskGrid,
+    type SpatialMaskGrid,
+} from './bokehAndMasks';
+
+export interface ContentMaskMaps {
+    subject?: SpatialMaskGrid;
+    sky?: SpatialMaskGrid;
+}
 
 export interface RenderedFrame {
     rgba: Uint8ClampedArray;
@@ -96,7 +108,14 @@ function hueDistanceDeg(a: number, b: number): number {
 
 const BAND_CENTERS = [0, 30, 60, 120, 180, 235, 280, 325];
 
-export function evalMaskWeight(mask: MaskLayer, u: number, v: number, lum: number, hue: number): number {
+export function evalMaskWeight(
+    mask: MaskLayer,
+    u: number,
+    v: number,
+    lum: number,
+    hue: number,
+    contentMaps?: ContentMaskMaps,
+): number {
     let w = 0;
     switch (mask.type) {
         case 'linear_gradient': {
@@ -152,22 +171,32 @@ export function evalMaskWeight(mask: MaskLayer, u: number, v: number, lum: numbe
             break;
         }
         case 'ai_sky': {
-            // Heuristic photographic sky detector: upper hemisphere + cool/bright tones
-            const posBias = clamp01(1 - (v - 0.1) / 0.55);
-            const skyHue = hueDistanceDeg(hue, 210) < 65 ? 1 : 0.45;
-            const bright = clamp01((lum - 0.25) * 1.8);
-            w = clamp01(posBias * (0.55 * bright + 0.45 * skyHue));
+            if (contentMaps?.sky) {
+                w = sampleMaskGrid(contentMaps.sky, u, v);
+            } else {
+                const posBias = clamp01(1 - (v - 0.1) / 0.55);
+                const skyHue = hueDistanceDeg(hue, 210) < 65 ? 1 : 0.45;
+                const bright = clamp01((lum - 0.25) * 1.8);
+                w = clamp01(posBias * (0.55 * bright + 0.45 * skyHue));
+            }
             break;
         }
         case 'ai_subject': {
-            // Center-weighted subject heuristic with soft elliptical falloff
-            const d = Math.hypot((u - 0.5) / 0.34, (v - 0.48) / 0.40);
-            w = clamp01(1 - (d - 0.55) / 0.6);
+            if (contentMaps?.subject) {
+                w = sampleMaskGrid(contentMaps.subject, u, v);
+            } else {
+                const d = Math.hypot((u - 0.5) / 0.34, (v - 0.48) / 0.40);
+                w = clamp01(1 - (d - 0.55) / 0.6);
+            }
             break;
         }
         case 'ai_background': {
-            const d = Math.hypot((u - 0.5) / 0.34, (v - 0.48) / 0.40);
-            w = 1 - clamp01(1 - (d - 0.55) / 0.6);
+            if (contentMaps?.subject) {
+                w = 1 - sampleMaskGrid(contentMaps.subject, u, v);
+            } else {
+                const d = Math.hypot((u - 0.5) / 0.34, (v - 0.48) / 0.40);
+                w = 1 - clamp01(1 - (d - 0.55) / 0.6);
+            }
             break;
         }
     }
@@ -235,10 +264,12 @@ export function renderBrowserDevelop(
     const aspectStretch = 1 + (adj.geomAspect ?? 0) * 0.0025;
     const uprightTilt = (adj.geomVertical ?? 0) * 0.0018;
     const uprightHoriz = (adj.geomHorizontal ?? 0) * 0.0018;
+    // Automatically inscribe image slightly when perspective skew is applied so corners never clip black
+    const keystoneZoom = 1 + (Math.abs(uprightTilt) + Math.abs(uprightHoriz)) * 0.9;
 
     ctx.scale(
-        (adj.flipH ? -1 : 1) * geomScale * aspectStretch,
-        (adj.flipV ? -1 : 1) * geomScale,
+        (adj.flipH ? -1 : 1) * geomScale * aspectStretch * keystoneZoom,
+        (adj.flipV ? -1 : 1) * geomScale * keystoneZoom,
     );
     if (uprightTilt !== 0 || uprightHoriz !== 0) {
         ctx.transform(1, uprightHoriz, uprightTilt, 1, 0, 0);
@@ -285,23 +316,37 @@ export function renderBrowserDevelop(
         }
     }
 
-    // 4. Optional Lens Blur depth-bokeh pre-pass (cached blurred buffer blended by focus map)
-    let blurredData: Uint8ClampedArray | null = null;
-    if (adj.lensBlurEnabled && adj.lensBlurAmount > 0) {
-        const blurCanvas = document.createElement('canvas');
-        blurCanvas.width = outW;
-        blurCanvas.height = outH;
-        const bCtx = blurCanvas.getContext('2d', { willReadFrequently: true });
-        if (bCtx) {
-            const pxRadius = Math.max(1, (adj.lensBlurAmount / 100) * (draft ? 8 : 16));
-            bCtx.filter = `blur(${pxRadius.toFixed(1)}px)`;
-            bCtx.drawImage(workCanvas, 0, 0);
-            blurredData = bCtx.getImageData(0, 0, outW, outH).data;
-        }
-    }
-
     const imgData = ctx.getImageData(0, 0, outW, outH);
     const data = imgData.data;
+    // Immediately release backing canvas texture to keep GPU/RAM footprint minimal
+    workCanvas.width = 0;
+    workCanvas.height = 0;
+
+    // 4. Content-aware saliency Subject & Sky maps (computed once when needed)
+    const activeMasks = adj.masks.filter((m) => m.active);
+    const needsSubjectMap =
+        (adj.lensBlurEnabled && !!adj.lensBlurAiFocus) ||
+        activeMasks.some((m) => m.type === 'ai_subject' || m.type === 'ai_background');
+    const needsSkyMap = activeMasks.some((m) => m.type === 'ai_sky');
+    const contentMaps: ContentMaskMaps = {
+        subject: needsSubjectMap ? computeSubjectSaliencyMap(data, outW, outH) : undefined,
+        sky: needsSkyMap ? computeSkyMap(data, outW, outH) : undefined,
+    };
+
+    // 5. Optical 5-shape Aperture Lens Blur (circle / bubble / pentagon / ring / catseye)
+    if (adj.lensBlurEnabled && (adj.lensBlurAmount > 0 || adj.lensBlurVisualizeDepth)) {
+        applyShapeBokeh(data, outW, outH, {
+            amount: adj.lensBlurAmount,
+            bokehBoost: adj.lensBlurBokehBoost ?? 0,
+            bokehShape: adj.lensBlurBokehShape ?? 'circle',
+            focusX: adj.lensBlurFocusX ?? 0.5,
+            focusY: adj.lensBlurFocusY ?? 0.45,
+            focalRange: adj.lensBlurFocalRange ?? 30,
+            autoSubjectFocus: !!adj.lensBlurAiFocus,
+            visualizeDepth: !!adj.lensBlurVisualizeDepth,
+            subjectMap: contentMaps.subject,
+        });
+    }
 
     // Precompute LUTs & coefficients
     const lutMaster = buildCurveLUT(adj.toneCurveRgb);
@@ -350,15 +395,10 @@ export function renderBrowserDevelop(
 
     const hasHsl = adj.hsl.some((h) => h.hue !== 0 || h.saturation !== 0 || h.luminance !== 0);
     const hasPointColor = adj.pointColors.some((p) => p.enabled && (p.hueShift !== 0 || p.satShift !== 0 || p.lumShift !== 0));
-    const activeMasks = adj.masks.filter((m) => m.active);
     const hasVignette = adj.vignetteAmount !== 0;
     const hasGrain = adj.grainAmount > 0;
     const grainStep = Math.max(1, Math.round(adj.grainSize / 20));
     const grainStrength = (adj.grainAmount / 100) * (adj.grainVersion === 4 ? 0.16 : 0.12);
-    const bokehBoost = (adj.lensBlurBokehBoost ?? 0) / 100;
-    const focalRange = Math.max(0.08, (adj.lensBlurFocalRange ?? 30) / 100);
-    const focusX = adj.lensBlurFocusX ?? 0.5;
-    const focusY = adj.lensBlurFocusY ?? 0.45;
 
     for (let y = 0; y < outH; y++) {
         const v = y / outH;
@@ -369,29 +409,6 @@ export function renderBrowserDevelop(
             let r = data[idx] / 255;
             let g = data[idx + 1] / 255;
             let b = data[idx + 2] / 255;
-
-            // Lens Blur bokeh blend (depth-from-focus approximation)
-            if (blurredData) {
-                const dist = Math.hypot((u - focusX) * 1.1, (v - focusY) * 1.35);
-                const blurMask = clamp01((dist - focalRange * 0.55) / (0.45 + focalRange * 0.35));
-                if (blurMask > 0.005) {
-                    let br = blurredData[idx] / 255;
-                    let bg = blurredData[idx + 1] / 255;
-                    let bb = blurredData[idx + 2] / 255;
-                    if (bokehBoost > 0) {
-                        const blum = 0.2126 * br + 0.7152 * bg + 0.0722 * bb;
-                        if (blum > 0.65) {
-                            const lift = (blum - 0.65) * bokehBoost * 0.85;
-                            br += lift;
-                            bg += lift;
-                            bb += lift;
-                        }
-                    }
-                    r = r + (br - r) * blurMask;
-                    g = g + (bg - g) * blurMask;
-                    b = b + (bb - b) * blurMask;
-                }
-            }
 
             // White balance + exposure
             r *= wbR * expMult;
@@ -455,7 +472,7 @@ export function renderBrowserDevelop(
                 let prevCoverage = 0;
                 for (let mi = 0; mi < activeMasks.length; mi++) {
                     const m = activeMasks[mi];
-                    const rawW = evalMaskWeight(m, u, v, ml, mh);
+                    const rawW = evalMaskWeight(m, u, v, ml, mh, contentMaps);
                     let w = rawW;
                     if (mi > 0 && m.blendOp === 'subtract') {
                         w = Math.max(0, prevCoverage - rawW);

@@ -410,8 +410,8 @@ private fun GalleriaRoot(
         // Smooth Slide-Up Mobile LightCraft v0.21 Darkroom overlay
         AnimatedVisibility(
             visible = darkroomUri != null,
-            enter = fadeIn(tween(220)) + slideInVertically(tween(250)) { it / 14 },
-            exit = fadeOut(tween(170)) + slideOutVertically(tween(180)) { it / 14 },
+            enter = fadeIn(tween(200)) + slideInVertically(tween(220)) { it / 16 },
+            exit = fadeOut(tween(150)),
         ) {
             val activeDarkroomUri = darkroomUri ?: lastDarkroomUri
             if (activeDarkroomUri != null) {

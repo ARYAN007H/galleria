@@ -692,9 +692,9 @@ fun MaskStudioOverlay(
 
         val badgeText = when (kind) {
             "brush" -> if (brushErase) "ERASE BRUSH · DRAG TO ERASE" else "PAINT BRUSH · DRAG TO PAINT"
-            "ai_subject" -> "AI SUBJECT MASK ACTIVE"
-            "ai_sky" -> "AI SKY MASK ACTIVE"
-            "ai_background" -> "AI BACKGROUND MASK ACTIVE"
+            "ai_subject" -> "SUBJECT MASK ACTIVE"
+            "ai_sky" -> "SKY MASK ACTIVE"
+            "ai_background" -> "BACKGROUND MASK ACTIVE"
             "luminance_range" -> "LUMINANCE RANGE ${shape.min?.roundToInt() ?: 20}–${shape.max?.roundToInt() ?: 80}%"
             "color_range" -> "COLOR RANGE HUE ${shape.hue?.roundToInt() ?: 210}°"
             else -> null
@@ -702,8 +702,8 @@ fun MaskStudioOverlay(
         if (badgeText != null) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 8.dp)
+                    .align(Alignment.TopStart)
+                    .padding(start = 10.dp, top = 10.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(Color.Black.copy(alpha = 0.72f))
                     .border(1.dp, tokens.accent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
@@ -871,15 +871,15 @@ fun LensBlurFocusOverlay(
 
         Box(
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 8.dp)
+                .align(Alignment.TopStart)
+                .padding(start = 10.dp, top = 10.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(Color.Black.copy(alpha = 0.72f))
                 .border(1.dp, tokens.accent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
                 .padding(horizontal = 10.dp, vertical = 4.dp),
         ) {
             Text(
-                text = if (aiFocus) "AI FOCUS · TAP PHOTO TO RE-FOCUS" else "POINT FOCUS · TAP OR DRAG RETICLE",
+                text = if (aiFocus) "AUTO FOCUS · TAP PHOTO TO RE-FOCUS" else "POINT FOCUS · TAP OR DRAG RETICLE",
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontFamily = GalleriaMonoFont,
                     fontSize = 10.sp,

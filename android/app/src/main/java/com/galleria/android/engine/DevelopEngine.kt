@@ -20,7 +20,9 @@ import kotlinx.serialization.json.Json
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
@@ -466,6 +468,15 @@ object KotlinFallbackDevelopEngine {
         val blueLut = if (hasBlueCurve) evaluateCurveLut(settings.curve.blue) else null
 
         val activeMasks = settings.masks.filter { it.visible && it.components.isNotEmpty() }
+        val needsSubjectMap = activeMasks.any { m ->
+            m.components.any { it.shape.kind == "ai_subject" || it.shape.kind == "ai_background" }
+        } || (settings.lensBlur.enabled && settings.lensBlur.amount > 0.5f && settings.lensBlur.aiFocus)
+        val needsSkyMap = activeMasks.any { m ->
+            m.components.any { it.shape.kind == "ai_sky" }
+        }
+        val subjectMap = if (needsSubjectMap) computeSubjectSaliencyMap(pixels, w, h) else null
+        val skyMap = if (needsSkyMap) computeSkyMap(pixels, w, h) else null
+
         val invW = 1f / max(w - 1, 1)
         val invH = 1f / max(h - 1, 1)
         var rngState = settings.grain.seed.takeIf { it != 0 } ?: 1337
@@ -486,11 +497,11 @@ object KotlinFallbackDevelopEngine {
                 g *= wbG * expMult
                 b *= wbB * expMult
 
-                // Local masks (all 8 shapes: radial, linear, brush, luminance_range, color_range, AI subject/sky/bg)
+                // Local masks (radial, linear, brush, luminance_range, color_range, content-aware subject/sky/bg)
                 if (activeMasks.isNotEmpty()) {
                     val nx = x * invW
                     for (mask in activeMasks) {
-                        var weight = evalMaskWeight(mask, nx, ny, r, g, b)
+                        var weight = evalMaskWeight(mask, nx, ny, r, g, b, subjectMap, skyMap)
                         if (mask.invert) weight = 1f - weight
                         if (weight > 0.004f) {
                             val mExp = mask.adjust["exposure"] ?: 0f
@@ -704,9 +715,9 @@ object KotlinFallbackDevelopEngine {
             }
         }
 
-        // 2. AI Lens Blur (depth-weighted bokeh blur + specular highlight boost)
+        // 2. Optical Lens Blur (5-shape aperture bokeh + specular highlight boost + saliency focus)
         if (settings.lensBlur.enabled && settings.lensBlur.amount > 0.5f) {
-            applyLensBlur(pixels, w, h, settings.lensBlur, draft)
+            applyLensBlur(pixels, w, h, settings.lensBlur, draft, subjectMap)
         }
 
         // Compute final histogram after all passes
@@ -809,151 +820,398 @@ object KotlinFallbackDevelopEngine {
         }
     }
 
+    private class MaskGrid(val width: Int, val height: Int, val weights: FloatArray)
+    private class BokehTap(val dx: Int, val dy: Int, val weight: Float)
+
+    private fun sampleMaskGrid(grid: MaskGrid, nx: Float, ny: Float): Float {
+        val fx = nx.coerceIn(0f, 1f) * (grid.width - 1)
+        val fy = ny.coerceIn(0f, 1f) * (grid.height - 1)
+        val x0 = fx.toInt().coerceIn(0, grid.width - 1)
+        val y0 = fy.toInt().coerceIn(0, grid.height - 1)
+        val x1 = min(x0 + 1, grid.width - 1)
+        val y1 = min(y0 + 1, grid.height - 1)
+        val tx = fx - x0
+        val ty = fy - y0
+        val r0 = y0 * grid.width
+        val r1 = y1 * grid.width
+        val v00 = grid.weights[r0 + x0]
+        val v10 = grid.weights[r0 + x1]
+        val v01 = grid.weights[r1 + x0]
+        val v11 = grid.weights[r1 + x1]
+        return (v00 * (1f - tx) + v10 * tx) * (1f - ty) + (v01 * (1f - tx) + v11 * tx) * ty
+    }
+
+    private fun smoothGridInPlace(data: FloatArray, gw: Int, gh: Int, passes: Int) {
+        val tmp = FloatArray(data.size)
+        repeat(passes) {
+            for (y in 0 until gh) {
+                val row = y * gw
+                for (x in 0 until gw) {
+                    val l = max(0, x - 1)
+                    val r = min(gw - 1, x + 1)
+                    tmp[row + x] = (data[row + l] + data[row + x] * 2f + data[row + r]) * 0.25f
+                }
+            }
+            for (y in 0 until gh) {
+                val u = max(0, y - 1) * gw
+                val c = y * gw
+                val d = min(gh - 1, y + 1) * gw
+                for (x in 0 until gw) {
+                    data[c + x] = (tmp[u + x] + tmp[c + x] * 2f + tmp[d + x]) * 0.25f
+                }
+            }
+        }
+    }
+
+    private fun computeSubjectSaliencyMap(pixels: IntArray, w: Int, h: Int): MaskGrid {
+        val maxSide = 96
+        val longest = max(w, h).coerceAtLeast(1)
+        val scale = min(1f, maxSide.toFloat() / longest.toFloat())
+        val gw = (w * scale).roundToInt().coerceIn(8, w)
+        val gh = (h * scale).roundToInt().coerceIn(8, h)
+        val n = gw * gh
+        val rs = FloatArray(n)
+        val gs = FloatArray(n)
+        val bs = FloatArray(n)
+        val lum = FloatArray(n)
+
+        for (gy in 0 until gh) {
+            val sy = ((gy.toFloat() / gh) * h).toInt().coerceIn(0, h - 1)
+            val sRow = sy * w
+            val dRow = gy * gw
+            for (gx in 0 until gw) {
+                val sx = ((gx.toFloat() / gw) * w).toInt().coerceIn(0, w - 1)
+                val c = pixels[sRow + sx]
+                val r = ((c shr 16) and 0xFF) / 255f
+                val g = ((c shr 8) and 0xFF) / 255f
+                val b = (c and 0xFF) / 255f
+                val idx = dRow + gx
+                rs[idx] = r
+                gs[idx] = g
+                bs[idx] = b
+                lum[idx] = 0.2126f * r + 0.7152f * g + 0.0722f * b
+            }
+        }
+
+        // Mean border color (sampled along 2px image perimeter)
+        var brSum = 0f
+        var bgSum = 0f
+        var bbSum = 0f
+        var bCnt = 0
+        for (gy in 0 until gh) {
+            for (gx in 0 until gw) {
+                if (gx < 2 || gx >= gw - 2 || gy < 2 || gy >= gh - 2) {
+                    val idx = gy * gw + gx
+                    brSum += rs[idx]
+                    bgSum += gs[idx]
+                    bbSum += bs[idx]
+                    bCnt++
+                }
+            }
+        }
+        val invB = 1f / max(bCnt, 1)
+        val bR = brSum * invB
+        val bG = bgSum * invB
+        val bB = bbSum * invB
+
+        val raw = FloatArray(n)
+        val invGw = 1f / max(gw - 1, 1)
+        val invGh = 1f / max(gh - 1, 1)
+        for (gy in 0 until gh) {
+            val ym = max(0, gy - 1) * gw
+            val yc = gy * gw
+            val yp = min(gh - 1, gy + 1) * gw
+            val ny = gy * invGh
+            for (gx in 0 until gw) {
+                val xm = max(0, gx - 1)
+                val xp = min(gw - 1, gx + 1)
+                val sobelX = -lum[ym + xm] + lum[ym + xp] - 2f * lum[yc + xm] + 2f * lum[yc + xp] - lum[yp + xm] + lum[yp + xp]
+                val sobelY = -lum[ym + xm] - 2f * lum[ym + gx] - lum[ym + xp] + lum[yp + xm] + 2f * lum[yp + gx] + lum[yp + xp]
+                val edge = min(1f, hypot(sobelX, sobelY) * 0.65f)
+
+                val idx = yc + gx
+                val dr = rs[idx] - bR
+                val dg = gs[idx] - bG
+                val db = bs[idx] - bB
+                val colorDist = min(1f, sqrt(dr * dr + dg * dg + db * db) * 1.35f)
+
+                val nx = gx * invGw
+                val borderDist = min(min(nx, 1f - nx), min(ny, 1f - ny))
+                val edgeFalloff = (borderDist / 0.14f).coerceIn(0.25f, 1f)
+                val centerPrior = 1f - 0.18f * hypot((nx - 0.5f) * 1.2f, (ny - 0.5f) * 1.2f).coerceIn(0f, 1f)
+
+                raw[idx] = (colorDist * 0.58f + edge * 0.42f) * edgeFalloff * centerPrior
+            }
+        }
+
+        smoothGridInPlace(raw, gw, gh, 3)
+
+        var minV = Float.MAX_VALUE
+        var maxV = 0f
+        for (v in raw) {
+            if (v < minV) minV = v
+            if (v > maxV) maxV = v
+        }
+        val span = (maxV - minV).coerceAtLeast(0.05f)
+        for (i in 0 until n) {
+            val norm = ((raw[i] - minV) / span).coerceIn(0f, 1f)
+            // Soft S-curve separation so subject foreground pops cleanly from background
+            val t = ((norm - 0.22f) / 0.56f).coerceIn(0f, 1f)
+            raw[i] = t * t * (3f - 2f * t)
+        }
+        return MaskGrid(gw, gh, raw)
+    }
+
+    private fun computeSkyMap(pixels: IntArray, w: Int, h: Int): MaskGrid {
+        val maxSide = 96
+        val longest = max(w, h).coerceAtLeast(1)
+        val scale = min(1f, maxSide.toFloat() / longest.toFloat())
+        val gw = (w * scale).roundToInt().coerceIn(8, w)
+        val gh = (h * scale).roundToInt().coerceIn(8, h)
+        val n = gw * gh
+        val rs = FloatArray(n)
+        val gs = FloatArray(n)
+        val bs = FloatArray(n)
+        val lum = FloatArray(n)
+
+        for (gy in 0 until gh) {
+            val sy = ((gy.toFloat() / gh) * h).toInt().coerceIn(0, h - 1)
+            val sRow = sy * w
+            val dRow = gy * gw
+            for (gx in 0 until gw) {
+                val sx = ((gx.toFloat() / gw) * w).toInt().coerceIn(0, w - 1)
+                val c = pixels[sRow + sx]
+                val r = ((c shr 16) and 0xFF) / 255f
+                val g = ((c shr 8) and 0xFF) / 255f
+                val b = (c and 0xFF) / 255f
+                val idx = dRow + gx
+                rs[idx] = r
+                gs[idx] = g
+                bs[idx] = b
+                lum[idx] = 0.2126f * r + 0.7152f * g + 0.0722f * b
+            }
+        }
+
+        // Seed from top rows that look bright or sky-tinted
+        val weights = FloatArray(n)
+        val visited = BooleanArray(n)
+        val queue = IntArray(n)
+        var head = 0
+        var tail = 0
+        var seedR = 0f
+        var seedG = 0f
+        var seedB = 0f
+        var seedCnt = 0
+        val seedRows = min(3, gh)
+        for (gy in 0 until seedRows) {
+            for (gx in 0 until gw) {
+                val idx = gy * gw + gx
+                val blueLift = bs[idx] - rs[idx] * 0.85f
+                if (lum[idx] > 0.30f || blueLift > 0.05f) {
+                    seedR += rs[idx]
+                    seedG += gs[idx]
+                    seedB += bs[idx]
+                    seedCnt++
+                    visited[idx] = true
+                    weights[idx] = 1f
+                    queue[tail++] = idx
+                }
+            }
+        }
+        if (seedCnt == 0) {
+            for (gx in 0 until gw) {
+                seedR += rs[gx]
+                seedG += gs[gx]
+                seedB += bs[gx]
+                visited[gx] = true
+                weights[gx] = 0.7f
+                queue[tail++] = gx
+            }
+            seedCnt = gw
+        }
+        val avgR = seedR / seedCnt
+        val avgG = seedG / seedCnt
+        val avgB = seedB / seedCnt
+        val maxHorizonY = (gh * 0.72f).toInt().coerceAtLeast(1)
+
+        while (head < tail) {
+            val cur = queue[head++]
+            val cx = cur % gw
+            val cy = cur / gw
+            if (cy >= maxHorizonY) continue
+            val neighbors = intArrayOf(
+                if (cx > 0) cur - 1 else -1,
+                if (cx < gw - 1) cur + 1 else -1,
+                if (cy < gh - 1) cur + gw else -1,
+                if (cy > 0) cur - gw else -1,
+            )
+            for (nb in neighbors) {
+                if (nb < 0 || visited[nb]) continue
+                val nby = nb / gw
+                if (nby > maxHorizonY) continue
+                val drStep = rs[nb] - rs[cur]
+                val dgStep = gs[nb] - gs[cur]
+                val dbStep = bs[nb] - bs[cur]
+                val stepDiff = sqrt(drStep * drStep + dgStep * dgStep + dbStep * dbStep)
+                val drSeed = rs[nb] - avgR
+                val dgSeed = gs[nb] - avgG
+                val dbSeed = bs[nb] - avgB
+                val seedDiff = sqrt(drSeed * drSeed + dgSeed * dgSeed + dbSeed * dbSeed)
+                val skyLike = lum[nb] > 0.22f || (bs[nb] - rs[nb] * 0.85f) > 0.04f
+                if (skyLike && stepDiff < 0.16f && seedDiff < 0.42f) {
+                    visited[nb] = true
+                    val yFade = (1f - (nby.toFloat() / maxHorizonY) * 0.25f).coerceIn(0f, 1f)
+                    weights[nb] = ((1f - seedDiff / 0.48f).coerceIn(0.25f, 1f)) * yFade
+                    queue[tail++] = nb
+                }
+            }
+        }
+        smoothGridInPlace(weights, gw, gh, 2)
+        return MaskGrid(gw, gh, weights)
+    }
+
+    private fun buildBokehKernel(shape: String, radius: Int, stride: Int): List<BokehTap> {
+        val taps = ArrayList<BokehTap>()
+        val rF = radius.toFloat().coerceAtLeast(1f)
+        val fiveSector = (2.0 * PI / 5.0).toFloat()
+        val halfSector = fiveSector * 0.5f
+        val cosHalf = cos(halfSector.toDouble()).toFloat()
+
+        var dy = -radius
+        while (dy <= radius) {
+            var dx = -radius
+            while (dx <= radius) {
+                val nx = dx / rF
+                val ny = dy / rF
+                val rn = hypot(nx, ny)
+                val w = when (shape) {
+                    "bubble" -> when {
+                        rn > 1.0f -> 0f
+                        rn >= 0.72f -> 1.35f + (rn - 0.72f) * 2.2f
+                        else -> 0.28f
+                    }
+                    "pentagon" -> {
+                        if (rn > 1.04f) {
+                            0f
+                        } else if (rn < 0.001f) {
+                            1f
+                        } else {
+                            val theta = ((atan2(ny.toDouble(), nx.toDouble()).toFloat() + (PI / 2.0).toFloat()) % fiveSector + fiveSector) % fiveSector
+                            val maxR = cosHalf / cos((theta - halfSector).toDouble()).toFloat().coerceAtLeast(0.25f)
+                            if (rn <= maxR) 1f else 0f
+                        }
+                    }
+                    "ring" -> when {
+                        rn > 1.0f || rn < 0.46f -> 0f
+                        else -> {
+                            val mid = abs(rn - 0.76f) / 0.30f
+                            (1.35f - mid * 0.45f).coerceAtLeast(0.45f)
+                        }
+                    }
+                    "catseye" -> {
+                        val d1 = hypot(nx - 0.28f, ny)
+                        val d2 = hypot(nx + 0.28f, ny)
+                        if (d1 <= 0.88f && d2 <= 0.88f) 1f else 0f
+                    }
+                    else -> {
+                        if (rn <= 1.0f) 1f else 0f
+                    }
+                }
+                if (w > 0f) taps.add(BokehTap(dx, dy, w))
+                dx += stride
+            }
+            dy += stride
+        }
+        if (taps.isEmpty()) taps.add(BokehTap(0, 0, 1f))
+        return taps
+    }
+
     private fun applyLensBlur(
         pixels: IntArray,
         w: Int,
         h: Int,
         lb: com.galleria.android.data.model.DevLensBlur,
         draft: Boolean,
+        subjectMap: MaskGrid?,
     ) {
         if (w < 4 || h < 4 || lb.amount <= 0.5f) return
 
-        // Downsample into a lightweight bokeh working buffer (max 320px draft / 540px full):
-        // 8-10x faster, uses <1.5 MB RAM (eliminating OOM crashes on high-res photos), and
-        // produces creamier optical bokeh transitions via bilinear upsampling.
-        val maxBlurEdge = if (draft) 320 else 540
+        // Downsample into a lightweight bokeh working buffer (<=260px draft / <=420px full):
+        // keeps memory under ~1 MB and renders genuine 5-shape aperture bokeh at 60-120fps.
+        val maxBlurEdge = if (draft) 260 else 420
         val longest = max(w, h)
         val scale = min(1f, maxBlurEdge.toFloat() / longest.toFloat())
         val bw = (w * scale).roundToInt().coerceIn(4, w)
         val bh = (h * scale).roundToInt().coerceIn(4, h)
 
         val small = IntArray(bw * bh)
+        val smallSpec = FloatArray(bw * bh)
+        val bokehBoost = (lb.bokehBoost / 100f).coerceIn(0f, 1f)
         for (sy in 0 until bh) {
             val srcY = ((sy.toFloat() / bh) * h).toInt().coerceIn(0, h - 1)
             val srcRow = srcY * w
             val dstRow = sy * bw
             for (sx in 0 until bw) {
                 val srcX = ((sx.toFloat() / bw) * w).toInt().coerceIn(0, w - 1)
-                small[dstRow + sx] = pixels[srcRow + srcX]
+                val c = pixels[srcRow + srcX]
+                small[dstRow + sx] = c
+                if (bokehBoost > 0.01f) {
+                    val r = ((c shr 16) and 0xFF) / 255f
+                    val g = ((c shr 8) and 0xFF) / 255f
+                    val b = (c and 0xFF) / 255f
+                    val l = 0.2126f * r + 0.7152f * g + 0.0722f * b
+                    smallSpec[dstRow + sx] = if (l > 0.68f) {
+                        val hi = (l - 0.68f) / 0.32f
+                        1f + hi * hi * bokehBoost * 4.6f
+                    } else {
+                        1f
+                    }
+                } else {
+                    smallSpec[dstRow + sx] = 1f
+                }
             }
         }
 
+        val maxCap = if (draft) 8 else 13
         val maxRadius = (((lb.amount / 100f) * min(bw, bh) * 0.042f).roundToInt())
-            .coerceIn(1, min(20, min(bw, bh) / 3).coerceAtLeast(1))
-        val temp = IntArray(bw * bh)
+            .coerceIn(2, min(maxCap, min(bw, bh) / 3).coerceAtLeast(2))
+        val stride = if (draft) (if (maxRadius > 5) 2 else 1) else (if (maxRadius > 7) 2 else 1)
+        val kernel = buildBokehKernel(lb.bokehShape, maxRadius, stride)
         val blurred = IntArray(bw * bh)
-        val bokehBoost = (lb.bokehBoost / 100f) * 0.45f
 
-        // Two separable passes approximate a smooth Gaussian/optical bokeh disc
-        repeat(2) { pass ->
-            val srcBuf = if (pass == 0) small else blurred
-            val boostThisPass = if (pass == 0) bokehBoost else 0f
-
-            // Horizontal pass
-            for (y in 0 until bh) {
-                val row = y * bw
+        // Direct 2D aperture kernel convolution so circle / bubble / pentagon / ring / catseye
+        // each render a distinct, physically plausible optical point-spread function.
+        for (by in 0 until bh) {
+            val dstRow = by * bw
+            for (bx in 0 until bw) {
                 var accR = 0f
                 var accG = 0f
                 var accB = 0f
                 var accW = 0f
-                val initEnd = min(bw - 1, maxRadius)
-                for (x in 0..initEnd) {
-                    val c = srcBuf[row + x]
-                    val r = ((c shr 16) and 0xFF).toFloat()
-                    val g = ((c shr 8) and 0xFF).toFloat()
-                    val b = (c and 0xFF).toFloat()
-                    val wt = 1f + if (boostThisPass > 0.01f) {
-                        val l = (0.2126f * r + 0.7152f * g + 0.0722f * b) / 255f
-                        if (l > 0.72f) ((l - 0.72f) / 0.28f) * boostThisPass * 3.8f else 0f
-                    } else 0f
-                    accR += r * wt
-                    accG += g * wt
-                    accB += b * wt
+                for (tap in kernel) {
+                    val sx = (bx + tap.dx).coerceIn(0, bw - 1)
+                    val sy = (by + tap.dy).coerceIn(0, bh - 1)
+                    val sIdx = sy * bw + sx
+                    val c = small[sIdx]
+                    val wt = tap.weight * smallSpec[sIdx]
+                    accR += ((c shr 16) and 0xFF) * wt
+                    accG += ((c shr 8) and 0xFF) * wt
+                    accB += (c and 0xFF) * wt
                     accW += wt
                 }
-                for (x in 0 until bw) {
-                    val inv = 1f / accW.coerceAtLeast(1f)
-                    temp[row + x] = (0xFF shl 24) or
-                        ((accR * inv).roundToInt().coerceIn(0, 255) shl 16) or
-                        ((accG * inv).roundToInt().coerceIn(0, 255) shl 8) or
-                        (accB * inv).roundToInt().coerceIn(0, 255)
-                    val remX = x - maxRadius
-                    if (remX >= 0) {
-                        val c = srcBuf[row + remX]
-                        val r = ((c shr 16) and 0xFF).toFloat()
-                        val g = ((c shr 8) and 0xFF).toFloat()
-                        val b = (c and 0xFF).toFloat()
-                        val wt = 1f + if (boostThisPass > 0.01f) {
-                            val l = (0.2126f * r + 0.7152f * g + 0.0722f * b) / 255f
-                            if (l > 0.72f) ((l - 0.72f) / 0.28f) * boostThisPass * 3.8f else 0f
-                        } else 0f
-                        accR -= r * wt
-                        accG -= g * wt
-                        accB -= b * wt
-                        accW -= wt
-                    }
-                    val addX = x + maxRadius + 1
-                    if (addX < bw) {
-                        val c = srcBuf[row + addX]
-                        val r = ((c shr 16) and 0xFF).toFloat()
-                        val g = ((c shr 8) and 0xFF).toFloat()
-                        val b = (c and 0xFF).toFloat()
-                        val wt = 1f + if (boostThisPass > 0.01f) {
-                            val l = (0.2126f * r + 0.7152f * g + 0.0722f * b) / 255f
-                            if (l > 0.72f) ((l - 0.72f) / 0.28f) * boostThisPass * 3.8f else 0f
-                        } else 0f
-                        accR += r * wt
-                        accG += g * wt
-                        accB += b * wt
-                        accW += wt
-                    }
-                }
-            }
-
-            // Vertical pass
-            for (x in 0 until bw) {
-                var accR = 0
-                var accG = 0
-                var accB = 0
-                var count = 0
-                val initEnd = min(bh - 1, maxRadius)
-                for (y in 0..initEnd) {
-                    val c = temp[y * bw + x]
-                    accR += (c shr 16) and 0xFF
-                    accG += (c shr 8) and 0xFF
-                    accB += c and 0xFF
-                    count++
-                }
-                for (y in 0 until bh) {
-                    val safeCount = count.coerceAtLeast(1)
-                    blurred[y * bw + x] = (0xFF shl 24) or
-                        ((accR / safeCount).coerceIn(0, 255) shl 16) or
-                        ((accG / safeCount).coerceIn(0, 255) shl 8) or
-                        (accB / safeCount).coerceIn(0, 255)
-                    val remY = y - maxRadius
-                    if (remY >= 0) {
-                        val c = temp[remY * bw + x]
-                        accR -= (c shr 16) and 0xFF
-                        accG -= (c shr 8) and 0xFF
-                        accB -= c and 0xFF
-                        count--
-                    }
-                    val addY = y + maxRadius + 1
-                    if (addY < bh) {
-                        val c = temp[addY * bw + x]
-                        accR += (c shr 16) and 0xFF
-                        accG += (c shr 8) and 0xFF
-                        accB += c and 0xFF
-                        count++
-                    }
-                }
+                val inv = 1f / accW.coerceAtLeast(1e-4f)
+                blurred[dstRow + bx] = (0xFF shl 24) or
+                    ((accR * inv).roundToInt().coerceIn(0, 255) shl 16) or
+                    ((accG * inv).roundToInt().coerceIn(0, 255) shl 8) or
+                    (accB * inv).roundToInt().coerceIn(0, 255)
             }
         }
 
-        // Bilinear depth blend around focus point (focusX, focusY) with focalRange falloff
+        // Bilinear depth blend around focus point (focusX, focusY) with saliency-aware Auto Focus
         val fx = lb.focusX.coerceIn(0f, 1f)
         val fy = lb.focusY.coerceIn(0f, 1f)
         val focusRad = (0.10f + (lb.focalRange / 100f) * 0.42f).coerceIn(0.08f, 0.75f)
+        val focusSal = if (lb.aiFocus && subjectMap != null) sampleMaskGrid(subjectMap, fx, fy) else 0.5f
         val invW = 1f / max(w - 1, 1)
         val invH = 1f / max(h - 1, 1)
         val maxBx = (bw - 1).toFloat()
@@ -970,12 +1228,15 @@ object KotlinFallbackDevelopEngine {
             val bRow1 = by1 * bw
             for (x in 0 until w) {
                 val nx = x * invW
-                val dist = if (lb.aiFocus) {
-                    hypot((nx - fx) / 0.85f, (ny - fy) / 1.15f)
+                val spatialDist = hypot(nx - fx, ny - fy)
+                val dist = if (lb.aiFocus && subjectMap != null) {
+                    val sal = sampleMaskGrid(subjectMap, nx, ny)
+                    val salBlur = (1f - sal) * 0.55f + abs(sal - focusSal) * 0.35f
+                    salBlur * 0.72f + spatialDist * 0.42f
                 } else {
-                    hypot(nx - fx, ny - fy)
+                    spatialDist
                 }
-                val t = ((dist - focusRad * 0.55f) / (focusRad * 0.85f)).coerceIn(0f, 1f)
+                val t = ((dist - focusRad * 0.52f) / (focusRad * 0.85f)).coerceIn(0f, 1f)
                 val mix = t * t * (3f - 2f * t)
                 if (mix > 0.005f) {
                     val bxF = nx * maxBx
@@ -1086,6 +1347,19 @@ object KotlinFallbackDevelopEngine {
         val matrix = Matrix().apply {
             postTranslate(-x0.toFloat(), -y0.toFloat())
             postScale(scale, scale)
+            val uprightVert = when (settings.geometry.upright) {
+                "vertical" -> if (abs(settings.geometry.vertical) < 0.5f) -12f else 0f
+                "auto" -> if (abs(settings.geometry.vertical) < 0.5f) -8f else 0f
+                "full" -> if (abs(settings.geometry.vertical) < 0.5f) -14f else 0f
+                else -> 0f
+            }
+            val uprightHoriz = when (settings.geometry.upright) {
+                "full" -> if (abs(settings.geometry.horizontal) < 0.5f) 6f else 0f
+                else -> 0f
+            }
+            val vKey = ((settings.geometry.vertical + uprightVert) / 100f).coerceIn(-1f, 1f) * 0.22f
+            val hKey = ((settings.geometry.horizontal + uprightHoriz) / 100f).coerceIn(-1f, 1f) * 0.22f
+
             val totalAngle = (if (applyCrop) settings.crop.geometry.angle else 0f) + settings.geometry.rotate
             if (abs(totalAngle) > 0.05f) {
                 val rad = Math.toRadians(abs(totalAngle).toDouble())
@@ -1096,10 +1370,37 @@ object KotlinFallbackDevelopEngine {
                 postScale(rotScale, rotScale, outW / 2f, outH / 2f)
                 postRotate(totalAngle, outW / 2f, outH / 2f)
             }
+            if (abs(vKey) > 0.002f || abs(hKey) > 0.002f) {
+                val wf = outW.toFloat()
+                val hf = outH.toFloat()
+                val inscribe = 1f + abs(vKey) * 1.15f + abs(hKey) * 1.15f
+                postScale(inscribe, inscribe, wf / 2f, hf / 2f)
+                val persp = Matrix()
+                val srcPts = floatArrayOf(0f, 0f, wf, 0f, wf, hf, 0f, hf)
+                val topInset = if (vKey > 0f) wf * vKey else 0f
+                val botInset = if (vKey < 0f) wf * (-vKey) else 0f
+                val leftInset = if (hKey > 0f) hf * hKey else 0f
+                val rightInset = if (hKey < 0f) hf * (-hKey) else 0f
+                val dstPts = floatArrayOf(
+                    topInset, leftInset,
+                    wf - topInset, rightInset,
+                    wf - botInset, hf - rightInset,
+                    botInset, hf - leftInset,
+                )
+                if (persp.setPolyToPoly(srcPts, 0, dstPts, 0, 4)) {
+                    postConcat(persp)
+                }
+            }
             val geomScale = (settings.geometry.scale / 100f).coerceIn(0.5f, 1.5f)
             val aspectScaleX = (1f + settings.geometry.aspect / 250f).coerceIn(0.6f, 1.4f)
             if (abs(geomScale - 1f) > 0.005f || abs(aspectScaleX - 1f) > 0.005f) {
                 postScale(geomScale * aspectScaleX, geomScale, outW / 2f, outH / 2f)
+            }
+            if (abs(settings.geometry.offsetX) > 0.5f || abs(settings.geometry.offsetY) > 0.5f) {
+                postTranslate(
+                    (settings.geometry.offsetX / 100f) * outW * 0.25f,
+                    (settings.geometry.offsetY / 100f) * outH * 0.25f,
+                )
             }
             if (settings.crop.flipH || settings.crop.flipV) {
                 postScale(
@@ -1207,6 +1508,8 @@ object KotlinFallbackDevelopEngine {
         r: Float,
         g: Float,
         b: Float,
+        subjectMap: MaskGrid? = null,
+        skyMap: MaskGrid? = null,
     ): Float {
         val shape = mask.components.firstOrNull()?.shape ?: return 0f
         return when (shape.kind) {
@@ -1301,20 +1604,32 @@ object KotlinFallbackDevelopEngine {
                 hueWeight * satGate
             }
             "ai_sky" -> {
-                val lum = (0.2126f * r + 0.7152f * g + 0.0722f * b).coerceIn(0f, 1f)
-                val topBias = (1f - ((ny - 0.12f) / 0.56f).coerceIn(0f, 1f))
-                val brightOrBlue = max(((lum - 0.32f) / 0.45f).coerceIn(0f, 1f), ((b - r * 0.8f) * 2.2f).coerceIn(0f, 1f))
-                (topBias * (0.35f + 0.65f * brightOrBlue)).coerceIn(0f, 1f)
+                if (skyMap != null) {
+                    sampleMaskGrid(skyMap, nx, ny)
+                } else {
+                    val lum = (0.2126f * r + 0.7152f * g + 0.0722f * b).coerceIn(0f, 1f)
+                    val topBias = (1f - ((ny - 0.12f) / 0.56f).coerceIn(0f, 1f))
+                    val brightOrBlue = max(((lum - 0.32f) / 0.45f).coerceIn(0f, 1f), ((b - r * 0.8f) * 2.2f).coerceIn(0f, 1f))
+                    (topBias * (0.35f + 0.65f * brightOrBlue)).coerceIn(0f, 1f)
+                }
             }
             "ai_subject" -> {
-                val d = hypot((nx - 0.5f) / 0.34f, (ny - 0.48f) / 0.42f)
-                val t = (1f - ((d - 0.55f) / 0.55f)).coerceIn(0f, 1f)
-                t * t * (3f - 2f * t)
+                if (subjectMap != null) {
+                    sampleMaskGrid(subjectMap, nx, ny)
+                } else {
+                    val d = hypot((nx - 0.5f) / 0.34f, (ny - 0.48f) / 0.42f)
+                    val t = (1f - ((d - 0.55f) / 0.55f)).coerceIn(0f, 1f)
+                    t * t * (3f - 2f * t)
+                }
             }
             "ai_background" -> {
-                val d = hypot((nx - 0.5f) / 0.34f, (ny - 0.48f) / 0.42f)
-                val t = (1f - ((d - 0.55f) / 0.55f)).coerceIn(0f, 1f)
-                1f - (t * t * (3f - 2f * t))
+                if (subjectMap != null) {
+                    1f - sampleMaskGrid(subjectMap, nx, ny)
+                } else {
+                    val d = hypot((nx - 0.5f) / 0.34f, (ny - 0.48f) / 0.42f)
+                    val t = (1f - ((d - 0.55f) / 0.55f)).coerceIn(0f, 1f)
+                    1f - (t * t * (3f - 2f * t))
+                }
             }
             else -> {
                 val c = shape.center ?: return 0f

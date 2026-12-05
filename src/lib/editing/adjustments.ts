@@ -198,6 +198,7 @@ export interface AdjustmentState {
     lensBlurFocusX: number;     // 0-1 focal point X
     lensBlurFocusY: number;     // 0-1 focal point Y
     lensBlurAiFocus: boolean;
+    lensBlurVisualizeDepth: boolean;
 
     // Effects & Process V4 Film Grain (LightCraft v0.21)
     vignetteAmount: number;
@@ -341,6 +342,7 @@ export const defaultAdjustments: AdjustmentState = {
     lensBlurFocusX: 0.5,
     lensBlurFocusY: 0.45,
     lensBlurAiFocus: true,
+    lensBlurVisualizeDepth: false,
 
     vignetteAmount: 0,
     vignetteMidpoint: 50,
