@@ -10,8 +10,8 @@
 <aside class="demo-banner" role="note">
     <span class="flag">Demo</span>
     <p class="copy">
-        <span class="long">This runs in your browser with six sample photographs. The real app opens your own archive.</span>
-        <span class="short">Browser demo · six sample photographs.</span>
+        <span class="long">This runs in your browser with twelve sample photographs. The real app opens your own archive.</span>
+        <span class="short">Browser demo · 12 photos.</span>
     </p>
     <a class="cta" {href} target="_blank" rel="noopener">
         Download the app <span aria-hidden="true">↗</span>

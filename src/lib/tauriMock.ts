@@ -232,7 +232,7 @@ const CURATED_ARCHIVE: CuratedPhotoRecord[] = [
     },
     {
         id: 7,
-        path: '/gallery/p-coast.webp',
+        path: `${import.meta.env.BASE_URL}gallery/p-coast.webp`,
         filename: 'PACIFIC_CLIFFSIDE_0421.NEF',
         folderRel: 'Landscape',
         width: 1600,
@@ -263,7 +263,7 @@ const CURATED_ARCHIVE: CuratedPhotoRecord[] = [
     },
     {
         id: 8,
-        path: '/gallery/p-deer.webp',
+        path: `${import.meta.env.BASE_URL}gallery/p-deer.webp`,
         filename: 'AUTUMN_MEADOW_STAG_0610.ARW',
         folderRel: 'Wildlife',
         width: 1600,
@@ -294,7 +294,7 @@ const CURATED_ARCHIVE: CuratedPhotoRecord[] = [
     },
     {
         id: 9,
-        path: '/gallery/p-coffee.webp',
+        path: `${import.meta.env.BASE_URL}gallery/p-coffee.webp`,
         filename: 'MORNING_ESPRESSO_BAR_0214.DNG',
         folderRel: 'Editorial',
         width: 1200,
@@ -325,7 +325,7 @@ const CURATED_ARCHIVE: CuratedPhotoRecord[] = [
     },
     {
         id: 10,
-        path: '/gallery/p-cactus.webp',
+        path: `${import.meta.env.BASE_URL}gallery/p-cactus.webp`,
         filename: 'DESERT_BOTANICA_0732.RAF',
         folderRel: 'Editorial',
         width: 1200,
@@ -356,7 +356,7 @@ const CURATED_ARCHIVE: CuratedPhotoRecord[] = [
     },
     {
         id: 11,
-        path: '/gallery/p-fox.webp',
+        path: `${import.meta.env.BASE_URL}gallery/p-fox.webp`,
         filename: 'WINTER_FOX_TRAIL_0904.ARW',
         folderRel: 'Wildlife',
         width: 1600,
@@ -387,7 +387,7 @@ const CURATED_ARCHIVE: CuratedPhotoRecord[] = [
     },
     {
         id: 12,
-        path: '/gallery/p-wall.webp',
+        path: `${import.meta.env.BASE_URL}gallery/p-wall.webp`,
         filename: 'OCHRE_FACADE_STUDY_0195.DNG',
         folderRel: 'Architecture',
         width: 1200,
