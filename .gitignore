@@ -34,3 +34,7 @@ check_output*.txt
 build_err.txt
 *_err.txt
 photo-sorter@*
+
+# Android release signing material — never commit
+*.jks
+*.keystore
