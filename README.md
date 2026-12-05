@@ -6,6 +6,7 @@
 
   <p>
     <a href="https://github.com/ARYAN007H/galleria/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/ARYAN007H/galleria?style=flat-square&color=5a56d6&label=release"></a>
+    <a href="https://github.com/ARYAN007H/galleria/releases"><img alt="Total downloads" src="https://img.shields.io/github/downloads/ARYAN007H/galleria/total?style=flat-square&color=5a56d6&label=downloads"></a>
     <a href="https://github.com/ARYAN007H/galleria/actions/workflows/release.yml"><img alt="Release workflow" src="https://img.shields.io/github/actions/workflow/status/ARYAN007H/galleria/release.yml?style=flat-square&label=build"></a>
     <a href="https://github.com/ARYAN007H/galleria/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/github/license/ARYAN007H/galleria?style=flat-square&color=5a56d6"></a>
     <img alt="Platforms" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20Android-5a56d6?style=flat-square">
