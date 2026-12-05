@@ -3,7 +3,15 @@ name: Deploy site to GitHub Pages
 on:
   push:
     branches: [main]
-    paths: ['website/**', '.github/workflows/pages.yml']
+    paths:
+      - 'website/**'
+      - 'src/**'
+      - 'index.html'
+      - 'vite.config.ts'
+      - 'svelte.config.js'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/pages.yml'
   workflow_dispatch:
 
 permissions:
@@ -15,19 +23,45 @@ concurrency:
   group: pages
   cancel-in-progress: true
 
+env:
+  # Project Pages serve from /galleria/, so the app lives one level down.
+  DEMO_BASE: /galleria/demo/
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url }}demo/
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Build the browser demo
+        env:
+          VITE_GALLERIA_DEMO: '1'
+        run: |
+          npm ci
+          npx vite build --base="$DEMO_BASE"
+
+      # website/ stays the front door at /galleria/; the app goes to /galleria/demo/.
+      - name: Assemble the published tree
+        run: |
+          rm -rf _site
+          cp -r website _site
+          cp -r dist _site/demo
+
       - uses: actions/configure-pages@v5
         with:
           enablement: true
+
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: website
+          path: _site
+
       - id: deployment
         uses: actions/deploy-pages@v4
