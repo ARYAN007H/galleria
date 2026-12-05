@@ -250,6 +250,16 @@ function enqueueBatchedFetch(sourcePath: string): Promise<string> {
  * never permanently polluted with a 12-50MB full-resolution original; callers
  * (such as `GridImage.svelte`) handle per-mount fallback to the original.
  */
+/**
+ * Synchronously return a cached thumbnail URL (or direct browser URL) without triggering IPC.
+ * Used for instant frame-0 placeholders in DetailView, Darkroom, Atelier, Boards, and Exhibition.
+ */
+export function getCachedThumb(photoPath: string): string {
+    if (!photoPath) return '';
+    if (isDirectBrowserUrl(photoPath)) return photoPath;
+    return thumbnailLRU.get(photoPath) ?? '';
+}
+
 export function requestThumbnail(photoPath: string): ThumbHandle {
     if (!photoPath) return { promise: Promise.resolve(''), cancel: () => {} };
     if (isDirectBrowserUrl(photoPath)) {

@@ -528,7 +528,7 @@ enum class SyncCategory(val label: String) {
     GRADING("Color Grading"),
     DETAIL("Detail & NR"),
     EFFECTS("Grain & Vignette"),
-    LENS_BLUR("AI Lens Blur"),
+    LENS_BLUR("Lens Blur"),
     OPTICS("Optics & Defringe"),
     TRANSFORM("Transform & Upright"),
     CROP("Crop & Flip"),

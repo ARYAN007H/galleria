@@ -31,6 +31,7 @@
     import { applyPhotoDynamicTint, type PhotoM3Tokens } from '../lib/ambientColor';
     import { computeLoupeZoom, clampLoupePan, type LoupeState } from '../lib/editing/darkroomTools';
     import { formatPhotoExif } from '../lib/virtualGrid';
+    import { getCachedThumb } from '../lib/thumbLoader';
     import {
         X,
         ChevronLeft,
@@ -65,6 +66,7 @@
     let dynamicTokens: PhotoM3Tokens | null = null;
     let lastTintKey = '';
     let imgFailed = false;
+    let fullImgLoaded = false;
 
     // 100%/200% Loupe Zoom & Pan
     let loupe: LoupeState = { zoom: 1, panX: 0, panY: 0 };
@@ -79,12 +81,14 @@
     $: rating = currentPhoto ? ($photoRatings[currentPhoto.id] ?? 0) : 0;
     $: flag = currentPhoto ? ($photoFlags[currentPhoto.id] ?? 'none') : 'none';
     $: imgSrc = currentPhoto ? ($editedPreviewCache[currentPhoto.id] || convertFileSource(currentPhoto.path)) : '';
+    $: thumbFallbackSrc = currentPhoto && !$editedPreviewCache[currentPhoto.id] ? getCachedThumb(currentPhoto.path) : null;
 
     $: if (currentPhoto) {
         loadTagsFor(currentPhoto.id);
         if (currentPhoto.id !== lastHeroId) {
             lastHeroId = currentPhoto.id;
             imgFailed = false;
+            fullImgLoaded = false;
             loupe = { zoom: 1, panX: 0, panY: 0 };
             runHeroFlip(currentPhoto.id);
         }
@@ -97,13 +101,14 @@
         }
     }
 
-    // Photo-Adaptive M3 Expressive Dynamic Tinting
+    // Photo-Adaptive M3 Expressive Dynamic Tinting (sample from cached thumbnail to save 40-100MB RAM)
     $: if (currentPhoto && imgSrc) {
-        const key = `${currentPhoto.id}:${imgSrc}:${$appSettings.theme}:${$appSettings.dynamicPhotoTint}`;
+        const tintSource = thumbFallbackSrc || imgSrc;
+        const key = `${currentPhoto.id}:${tintSource}:${$appSettings.theme}:${$appSettings.dynamicPhotoTint}`;
         if (key !== lastTintKey) {
             lastTintKey = key;
             if ($appSettings.dynamicPhotoTint && !isVideo) {
-                applyPhotoDynamicTint(imgSrc, $appSettings.theme).then((tokens) => {
+                applyPhotoDynamicTint(tintSource, $appSettings.theme).then((tokens) => {
                     if ($selectedPhoto?.id === currentPhoto.id && $appSettings.dynamicPhotoTint && tokens) {
                         dynamicTokens = tokens;
                         applyDynamicAccentOverride(tokens);
@@ -439,6 +444,15 @@
                             <p class="text-xs">Image file could not be loaded.</p>
                         </div>
                     {:else}
+                        {#if thumbFallbackSrc && !fullImgLoaded}
+                            <img
+                                src={thumbFallbackSrc}
+                                alt=""
+                                aria-hidden="true"
+                                draggable="false"
+                                class="pointer-events-none absolute inset-0 h-full w-full select-none rounded-xl object-contain"
+                            />
+                        {/if}
                         <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
                         <img
                             bind:this={heroImgEl}
@@ -447,11 +461,14 @@
                             draggable="false"
                             decoding="async"
                             on:error={() => (imgFailed = true)}
-                            on:load={() => (imgFailed = false)}
+                            on:load={() => {
+                                imgFailed = false;
+                                fullImgLoaded = true;
+                            }}
                             on:dblclick={handleStageDblClick}
                             on:pointerdown={handleStagePointerDown}
-                            class="max-h-[calc(100vh-110px)] max-w-full select-none rounded-xl object-contain shadow-2xl transition-transform duration-150 ease-out"
-                            style="transform: scale({loupe.zoom}) translate({loupe.panX * 100}%, {loupe.panY * 100}%); cursor: {loupe.zoom > 1.01 ? (panning ? 'grabbing' : 'grab') : 'zoom-in'};"
+                            class="max-h-[calc(100vh-110px)] max-w-full select-none rounded-xl object-contain shadow-2xl transition-[transform,opacity] duration-150 ease-out"
+                            style="opacity: {fullImgLoaded || !thumbFallbackSrc ? 1 : 0.01}; transform: scale({loupe.zoom}) translate({loupe.panX * 100}%, {loupe.panY * 100}%); cursor: {loupe.zoom > 1.01 ? (panning ? 'grabbing' : 'grab') : 'zoom-in'};"
                         />
                     {/if}
                 </div>

@@ -14,6 +14,7 @@
     import { applyPhotoDynamicTint } from '../lib/ambientColor';
     import { getCuratedRecord } from '../lib/tauriMock';
     import { getCenteredWindow, formatPhotoExif } from '../lib/virtualGrid';
+    import { getCachedThumb } from '../lib/thumbLoader';
     import {
         ChevronLeft,
         ChevronRight,
@@ -36,11 +37,22 @@
     let timer: ReturnType<typeof setInterval> | null = null;
     let ambientRgb = '201, 162, 91';
     let imgFailed = false;
+    let plateLoaded = false;
+
+    function humanizeTitle(name: string): string {
+        return name
+            .replace(/\.[^/.]+$/, '')
+            .replace(/[_-]+/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+    }
 
     $: currentPhoto = $photos[$exhibitionIndex] ?? $photos[0] ?? null;
     $: rec = currentPhoto ? getCuratedRecord(currentPhoto.id) : undefined;
+    $: artworkTitle = rec?.title || (currentPhoto ? humanizeTitle(currentPhoto.filename) : '');
     $: exifInfo = currentPhoto ? formatPhotoExif(currentPhoto, rec) : null;
     $: imgSrc = currentPhoto ? ($editedPreviewCache[currentPhoto.id] || convertFileSource(currentPhoto.path)) : '';
+    $: thumbSrc = currentPhoto && !$editedPreviewCache[currentPhoto.id] ? getCachedThumb(currentPhoto.path) : null;
 
     $: dotWindow = getCenteredWindow($photos.length, $exhibitionIndex, 15);
     $: visibleDotIndices = Array.from(
@@ -50,9 +62,11 @@
 
     $: if (imgSrc) {
         imgFailed = false;
-        sampleAmbientColor(imgSrc);
+        plateLoaded = false;
+        const sampleSrc = thumbSrc || imgSrc;
+        sampleAmbientColor(sampleSrc);
         if ($appSettings.dynamicPhotoTint) {
-            applyPhotoDynamicTint(imgSrc, $appSettings.theme).then((tokens) => {
+            applyPhotoDynamicTint(sampleSrc, $appSettings.theme).then((tokens) => {
                 if (tokens && $appSettings.dynamicPhotoTint) {
                     applyDynamicAccentOverride(tokens);
                 }
@@ -220,17 +234,28 @@
                 class="relative max-h-[48vh] max-w-[82vw] rounded-sm p-3.5 transition-shadow duration-500 sm:max-h-[60vh] sm:p-7 lg:max-h-[62vh] lg:max-w-[64vw] lg:p-8"
                 style="background: #F6F3EC; box-shadow: 0 32px 84px rgba(0,0,0,0.42), 0 4px 12px rgba(0,0,0,0.18);"
             >
-                <div class="overflow-hidden border border-black/10">
+                <div class="relative overflow-hidden border border-black/10">
                     {#if imgFailed}
                         <div class="flex h-64 w-80 flex-col items-center justify-center gap-2 bg-neutral-200 px-6 text-center text-neutral-600">
                             <ImageOff size={24} />
                             <span class="text-xs font-medium">Unable to load {currentPhoto.filename}</span>
                         </div>
                     {:else}
+                        {#if thumbSrc && !plateLoaded}
+                            <img
+                                src={thumbSrc}
+                                alt=""
+                                aria-hidden="true"
+                                class="pointer-events-none absolute inset-0 h-full w-full object-contain"
+                            />
+                        {/if}
                         <img
                             src={imgSrc}
-                            alt={rec?.title || currentPhoto.filename}
-                            class="block max-h-[38vh] max-w-full object-contain sm:max-h-[48vh] lg:max-h-[52vh]"
+                            alt={artworkTitle}
+                            decoding="async"
+                            class="block max-h-[38vh] max-w-full object-contain transition-opacity duration-150 sm:max-h-[48vh] lg:max-h-[52vh]"
+                            style="opacity: {plateLoaded || !thumbSrc ? 1 : 0.01};"
+                            on:load={() => (plateLoaded = true)}
                             on:error={() => (imgFailed = true)}
                         />
                     {/if}
@@ -239,19 +264,19 @@
 
             <!-- Museum Wall Placard -->
             <aside class="w-full max-w-xs space-y-2 text-left sm:space-y-3">
-                <div class="font-mono-tech text-[10.5px] uppercase tracking-[0.16em] opacity-65 sm:text-[11px]">
+                <div class="font-mono-tech text-[10.5px] uppercase tracking-[0.16em] {isDaylight ? 'opacity-80' : 'opacity-65'} sm:text-[11px]">
                     Plate {String($exhibitionIndex + 1).padStart(2, '0')} / {String($photos.length).padStart(2, '0')}
                 </div>
                 <h1 class="font-display text-xl font-medium leading-tight tracking-tight sm:text-2xl">
-                    {rec?.title || currentPhoto.filename}
+                    {artworkTitle}
                 </h1>
                 {#if rec?.artistNote}
-                    <p class="line-clamp-2 text-xs leading-relaxed opacity-80 sm:line-clamp-none">
+                    <p class="line-clamp-2 text-xs leading-relaxed {isDaylight ? 'opacity-90' : 'opacity-80'} sm:line-clamp-none">
                         {rec.artistNote}
                     </p>
                 {/if}
-                <div class="space-y-1 border-t pt-2.5 font-mono-tech text-[10.5px] opacity-75 sm:pt-3 sm:text-[11px]" style="border-color: {controlBorder};">
-                    <div>{rec?.location || currentPhoto.source || currentPhoto.folderRel || 'Archive'} · {(currentPhoto.takenAt || '').slice(0, 10)}</div>
+                <div class="space-y-1 border-t pt-2.5 font-mono-tech text-[10.5px] {isDaylight ? 'opacity-85' : 'opacity-75'} sm:pt-3 sm:text-[11px]" style="border-color: {controlBorder};">
+                    <div>{[rec?.location || currentPhoto.source || currentPhoto.folderRel || 'Archive', (currentPhoto.takenAt || '').slice(0, 10)].filter(Boolean).join(' · ')}</div>
                     {#if exifInfo && (exifInfo.camera !== '—' || exifInfo.lens !== '—')}
                         <div>{[exifInfo.camera, exifInfo.lens].filter((v) => v && v !== '—').join(' · ')}</div>
                     {/if}

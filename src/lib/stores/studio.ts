@@ -92,10 +92,29 @@ export const surveyPhotoIds = writable<number[]>([]);
 export const showSurveyCompare = writable<boolean>(false);
 
 // ── Live Edited Preview Data URLs (so Gallery / Detail / Atelier reflect live Darkroom edits) ──
+// Bounded LRU(20) so long editing sessions never bloat desktop/browser RAM.
+export const EDITED_PREVIEW_CACHE_MAX = 20;
+const editedPreviewOrder: number[] = [];
 export const editedPreviewCache = writable<Record<number, string>>({});
 
 export function setEditedPreview(photoId: number, dataUrl: string): void {
-    editedPreviewCache.update((m) => ({ ...m, [photoId]: dataUrl }));
+    const existingIdx = editedPreviewOrder.indexOf(photoId);
+    if (existingIdx !== -1) editedPreviewOrder.splice(existingIdx, 1);
+    editedPreviewOrder.push(photoId);
+
+    const evictedIds: number[] = [];
+    while (editedPreviewOrder.length > EDITED_PREVIEW_CACHE_MAX) {
+        const oldest = editedPreviewOrder.shift();
+        if (oldest !== undefined) evictedIds.push(oldest);
+    }
+
+    editedPreviewCache.update((m) => {
+        const next: Record<number, string> = { ...m, [photoId]: dataUrl };
+        for (const id of evictedIds) {
+            delete next[id];
+        }
+        return next;
+    });
 }
 
 // ── Global Develop Clipboard & Batch Sync (fixes local-only copy/paste bug) ──
@@ -182,7 +201,9 @@ savedFramePresets.subscribe((v) => writeJson('galleria_frame_presets', v));
 
 // ── Storyboards State ──
 export const storyboardConfig = writable<StoryboardConfig>(defaultStoryboardConfig);
-export const storyboardSlotIds = writable<Array<number | null>>([1, 2, 4, 3, 5, 6, 7, 8, 9, 10, 11, 12]);
+export const storyboardSlotIds = writable<Array<number | null>>(
+    isTauri ? [] : [1, 2, 4, 3, 5, 6, 7, 8, 9, 10, 11, 12],
+);
 
 // ── Exhibition Mode State ──
 export const exhibitionMood = writable<ExhibitionMood>('warm-spot');
@@ -201,13 +222,18 @@ export interface ToastItem {
 let nextToastId = 1;
 export const toasts = writable<ToastItem[]>([]);
 
+export const MAX_VISIBLE_TOASTS = 2;
+
 export function pushToast(
     message: string,
     tone: ToastItem['tone'] = 'info',
-    durationMs = 3200,
+    durationMs = 2800,
 ): void {
     const id = nextToastId++;
-    toasts.update((list) => [...list.slice(-3), { id, message, tone }]);
+    toasts.update((list) => {
+        const deduped = list.filter((t) => t.message !== message);
+        return [...deduped.slice(-(MAX_VISIBLE_TOASTS - 1)), { id, message, tone }];
+    });
     if (typeof window !== 'undefined') {
         window.setTimeout(() => {
             toasts.update((list) => list.filter((t) => t.id !== id));

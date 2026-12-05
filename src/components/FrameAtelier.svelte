@@ -13,6 +13,7 @@
     } from '../lib/store';
     import { getCuratedRecord } from '../lib/tauriMock';
     import { getCenteredWindow } from '../lib/virtualGrid';
+    import { getCachedThumb } from '../lib/thumbLoader';
     import GridImage from './GridImage.svelte';
     import SignaturePadModal from './SignaturePadModal.svelte';
     import {
@@ -51,18 +52,19 @@
     let sourceImg: HTMLImageElement | null = null;
     let loadedPhotoKey = '';
     let loadedLogos: Record<string, HTMLImageElement> = {};
+    let renderRaf = 0;
 
     let exif: FrameExifMeta = {
-        camera: 'Leica M11',
-        lens: 'Summilux-M 35mm f/1.4 ASPH',
-        focalLength: '35mm',
-        aperture: 'f/1.4',
-        shutter: '1/125s',
-        iso: '1600',
-        dateTaken: '2025-11-04',
-        location: 'Gion, Kyoto',
-        title: 'Lanterns After Dusk',
-        filmStock: 'CineStill 800T',
+        camera: '',
+        lens: '',
+        focalLength: '',
+        aperture: '',
+        shutter: '',
+        iso: '',
+        dateTaken: '',
+        location: '',
+        title: '',
+        filmStock: '',
     };
 
     type AtelierTabId = 'frame' | 'exif' | 'watermark' | 'presets';
@@ -113,28 +115,47 @@
         loadPhotoForAtelier(photo, photoSrc);
     }
 
+    function scheduleFrameRender() {
+        if (renderRaf || !canvasEl || !sourceImg) return;
+        renderRaf = requestAnimationFrame(() => {
+            renderRaf = 0;
+            if (canvasEl && sourceImg) {
+                renderFramedCanvas(canvasEl, sourceImg, recipe, exif, 1400, loadedLogos);
+            }
+        });
+    }
+
     $: if (canvasEl && sourceImg && recipe && exif) {
-        renderFramedCanvas(canvasEl, sourceImg, recipe, exif, 1400, loadedLogos);
+        scheduleFrameRender();
     }
 
     $: activePhotoIdx = Math.max(0, $photos.findIndex((p) => p.id === photo.id));
     $: railWindow = getCenteredWindow($photos.length, activePhotoIdx, 60);
     $: railPhotos = $photos.slice(railWindow.start, railWindow.end);
 
+    function humanizeFilename(name: string): string {
+        return name
+            .replace(/\.[^/.]+$/, '')
+            .replace(/[_-]+/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+    }
+
     function buildExifMeta(p: Photo): FrameExifMeta {
         const rec = getCuratedRecord(p.id);
         const desktopCamera = [p.cameraMake, p.cameraModel].filter(Boolean).join(' ').trim();
+        const rawIso = p.iso ?? rec?.iso;
         return {
-            camera: desktopCamera || rec?.camera || 'Digital Camera',
-            lens: p.lens || rec?.lens || 'Prime Lens',
-            focalLength: p.focalLength || rec?.focalLength || '35mm',
-            aperture: p.aperture || rec?.aperture || 'f/2.0',
-            shutter: p.shutterSpeed || rec?.shutterSpeed || '1/250s',
-            iso: String(p.iso ?? rec?.iso ?? 400),
-            dateTaken: (p.takenAt || '').slice(0, 10) || '2025',
+            camera: desktopCamera || rec?.camera || '',
+            lens: p.lens || rec?.lens || '',
+            focalLength: p.focalLength || rec?.focalLength || '',
+            aperture: p.aperture || rec?.aperture || '',
+            shutter: p.shutterSpeed || rec?.shutterSpeed || '',
+            iso: rawIso ? String(rawIso) : '',
+            dateTaken: (p.takenAt || '').slice(0, 10),
             location: rec?.location || p.source || p.folderRel || '',
-            title: rec?.title || p.filename,
-            filmStock: rec?.filmStock || 'Archival Raw',
+            title: rec?.title || humanizeFilename(p.filename),
+            filmStock: rec?.filmStock || '',
         };
     }
 
@@ -166,10 +187,22 @@
         const nextExif = buildExifMeta(p);
         exif = nextExif;
         const targetKey = `${p.id}:${src}`;
+        // Paint cached thumbnail immediately while full-res decodes in background
+        const cachedThumb = !$editedPreviewCache[p.id] ? getCachedThumb(p.path) : null;
+        if (cachedThumb && cachedThumb !== src) {
+            loadImgAsync(cachedThumb).then((thumbImg) => {
+                if (thumbImg && loadedPhotoKey === targetKey && sourceImg !== thumbImg) {
+                    if (!sourceImg || sourceImg.src !== src) {
+                        sourceImg = thumbImg;
+                        scheduleFrameRender();
+                    }
+                }
+            });
+        }
         const img = await loadImgAsync(src);
         if (!img || loadedPhotoKey !== targetKey) return;
         sourceImg = img;
-        if (canvasEl) renderFramedCanvas(canvasEl, img, $activeFrameRecipe, nextExif, 1400, loadedLogos);
+        scheduleFrameRender();
     }
 
     function updateRecipe(patch: Partial<FrameRecipe>) {
@@ -403,6 +436,13 @@
     onDestroy(() => {
         window.removeEventListener('pointermove', handleWindowPointerMove);
         window.removeEventListener('pointerup', handleWindowPointerUp);
+        if (renderRaf) cancelAnimationFrame(renderRaf);
+        sourceImg = null;
+        loadedLogos = {};
+        if (canvasEl) {
+            canvasEl.width = 0;
+            canvasEl.height = 0;
+        }
     });
 </script>
 

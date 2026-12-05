@@ -78,6 +78,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.size.Precision
+import coil.size.Size
 import com.galleria.android.data.model.ExifInfo
 import com.galleria.android.data.model.PhotoItem
 import com.galleria.android.data.model.PhotoMeta
@@ -404,7 +406,7 @@ fun DetailScreen(
                 HorizontalDivider(color = tokens.borderSubtle)
                 Spacer(Modifier.height(14.dp))
 
-                ExifRow("Camera", activeExif?.cameraDisplay.orEmpty().ifBlank { "—" }, tokens)
+                ExifRow("Camera", activeExif?.cameraDisplayOrBlank.orEmpty().ifBlank { "—" }, tokens)
                 if (!activeExif?.lensModel.isNullOrBlank()) {
                     ExifRow("Lens", activeExif!!.lensModel, tokens)
                 }
@@ -460,6 +462,8 @@ private fun ZoomablePhotoStage(
     val request = remember(photo.uriString) {
         ImageRequest.Builder(context)
             .data(photo.uriString)
+            .size(Size(1920, 1920))
+            .precision(Precision.INEXACT)
             .crossfade(120)
             .build()
     }

@@ -81,6 +81,8 @@
                 {#each SHAPES as sh (sh.id)}
                     <button
                         type="button"
+                        data-bokeh-shape={sh.id}
+                        aria-pressed={adjustments.lensBlurBokehShape === sh.id}
                         class="rounded border py-1.5 text-[10px] font-medium transition-colors"
                         style="background: {adjustments.lensBlurBokehShape === sh.id ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; border-color: {adjustments.lensBlurBokehShape === sh.id ? 'var(--accent)' : 'var(--border-subtle)'}; color: {adjustments.lensBlurBokehShape === sh.id ? 'var(--accent-text)' : 'var(--text-secondary)'};"
                         on:click={() => emit('lensBlurBokehShape', sh.id)}
@@ -95,12 +97,13 @@
             <button
                 type="button"
                 data-ai-focus-btn
+                title="Automatically tracks the sharpest foreground subject using local contrast and edge saliency"
                 class="flex flex-1 items-center justify-center gap-1.5 rounded-xl border py-1.5 text-[11px] font-medium transition-colors"
                 style="background: {adjustments.lensBlurAiFocus && !focusPickerActive ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; border-color: {adjustments.lensBlurAiFocus && !focusPickerActive ? 'var(--accent)' : 'var(--border-subtle)'}; color: var(--text-primary);"
                 on:click={handleAiSubjectFocus}
             >
                 <Sparkles size={12} style="color: var(--accent);" />
-                AI Subject Focus
+                Auto Subject Focus
             </button>
             <button
                 type="button"
@@ -115,8 +118,20 @@
             </button>
         </div>
 
-        <p class="font-mono-tech pt-1 text-[10px]" data-focus-readout style="color: var(--text-tertiary);">
-            Focus Target: ({Math.round(adjustments.lensBlurFocusX * 100)}%, {Math.round(adjustments.lensBlurFocusY * 100)}%)
-        </p>
+        <div class="flex items-center justify-between pt-1">
+            <p class="font-mono-tech text-[10px]" data-focus-readout style="color: var(--text-tertiary);">
+                Focus Target: ({Math.round(adjustments.lensBlurFocusX * 100)}%, {Math.round(adjustments.lensBlurFocusY * 100)}%)
+            </p>
+            <button
+                type="button"
+                data-depth-map-btn
+                aria-pressed={adjustments.lensBlurVisualizeDepth}
+                class="rounded-full border px-2 py-0.5 font-mono-tech text-[9.5px] uppercase tracking-wider transition-colors"
+                style="background: {adjustments.lensBlurVisualizeDepth ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; border-color: {adjustments.lensBlurVisualizeDepth ? 'var(--accent)' : 'var(--border-subtle)'}; color: {adjustments.lensBlurVisualizeDepth ? 'var(--accent-text)' : 'var(--text-tertiary)'};"
+                on:click={() => emit('lensBlurVisualizeDepth', !adjustments.lensBlurVisualizeDepth)}
+            >
+                Depth Map
+            </button>
+        </div>
     </div>
 </div>

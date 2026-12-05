@@ -18,17 +18,21 @@
         type StoryboardConfig,
         type StoryboardTemplateId,
     } from '../lib/storyboards/storyboardLayout';
-    import { getCenteredWindow } from '../lib/virtualGrid';
+    import { getCachedThumb } from '../lib/thumbLoader';
     import GridImage from './GridImage.svelte';
     import { Download, Shuffle, Check, ArrowLeftRight, RotateCcw, Layers } from 'lucide-svelte';
+
+    const IMAGE_CACHE_MAX = 16;
 
     let canvasEl: HTMLCanvasElement;
     let selectedSlot = 0;
     let imageCache = new Map<string, HTMLImageElement>();
     let renderNonce = 0;
+    let renderRaf = 0;
 
     let slotTransforms: Record<number, SlotTransform> = {};
     let draggedPhotoId: number | null = null;
+    let dragOverSlot: number | null = null;
     let panningSlot: number | null = null;
     let panStart = { x: 0, y: 0, panX: 0, panY: 0 };
 
@@ -44,13 +48,20 @@
     $: layoutMeta = computeStoryboardSlots(cfg, 1600);
     $: activeTemplate = STORYBOARD_TEMPLATES.find((t) => t.id === cfg.template) ?? STORYBOARD_TEMPLATES[0];
     $: activeSlotTransform = slotTransforms[selectedSlot] ?? defaultSlotTransform;
-    $: activeSlotPhotoId = slotIds[selectedSlot] ?? $photos[0]?.id ?? null;
-    $: activeSlotPhotoIdx = Math.max(0, $photos.findIndex((p) => p.id === activeSlotPhotoId));
-    $: trayWindow = getCenteredWindow($photos.length, activeSlotPhotoIdx, 60);
-    $: trayPhotos = $photos.slice(trayWindow.start, trayWindow.end);
+    // Keep photo tray stable so clicking a slot never destroys & remounts all 60 tray thumbnails
+    $: trayPhotos = $photos.slice(0, 80);
+
+    // Ensure desktop libraries always initialize storyboard slots from actual photo IDs (never stale demo IDs)
+    $: if ($photos.length > 0) {
+        const photoIdSet = new Set($photos.map((p) => p.id));
+        const hasAnyValid = slotIds.slice(0, activeTemplate.slotCount).some((id) => id !== null && photoIdSet.has(id));
+        if (!hasAnyValid) {
+            storyboardSlotIds.set($photos.slice(0, 12).map((p) => p.id));
+        }
+    }
 
     $: if (canvasEl && cfg && slotIds && $photos.length > 0 && $editedPreviewCache && slotTransforms) {
-        triggerRender();
+        scheduleRender();
     }
 
     function updateConfig(patch: Partial<StoryboardConfig>) {
@@ -131,23 +142,36 @@
         pushToast('Arranged fresh editorial sequence', 'info');
     }
 
+    function cacheImageLru(src: string, img: HTMLImageElement) {
+        if (imageCache.has(src)) imageCache.delete(src);
+        imageCache.set(src, img);
+        while (imageCache.size > IMAGE_CACHE_MAX) {
+            const oldest = imageCache.keys().next().value;
+            if (oldest) imageCache.delete(oldest);
+            else break;
+        }
+    }
+
     function loadImg(src: string): Promise<HTMLImageElement | null> {
         if (!src) return Promise.resolve(null);
         const cached = imageCache.get(src);
-        if (cached && cached.complete && cached.naturalWidth > 0) return Promise.resolve(cached);
+        if (cached && cached.complete && cached.naturalWidth > 0) {
+            cacheImageLru(src, cached);
+            return Promise.resolve(cached);
+        }
         return new Promise((resolve) => {
             const needsCors = !src.startsWith('blob:') && !src.startsWith('data:');
             const img = new Image();
             if (needsCors) img.crossOrigin = 'anonymous';
             img.onload = () => {
-                imageCache.set(src, img);
+                cacheImageLru(src, img);
                 resolve(img);
             };
             img.onerror = () => {
                 if (needsCors) {
                     const retry = new Image();
                     retry.onload = () => {
-                        imageCache.set(src, retry);
+                        cacheImageLru(src, retry);
                         resolve(retry);
                     };
                     retry.onerror = () => resolve(null);
@@ -160,24 +184,58 @@
         });
     }
 
-    async function collectSlotImages() {
+    function resolveSlotPhotos() {
         const needed = activeTemplate.slotCount;
+        return Array.from({ length: needed }, (_, idx) => {
+            const pid = slotIds[idx];
+            return $photos.find((x) => x.id === pid) ?? $photos[idx % Math.max(1, $photos.length)] ?? null;
+        });
+    }
+
+    async function collectSlotImages(preferThumb = false) {
+        const resolved = resolveSlotPhotos();
         return Promise.all(
-            Array.from({ length: needed }, (_, idx) => {
-                const pid = slotIds[idx];
-                const p = $photos.find((x) => x.id === pid) ?? $photos[idx % Math.max(1, $photos.length)];
+            resolved.map((p) => {
                 if (!p) return Promise.resolve(null);
-                const src = $editedPreviewCache[p.id] || convertFileSource(p.path);
-                return loadImg(src);
+                const fullSrc = $editedPreviewCache[p.id] || convertFileSource(p.path);
+                // If full-res is already cached in memory, always use it immediately
+                if (imageCache.has(fullSrc)) return loadImg(fullSrc);
+                if (preferThumb) {
+                    const thumb = getCachedThumb(p.path);
+                    if (thumb) return loadImg(thumb);
+                }
+                return loadImg(fullSrc);
             }),
         );
     }
 
+    function scheduleRender() {
+        if (renderRaf) return;
+        renderRaf = requestAnimationFrame(() => {
+            renderRaf = 0;
+            triggerRender();
+        });
+    }
+
     async function triggerRender() {
         const token = ++renderNonce;
-        const imgs = await collectSlotImages();
+        // Stage 1: instant render from cached thumbnails/memory so slots NEVER stay blank gray
+        const fastImgs = await collectSlotImages(true);
         if (token !== renderNonce || !canvasEl) return;
-        renderStoryboardCanvas(canvasEl, cfg, imgs, 1600, slotTransforms, true);
+        renderStoryboardCanvas(canvasEl, cfg, fastImgs, 1600, slotTransforms, true);
+
+        // Stage 2: progressively upgrade any thumbnail slots to crisp full-res
+        const resolved = resolveSlotPhotos();
+        const needsUpgrade = resolved.some((p) => {
+            if (!p) return false;
+            const fullSrc = $editedPreviewCache[p.id] || convertFileSource(p.path);
+            return !imageCache.has(fullSrc);
+        });
+        if (!needsUpgrade) return;
+
+        const fullImgs = await collectSlotImages(false);
+        if (token !== renderNonce || !canvasEl) return;
+        renderStoryboardCanvas(canvasEl, cfg, fullImgs, 1600, slotTransforms, true);
     }
 
     function hitTestSlot(clientX: number, clientY: number): number | null {
@@ -216,11 +274,22 @@
         panningSlot = null;
     }
 
+    function handleCanvasDragOver(e: DragEvent) {
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+        dragOverSlot = hitTestSlot(e.clientX, e.clientY);
+    }
+
+    function handleCanvasDragLeave() {
+        dragOverSlot = null;
+    }
+
     function handleCanvasDrop(e: DragEvent) {
         e.preventDefault();
         const raw = e.dataTransfer?.getData('text/plain');
         const pid = draggedPhotoId ?? (raw ? Number(raw) : null);
         draggedPhotoId = null;
+        dragOverSlot = null;
         if (!pid) return;
         const hitIdx = hitTestSlot(e.clientX, e.clientY);
         const target = hitIdx ?? selectedSlot;
@@ -270,6 +339,12 @@
     onDestroy(() => {
         window.removeEventListener('pointermove', handleWindowPointerMove);
         window.removeEventListener('pointerup', handleWindowPointerUp);
+        if (renderRaf) cancelAnimationFrame(renderRaf);
+        imageCache.clear();
+        if (canvasEl) {
+            canvasEl.width = 0;
+            canvasEl.height = 0;
+        }
     });
 </script>
 
@@ -296,9 +371,15 @@
                 title="Click or drag onto any slot"
                 on:dragstart={(e) => {
                     draggedPhotoId = item.id;
-                    e.dataTransfer?.setData('text/plain', String(item.id));
+                    if (e.dataTransfer) {
+                        e.dataTransfer.effectAllowed = 'copy';
+                        e.dataTransfer.setData('text/plain', String(item.id));
+                    }
                 }}
-                on:dragend={() => (draggedPhotoId = null)}
+                on:dragend={() => {
+                    draggedPhotoId = null;
+                    dragOverSlot = null;
+                }}
                 on:click={() => assignPhotoToSlot(item.id)}
             >
                 <GridImage
@@ -369,7 +450,8 @@
             <!-- svelte-ignore a11y-no-static-element-interactions -->
             <div
                 class="relative inline-flex max-h-full max-w-full items-center justify-center"
-                on:dragover|preventDefault
+                on:dragover={handleCanvasDragOver}
+                on:dragleave={handleCanvasDragLeave}
                 on:drop={handleCanvasDrop}
             >
                 <canvas
@@ -378,6 +460,13 @@
                     class="block max-h-[30vh] max-w-full rounded-md shadow-[0_24px_64px_rgba(15,23,42,0.22)] sm:max-h-[36vh] lg:max-h-[calc(100vh-190px)]"
                     style="cursor: {panningSlot !== null ? 'grabbing' : 'grab'};"
                 />
+                {#if dragOverSlot !== null && layoutMeta.slots[dragOverSlot]}
+                    {@const s = layoutMeta.slots[dragOverSlot]}
+                    <div
+                        class="pointer-events-none absolute rounded border-2 border-dashed transition-all duration-75"
+                        style="left: {(s.x / layoutMeta.canvasW) * 100}%; top: {(s.y / layoutMeta.canvasH) * 100}%; width: {(s.width / layoutMeta.canvasW) * 100}%; height: {(s.height / layoutMeta.canvasH) * 100}%; border-color: var(--accent); background: rgba(10, 102, 255, 0.14);"
+                    />
+                {/if}
             </div>
 
             <span

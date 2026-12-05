@@ -2283,7 +2283,7 @@ private fun DetailDialPanel(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             SegmentedPillBar(
-                options = listOf("Detail & Optics", "AI Blur", "Heal"),
+                options = listOf("Detail & Optics", "Lens Blur", "Heal"),
                 selectedIndex = subMode.coerceIn(0, 2),
                 tokens = tokens,
                 onSelect = onSubModeChange,
@@ -2401,7 +2401,7 @@ private fun DetailDialPanel(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     StudioMiniChip(
-                        label = if (lb.aiFocus) "AI Subject Focus" else "Point Focus",
+                        label = if (lb.aiFocus) "Auto Focus" else "Point Focus",
                         selected = lb.aiFocus,
                         tokens = tokens,
                         onClick = {
@@ -2817,13 +2817,13 @@ private fun CropAndMasksDialPanel(
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    StudioMiniChip("+ AI Subject", false, tokens) {
+                    StudioMiniChip("+ Subject", false, tokens) {
                         addNewMask("Subject", DevMaskShape(kind = "ai_subject"), mapOf("exposure" to 0.25f, "clarity" to 10f))
                     }
-                    StudioMiniChip("+ AI Sky", false, tokens) {
+                    StudioMiniChip("+ Sky", false, tokens) {
                         addNewMask("Sky", DevMaskShape(kind = "ai_sky"), mapOf("exposure" to -0.35f, "dehaze" to 12f))
                     }
-                    StudioMiniChip("+ AI BG", false, tokens) {
+                    StudioMiniChip("+ Background", false, tokens) {
                         addNewMask("BG", DevMaskShape(kind = "ai_background"), mapOf("exposure" to -0.3f))
                     }
                     StudioMiniChip("+ Brush", false, tokens) {
@@ -2865,9 +2865,9 @@ private fun CropAndMasksDialPanel(
                         settings.masks.forEachIndexed { idx, mask ->
                             val k = mask.components.firstOrNull()?.shape?.kind ?: "radial"
                             val tag = when (k) {
-                                "ai_subject" -> "AI Subj"
-                                "ai_sky" -> "AI Sky"
-                                "ai_background" -> "AI BG"
+                                "ai_subject" -> "Subject"
+                                "ai_sky" -> "Sky"
+                                "ai_background" -> "BG"
                                 "brush" -> "Brush"
                                 "linear" -> "Linear"
                                 "luminance_range" -> "Luma"
@@ -2942,7 +2942,7 @@ private fun CropAndMasksDialPanel(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "Add an AI Subject, AI Sky, Brush, Radial, Linear, Luma, or Color Range mask above.",
+                            text = "Add a Subject, Sky, Brush, Radial, Linear, Luma, or Color Range mask above.",
                             style = MaterialTheme.typography.bodySmall,
                             color = tokens.textTertiary,
                         )

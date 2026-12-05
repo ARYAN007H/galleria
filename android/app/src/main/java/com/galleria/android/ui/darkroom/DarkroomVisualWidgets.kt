@@ -50,6 +50,7 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -76,29 +77,43 @@ fun LiveRgbHistogram(
     ) {
         Canvas(modifier = Modifier.matchParentSize()) {
             val bins = histogram.l.size.coerceAtLeast(1)
-            val maxVal = max(
-                max(histogram.r.maxOrNull() ?: 1, histogram.g.maxOrNull() ?: 1),
-                max(histogram.b.maxOrNull() ?: 1, histogram.l.maxOrNull() ?: 1),
-            ).coerceAtLeast(1).toFloat()
-
-            fun drawChannel(values: IntArray, color: Color) {
-                val path = Path().apply {
-                    moveTo(0f, size.height)
-                    for (i in 0 until bins) {
-                        val x = (i.toFloat() / (bins - 1).coerceAtLeast(1)) * size.width
-                        val y = size.height - ((values[i] / maxVal).coerceIn(0f, 1f) * size.height)
-                        lineTo(x, y)
-                    }
-                    lineTo(size.width, size.height)
-                    close()
+            // Compute ceiling from inner bins (1..bins-2) so pure-black / pure-white edge spikes
+            // never squash all midtone histogram detail to an unreadable flat line.
+            fun innerMax(arr: IntArray): Int {
+                if (arr.size <= 2) return arr.maxOrNull() ?: 1
+                var m = 0
+                for (i in 1 until arr.size - 1) {
+                    if (arr[i] > m) m = arr[i]
                 }
-                drawPath(path, color)
+                return if (m > 0) m else (arr.maxOrNull() ?: 1)
+            }
+            val maxVal = max(
+                max(innerMax(histogram.r), innerMax(histogram.g)),
+                max(innerMax(histogram.b), innerMax(histogram.l)),
+            ).coerceAtLeast(1).toFloat() * 1.08f
+
+            val strokeW = 1.1.dp.toPx()
+            fun drawChannel(values: IntArray, fillColor: Color, strokeColor: Color) {
+                val fillPath = Path()
+                val linePath = Path()
+                fillPath.moveTo(0f, size.height)
+                for (i in 0 until bins) {
+                    val x = (i.toFloat() / (bins - 1).coerceAtLeast(1)) * size.width
+                    val norm = (values[i] / maxVal).coerceIn(0f, 1f).pow(0.76f)
+                    val y = size.height - (norm * size.height)
+                    fillPath.lineTo(x, y)
+                    if (i == 0) linePath.moveTo(x, y) else linePath.lineTo(x, y)
+                }
+                fillPath.lineTo(size.width, size.height)
+                fillPath.close()
+                drawPath(fillPath, fillColor)
+                drawPath(linePath, strokeColor, style = Stroke(width = strokeW))
             }
 
-            drawChannel(histogram.r, Color(0x7EEF5350))
-            drawChannel(histogram.g, Color(0x7E4ADE80))
-            drawChannel(histogram.b, Color(0x7E60A5FA))
-            drawChannel(histogram.l, lumaColor)
+            drawChannel(histogram.r, Color(0x5AEF5350), Color(0xCCFF6B6B))
+            drawChannel(histogram.g, Color(0x5A4ADE80), Color(0xCC5CE68A))
+            drawChannel(histogram.b, Color(0x5A60A5FA), Color(0xCC74B4FF))
+            drawChannel(histogram.l, lumaColor, Color(0xB8FFFFFF))
         }
     }
 }
