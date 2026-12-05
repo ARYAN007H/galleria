@@ -16,7 +16,7 @@ export interface GalleriaRecipePayload {
 
 const COMPACT_KEYS: Array<[keyof AdjustmentState, string]> = [
     ['temperature', 't'],
-    ['tint', 'n'],
+    ['tint', 'nt'],
     ['exposure', 'e'],
     ['contrast', 'c'],
     ['highlights', 'h'],
@@ -197,13 +197,14 @@ export function renderRecipeCardToCanvas(
         ry += 22;
     }
 
-    // Scannable QR Code bottom-right
+    // Scannable QR Code bottom-right (ISO 4-module quiet zone for instant phone lock)
     const qrUri = encodeRecipeQrUri(opts.name, opts.adj, opts.lutId);
     const qr = generateQrMatrix(qrUri);
-    const qrBoxSize = 156;
+    const qrBoxSize = 160;
     const qrX = rx;
     const qrY = H - 48 - qrBoxSize;
-    const cell = qrBoxSize / (qr.size + 4);
+    const qz = 4;
+    const cell = qrBoxSize / (qr.size + qz * 2);
 
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(qrX, qrY, qrBoxSize, qrBoxSize);
@@ -211,7 +212,7 @@ export function renderRecipeCardToCanvas(
     for (let r = 0; r < qr.size; r++) {
         for (let c = 0; c < qr.size; c++) {
             if (qr.modules[r][c]) {
-                ctx.fillRect(qrX + (c + 2) * cell, qrY + (r + 2) * cell, Math.ceil(cell), Math.ceil(cell));
+                ctx.fillRect(qrX + (c + qz) * cell, qrY + (r + qz) * cell, Math.ceil(cell), Math.ceil(cell));
             }
         }
     }

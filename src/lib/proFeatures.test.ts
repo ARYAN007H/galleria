@@ -228,13 +228,16 @@ test('ISO/IEC 18004 QR generator & Recipe Card URI/JSON round-trip', () => {
         exposure: 0.4,
         contrast: 20,
         temperature: 7000,
+        tint: 12,
     };
     const uri = encodeRecipeQrUri('Golden Coast', adj, 'fuji-3513');
     assert.ok(uri.startsWith('galleria://recipe/v1?'));
+    assert.ok(uri.includes('nt=12'));
 
     const decoded = decodeRecipeQrUri(uri);
     assert.ok(decoded);
     assert.equal(decoded.name, 'Golden Coast');
+    assert.equal(decoded.adjustments.tint, 12);
     assert.ok(Math.abs((decoded.adjustments.exposure ?? 0) - 0.4) < 0.01);
     assert.equal(decoded.lutId, 'fuji-3513');
 

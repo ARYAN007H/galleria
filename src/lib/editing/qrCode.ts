@@ -331,7 +331,7 @@ export function renderQrSvg(
     opts: { fg?: string; bg?: string; quietZone?: number; sizePx?: number } = {}
 ): string {
     const qr = generateQrMatrix(text);
-    const qz = opts.quietZone ?? 3;
+    const qz = opts.quietZone ?? 4;
     const fg = opts.fg ?? '#111114';
     const bg = opts.bg ?? '#ffffff';
     const dim = qr.size + qz * 2;
