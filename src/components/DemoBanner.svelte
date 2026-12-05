@@ -4,7 +4,7 @@
      * the Tauri/Android shells. Sits as the first flex row of App.svelte so the
      * layout below simply gives up its height instead of being overlaid.
      */
-    export let href = 'https://humon.is-a.dev/projects/galleria#download';
+    export let href = 'https://humon.is-a.dev/projects/galleria#downloads';
 </script>
 
 <aside class="demo-banner" role="note">
