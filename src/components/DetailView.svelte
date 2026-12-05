@@ -32,6 +32,9 @@
     import { computeLoupeZoom, clampLoupePan, type LoupeState } from '../lib/editing/darkroomTools';
     import { formatPhotoExif } from '../lib/virtualGrid';
     import { getCachedThumb } from '../lib/thumbLoader';
+    import { computeFocusPeakingOverlay } from '../lib/culling/burstStack';
+    import { startDragAppWindow } from '../lib/windowChrome';
+    import WindowControls from './WindowControls.svelte';
     import {
         X,
         ChevronLeft,
@@ -49,6 +52,8 @@
         ZoomIn,
         ZoomOut,
         ImageOff,
+        Focus,
+        FastForward,
     } from 'lucide-svelte';
 
     const dispatch = createEventDispatcher<{
@@ -68,10 +73,46 @@
     let imgFailed = false;
     let fullImgLoaded = false;
 
-    // 100%/200% Loupe Zoom & Pan
+    // 100%/200% Loupe Zoom & Pan + Focus-Peaking + Auto-Advance Culling
     let loupe: LoupeState = { zoom: 1, panX: 0, panY: 0 };
     let panning = false;
     let panStart = { x: 0, y: 0, panX: 0, panY: 0 };
+    let focusPeakingEnabled = false;
+    let autoAdvanceCulling = false;
+    let focusSharpPercent = 0;
+    let focusCanvasEl: HTMLCanvasElement;
+
+    function renderFocusPeakOverlay() {
+        if (!focusCanvasEl || !heroImgEl || !focusPeakingEnabled || !heroImgEl.complete || heroImgEl.naturalWidth === 0) {
+            return;
+        }
+        const scale = Math.min(1, 680 / Math.max(1, heroImgEl.naturalWidth, heroImgEl.naturalHeight));
+        const w = Math.max(8, Math.round(heroImgEl.naturalWidth * scale));
+        const h = Math.max(8, Math.round(heroImgEl.naturalHeight * scale));
+        focusCanvasEl.width = w;
+        focusCanvasEl.height = h;
+        const ctx = focusCanvasEl.getContext('2d');
+        if (!ctx) return;
+        try {
+            ctx.drawImage(heroImgEl, 0, 0, w, h);
+            const imgData = ctx.getImageData(0, 0, w, h);
+            const peak = computeFocusPeakingOverlay(imgData.data, w, h, { threshold: 105 });
+            focusSharpPercent = peak.sharpPercent;
+            ctx.clearRect(0, 0, w, h);
+            ctx.putImageData(new ImageData(new Uint8ClampedArray(peak.overlay), w, h), 0, 0);
+        } catch {
+            // Tainted cross-origin image cannot be readback; fail gracefully
+            ctx.clearRect(0, 0, w, h);
+        }
+    }
+
+    function toggleFocusPeaking() {
+        focusPeakingEnabled = !focusPeakingEnabled;
+        if (focusPeakingEnabled) {
+            tick().then(() => renderFocusPeakOverlay());
+            pushToast('Focus Peaking ON — sharp edges highlighted in amber', 'info');
+        }
+    }
 
     $: currentPhoto = $selectedPhoto;
     $: isVideo = currentPhoto?.mediaType === 'video';
@@ -196,17 +237,22 @@
         setPhotoRating(photoId, stars);
         if (stars === 0) showCullingHud('Rating Cleared', rec?.title || currentPhoto?.filename, 'neutral');
         else showCullingHud('★'.repeat(stars) + '☆'.repeat(5 - stars), `${stars} of 5 Stars`, 'accent');
+        if (autoAdvanceCulling && stars > 0) {
+            setTimeout(() => next(), 160);
+        }
     }
 
     function flagWithHud(photoId: number, kind: 'pick' | 'reject') {
-        const prev = $photoFlags[photoId] ?? 'none';
+        const prevFlag = $photoFlags[photoId] ?? 'none';
         togglePhotoFlag(photoId, kind);
-        if (prev === kind) {
+        if (prevFlag === kind) {
             showCullingHud('Flag Cleared', rec?.title || currentPhoto?.filename, 'neutral');
         } else if (kind === 'pick') {
             showCullingHud('Picked', 'Added to keeper selection', 'accent');
+            if (autoAdvanceCulling) setTimeout(() => next(), 160);
         } else {
             showCullingHud('Rejected', 'Marked for archive cleanup', 'danger');
+            if (autoAdvanceCulling) setTimeout(() => next(), 160);
         }
     }
 
@@ -300,11 +346,15 @@
         aria-label="Photograph Inspection"
     >
         <!-- Top Inspection Bar -->
+        <!-- svelte-ignore a11y-no-static-element-interactions -->
         <header
+            data-tauri-drag-region
+            on:mousedown={startDragAppWindow}
             class="flex h-13 shrink-0 items-center justify-between gap-2 border-b px-3 sm:gap-4 sm:px-5"
             style="border-color: var(--border-subtle); background: var(--bg-elevated);"
         >
             <div class="flex min-w-0 items-center gap-2 sm:gap-3">
+                <WindowControls />
                 <button
                     type="button"
                     class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors hover:opacity-80"
@@ -319,13 +369,35 @@
                         {rec?.title || currentPhoto.filename}
                     </h2>
                     <p class="font-mono-tech hidden truncate text-[10px] sm:block" style="color: var(--text-tertiary);">
-                        {currentIdx + 1} / {$filteredPhotos.length} · {currentPhoto.filename}
+                        {currentIdx + 1} / {$filteredPhotos.length} · {currentPhoto.filename}{#if focusPeakingEnabled && focusSharpPercent > 0} · Peak {focusSharpPercent}%{/if}
                     </p>
                 </div>
             </div>
 
             <div class="flex shrink-0 items-center gap-1.5 sm:gap-2">
                 {#if !isVideo}
+                    <button
+                        type="button"
+                        class="hidden items-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap transition-colors md:flex"
+                        style="background: {focusPeakingEnabled ? 'rgba(245, 158, 11, 0.2)' : 'var(--bg-surface)'}; color: {focusPeakingEnabled ? '#f59e0b' : 'var(--text-secondary)'};"
+                        title="Toggle 1:1 Focus-Peaking Sharpness Overlay"
+                        on:click={toggleFocusPeaking}
+                    >
+                        <Focus size={12} />
+                        Focus Peak
+                    </button>
+
+                    <button
+                        type="button"
+                        class="hidden items-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap transition-colors lg:flex"
+                        style="background: {autoAdvanceCulling ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; color: {autoAdvanceCulling ? 'var(--accent-text)' : 'var(--text-secondary)'};"
+                        title="Automatically advance to next frame after rating or picking"
+                        on:click={() => (autoAdvanceCulling = !autoAdvanceCulling)}
+                    >
+                        <FastForward size={12} />
+                        Auto-Next
+                    </button>
+
                     <button
                         type="button"
                         data-detail-loupe
@@ -454,22 +526,33 @@
                             />
                         {/if}
                         <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
-                        <img
-                            bind:this={heroImgEl}
-                            src={imgSrc}
-                            alt={rec?.title || currentPhoto.filename}
-                            draggable="false"
-                            decoding="async"
-                            on:error={() => (imgFailed = true)}
-                            on:load={() => {
-                                imgFailed = false;
-                                fullImgLoaded = true;
-                            }}
-                            on:dblclick={handleStageDblClick}
-                            on:pointerdown={handleStagePointerDown}
-                            class="max-h-[calc(100vh-110px)] max-w-full select-none rounded-xl object-contain shadow-2xl transition-[transform,opacity] duration-150 ease-out"
-                            style="opacity: {fullImgLoaded || !thumbFallbackSrc ? 1 : 0.01}; transform: scale({loupe.zoom}) translate({loupe.panX * 100}%, {loupe.panY * 100}%); cursor: {loupe.zoom > 1.01 ? (panning ? 'grabbing' : 'grab') : 'zoom-in'};"
-                        />
+                        <div class="relative inline-flex items-center justify-center">
+                            <img
+                                bind:this={heroImgEl}
+                                src={imgSrc}
+                                alt={rec?.title || currentPhoto.filename}
+                                draggable="false"
+                                decoding="async"
+                                on:error={() => (imgFailed = true)}
+                                on:load={() => {
+                                    imgFailed = false;
+                                    fullImgLoaded = true;
+                                    if (focusPeakingEnabled) renderFocusPeakOverlay();
+                                }}
+                                on:dblclick={handleStageDblClick}
+                                on:pointerdown={handleStagePointerDown}
+                                class="max-h-[calc(100vh-110px)] max-w-full select-none rounded-xl object-contain shadow-2xl transition-[transform,opacity] duration-150 ease-out"
+                                style="opacity: {fullImgLoaded || !thumbFallbackSrc ? 1 : 0.01}; transform: scale({loupe.zoom}) translate({loupe.panX * 100}%, {loupe.panY * 100}%); cursor: {loupe.zoom > 1.01 ? (panning ? 'grabbing' : 'grab') : 'zoom-in'};"
+                            />
+                            {#if focusPeakingEnabled}
+                                <canvas
+                                    bind:this={focusCanvasEl}
+                                    data-testid="focus-peak-canvas"
+                                    class="pointer-events-none absolute inset-0 h-full w-full rounded-xl object-contain transition-transform duration-150 ease-out"
+                                    style="transform: scale({loupe.zoom}) translate({loupe.panX * 100}%, {loupe.panY * 100}%);"
+                                ></canvas>
+                            {/if}
+                        </div>
                     {/if}
                 </div>
 

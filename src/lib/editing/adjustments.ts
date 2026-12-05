@@ -242,6 +242,12 @@ export interface AdjustmentState {
     // Local Adjustments & Retouching
     masks: MaskLayer[];
     spots: HealSpot[];
+
+    // 3D .cube LUT & Print Lab Soft Proofing
+    lutId?: string | null;
+    lutStrength?: number; // 0-100
+    softProofProfile?: 'off' | 'matte-rag' | 'glossy-baryta' | 'newsprint' | 'cmyk-coated';
+    showGamutWarning?: boolean;
 }
 
 export const HSL_COLORS = ['Red', 'Orange', 'Yellow', 'Green', 'Aqua', 'Blue', 'Purple', 'Magenta'] as const;
@@ -382,6 +388,10 @@ export const defaultAdjustments: AdjustmentState = {
 
     masks: [],
     spots: [],
+    lutId: null,
+    lutStrength: 100,
+    softProofProfile: 'off',
+    showGamutWarning: false,
 };
 
 export function cloneAdjustments(adj: AdjustmentState): AdjustmentState {

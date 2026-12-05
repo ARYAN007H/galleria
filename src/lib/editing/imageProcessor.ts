@@ -8,6 +8,8 @@ import { isDirectBrowserUrl } from '../thumbLoader';
 import { toDevelopSettings, autoPatchToState, type DevelopSettings } from './developSettings';
 import { renderBrowserDevelop } from './browserEngine';
 import type { AdjustmentState } from './adjustments';
+import type { ExportColorSpace } from './exportFormats';
+import { serializeXmpSidecar } from './xmpSidecar';
 
 interface ProcessResult {
     previewPath: string;
@@ -46,6 +48,8 @@ export interface ExportImageOptions {
     maxLongEdge: number;
     bitDepth?: 8 | 16;
     hdr?: boolean;
+    colorSpace?: ExportColorSpace;
+    writeXmp?: boolean;
 }
 
 let isProcessing = false;
@@ -215,7 +219,30 @@ export async function exportImage(
     });
 }
 
-export async function writeXmpSidecar(photoPath: string, adjustments: AdjustmentState): Promise<string | null> {
+export async function writeXmpSidecar(
+    photoPath: string,
+    adjustments: AdjustmentState,
+    meta?: { rating?: number; flag?: 'pick' | 'reject' | 'none'; filename?: string }
+): Promise<string | null> {
+    if (!isTauriEnvironment()) {
+        const xml = serializeXmpSidecar(adjustments, {
+            rating: meta?.rating,
+            flag: meta?.flag,
+        });
+        if (typeof document !== 'undefined') {
+            const stem = (meta?.filename || photoPath.split('/').pop() || 'photograph').replace(/\.[^.]+$/, '');
+            const blob = new Blob([xml], { type: 'application/rdf+xml;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `${stem}.xmp`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 2500);
+        }
+        return xml;
+    }
     try {
         return await invokeCommand<string>('write_xmp_sidecar', {
             photoPath,

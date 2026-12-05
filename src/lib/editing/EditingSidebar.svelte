@@ -40,6 +40,14 @@
     import SnapshotPanel from './panels/SnapshotPanel.svelte';
 
     import {
+        BUILT_IN_LUTS,
+        parseCubeLut,
+        registerCustomCubeLut,
+        getCustomCubeLuts,
+    } from './cubeLut';
+    import { SOFT_PROOF_PROFILES, type SoftProofProfileId } from '../framing/softProof';
+
+    import {
         SlidersHorizontal,
         Film,
         Crop,
@@ -58,6 +66,9 @@
         FlipHorizontal2,
         FlipVertical2,
         Check,
+        QrCode,
+        Upload,
+        GitBranch,
     } from 'lucide-svelte';
 
     export let adjustments: AdjustmentState;
@@ -97,7 +108,44 @@
         toggleShadowClip: void;
         toggleHighlightClip: void;
         toggleMaskOverlay: void;
+        openQrRecipeCard: void;
+        createVirtualCopy: string;
+        selectVirtualCopy: string;
+        deleteVirtualCopy: string;
     }>();
+
+    export let virtualCopies: Array<{ id: string; name: string; updatedAt: number }> = [];
+    export let activeVirtualCopyId: string = 'master';
+
+    let customLuts = getCustomCubeLuts();
+    let cubeFileInput: HTMLInputElement;
+
+    async function handleImportCubeLut(e: Event) {
+        const file = (e.currentTarget as HTMLInputElement).files?.[0];
+        if (!file) return;
+        try {
+            const text = await file.text();
+            const parsed = parseCubeLut(text, file.name.replace(/\.cube$/i, ''));
+            registerCustomCubeLut(parsed);
+            customLuts = getCustomCubeLuts();
+            dispatch('change', { lutId: parsed.id, lutStrength: 100 });
+            pushToast(`Loaded 3D LUT “${parsed.title}” (${parsed.size}³)`, 'success');
+        } catch (err) {
+            pushToast(err instanceof Error ? err.message : 'Invalid .cube LUT file', 'error');
+        }
+        (e.currentTarget as HTMLInputElement).value = '';
+    }
+
+    async function handleCreateVirtualCopy() {
+        const name = await openPromptDialog({
+            title: 'Create Virtual Copy',
+            message: 'Branch an independent non-destructive look for this frame without duplicating the source file.',
+            placeholder: 'e.g. Monochrome Print Edit',
+            confirmLabel: 'Create Copy',
+        });
+        if (!name) return;
+        dispatch('createVirtualCopy', name);
+    }
 
     type SidebarTab = 'develop' | 'recipes' | 'crop' | 'masks' | 'retouch' | 'history';
     let activeTab: SidebarTab = 'develop';
@@ -526,18 +574,133 @@
 
         {:else if activeTab === 'recipes'}
             <div class="space-y-4">
-                <div class="flex items-center justify-between">
+                <div class="flex items-center justify-between gap-1.5">
                     <span class="text-xs font-semibold" style="color: var(--text-secondary);">
                         Film Recipes
                     </span>
-                    <button
-                        type="button"
-                        class="flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-medium"
-                        style="background: var(--accent-subtle); color: var(--accent-text);"
-                        on:click={handleSaveCustomRecipe}
-                    >
-                        <Plus size={12} /> Save Current
-                    </button>
+                    <div class="flex items-center gap-1.5">
+                        <button
+                            type="button"
+                            class="flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium whitespace-nowrap"
+                            style="border-color: var(--border-subtle); color: var(--text-primary); background: var(--bg-surface);"
+                            title="Export or import a scannable QR Recipe Card"
+                            on:click={() => dispatch('openQrRecipeCard')}
+                        >
+                            <QrCode size={12} /> QR Card
+                        </button>
+                        <button
+                            type="button"
+                            class="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium whitespace-nowrap"
+                            style="background: var(--accent-subtle); color: var(--accent-text);"
+                            on:click={handleSaveCustomRecipe}
+                        >
+                            <Plus size={12} /> Save
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 3D .cube LUT Engine -->
+                <div class="rounded-2xl p-3 space-y-2.5" style="background: var(--bg-surface);">
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="text-[11px] font-semibold uppercase tracking-[0.08em]" style="color: var(--text-secondary);">
+                            3D .cube LUTs
+                        </span>
+                        <button
+                            type="button"
+                            class="flex items-center gap-1 text-[11px] font-medium hover:underline"
+                            style="color: var(--accent-text);"
+                            on:click={() => cubeFileInput?.click()}
+                        >
+                            <Upload size={11} /> Import .cube
+                        </button>
+                        <input
+                            bind:this={cubeFileInput}
+                            type="file"
+                            accept=".cube"
+                            class="hidden"
+                            on:change={handleImportCubeLut}
+                        />
+                    </div>
+                    <div class="flex flex-wrap gap-1.5">
+                        <button
+                            type="button"
+                            class="rounded-lg border px-2 py-1 text-[11px] font-medium"
+                            style="background: {!adjustments.lutId ? 'var(--accent-subtle)' : 'var(--bg-elevated)'}; border-color: {!adjustments.lutId ? 'var(--accent)' : 'var(--border-subtle)'}; color: var(--text-primary);"
+                            on:click={() => dispatch('change', { lutId: null })}
+                        >
+                            None
+                        </button>
+                        {#each BUILT_IN_LUTS as lut (lut.id)}
+                            <button
+                                type="button"
+                                class="rounded-lg border px-2 py-1 text-[11px] font-medium"
+                                style="background: {adjustments.lutId === lut.id ? 'var(--accent-subtle)' : 'var(--bg-elevated)'}; border-color: {adjustments.lutId === lut.id ? 'var(--accent)' : 'var(--border-subtle)'}; color: var(--text-primary);"
+                                title={lut.description}
+                                on:click={() => dispatch('change', { lutId: lut.id, lutStrength: adjustments.lutStrength ?? 100 })}
+                            >
+                                {lut.name}
+                            </button>
+                        {/each}
+                        {#each customLuts as clut (clut.id)}
+                            <button
+                                type="button"
+                                class="rounded-lg border px-2 py-1 text-[11px] font-medium"
+                                style="background: {adjustments.lutId === clut.id ? 'var(--accent-subtle)' : 'var(--bg-elevated)'}; border-color: {adjustments.lutId === clut.id ? 'var(--accent)' : 'var(--border-subtle)'}; color: var(--text-primary);"
+                                on:click={() => dispatch('change', { lutId: clut.id, lutStrength: adjustments.lutStrength ?? 100 })}
+                            >
+                                {clut.title} ({clut.size}³)
+                            </button>
+                        {/each}
+                    </div>
+                    {#if adjustments.lutId}
+                        <div>
+                            <div class="mb-1 flex items-center justify-between text-[11px]">
+                                <span style="color: var(--text-tertiary);">LUT Strength</span>
+                                <span class="font-mono-tech tabular-nums" style="color: var(--accent-text);">{Math.round(adjustments.lutStrength ?? 100)}%</span>
+                            </div>
+                            <input
+                                type="range"
+                                min="0"
+                                max="100"
+                                value={adjustments.lutStrength ?? 100}
+                                class="studio-range"
+                                on:input={(e) => scrub('lutStrength', Number(e.currentTarget.value))}
+                                on:change={(e) => emit('lutStrength', Number(e.currentTarget.value))}
+                            />
+                        </div>
+                    {/if}
+                </div>
+
+                <!-- Print Soft Proofing Quick Check -->
+                <div class="rounded-2xl p-3 space-y-2" style="background: var(--bg-surface);">
+                    <div class="flex items-center justify-between">
+                        <span class="text-[11px] font-semibold uppercase tracking-[0.08em]" style="color: var(--text-secondary);">
+                            Print Soft Proof
+                        </span>
+                        {#if adjustments.softProofProfile && adjustments.softProofProfile !== 'off'}
+                            <button
+                                type="button"
+                                class="text-[10.5px] font-medium px-2 py-0.5 rounded-md"
+                                style="background: {adjustments.showGamutWarning ? 'rgba(236, 72, 153, 0.2)' : 'var(--bg-elevated)'}; color: {adjustments.showGamutWarning ? '#f472b6' : 'var(--text-secondary)'};"
+                                on:click={() => emit('showGamutWarning', !adjustments.showGamutWarning)}
+                            >
+                                {adjustments.showGamutWarning ? 'Gamut Overlay ON' : 'Check Gamut'}
+                            </button>
+                        {/if}
+                    </div>
+                    <div class="flex flex-wrap gap-1.5">
+                        {#each SOFT_PROOF_PROFILES as prof (prof.id)}
+                            <button
+                                type="button"
+                                class="rounded-lg border px-2 py-1 text-[10.5px] font-medium"
+                                style="background: {(adjustments.softProofProfile ?? 'off') === prof.id ? 'var(--accent-subtle)' : 'var(--bg-elevated)'}; border-color: {(adjustments.softProofProfile ?? 'off') === prof.id ? 'var(--accent)' : 'var(--border-subtle)'}; color: var(--text-primary);"
+                                title={prof.description}
+                                on:click={() => emit('softProofProfile', prof.id)}
+                            >
+                                {prof.shortName}
+                            </button>
+                        {/each}
+                    </div>
                 </div>
 
                 {#if activePresetObj}
@@ -727,6 +890,60 @@
 
         {:else if activeTab === 'history'}
             <div class="space-y-4">
+                <!-- Virtual Copies (Independent Non-Destructive Variants) -->
+                <div class="rounded-2xl p-3 space-y-2.5" style="background: var(--bg-surface);">
+                    <div class="flex items-center justify-between">
+                        <span class="flex items-center gap-1.5 text-xs font-semibold" style="color: var(--text-primary);">
+                            <GitBranch size={13} style="color: var(--accent);" />
+                            Virtual Copies
+                        </span>
+                        <button
+                            type="button"
+                            class="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium"
+                            style="background: var(--accent-subtle); color: var(--accent-text);"
+                            on:click={handleCreateVirtualCopy}
+                        >
+                            <Plus size={11} /> New Copy
+                        </button>
+                    </div>
+                    <div class="space-y-1">
+                        <button
+                            type="button"
+                            class="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-xs transition-colors"
+                            style="background: {activeVirtualCopyId === 'master' ? 'var(--accent-subtle)' : 'var(--bg-elevated)'}; color: var(--text-primary);"
+                            on:click={() => dispatch('selectVirtualCopy', 'master')}
+                        >
+                            <span class="font-medium">Master Original</span>
+                            <span class="font-mono-tech text-[10px]" style="color: var(--text-tertiary);">
+                                {activeVirtualCopyId === 'master' ? 'ACTIVE' : 'BASE'}
+                            </span>
+                        </button>
+                        {#each virtualCopies as vc (vc.id)}
+                            <div
+                                class="flex items-center justify-between gap-1 rounded-xl px-2.5 py-1.5 text-xs"
+                                style="background: {activeVirtualCopyId === vc.id ? 'var(--accent-subtle)' : 'var(--bg-elevated)'}; color: var(--text-primary);"
+                            >
+                                <button
+                                    type="button"
+                                    class="min-w-0 flex-1 truncate text-left font-medium"
+                                    on:click={() => dispatch('selectVirtualCopy', vc.id)}
+                                >
+                                    {vc.name}
+                                </button>
+                                <button
+                                    type="button"
+                                    class="rounded-md p-1 opacity-60 hover:opacity-100"
+                                    style="color: var(--text-tertiary);"
+                                    aria-label={`Delete virtual copy ${vc.name}`}
+                                    on:click={() => dispatch('deleteVirtualCopy', vc.id)}
+                                >
+                                    <Trash2 size={11} />
+                                </button>
+                            </div>
+                        {/each}
+                    </div>
+                </div>
+
                 <SnapshotPanel
                     {adjustments}
                     expanded={true}

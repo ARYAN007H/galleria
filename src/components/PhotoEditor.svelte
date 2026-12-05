@@ -65,7 +65,15 @@
     import CropOverlay from '../lib/editing/CropOverlay.svelte';
     import MaskingOverlay from '../lib/editing/MaskingOverlay.svelte';
     import ExportDialog from '../lib/editing/ExportDialog.svelte';
+    import RecipeCardModal from '../lib/editing/RecipeCardModal.svelte';
+    import WindowControls from './WindowControls.svelte';
     import GridImage from './GridImage.svelte';
+    import { startDragAppWindow } from '../lib/windowChrome';
+    import { encodeTiff16 } from '../lib/editing/exportFormats';
+    import { enqueueExportJobs } from '../lib/stores/exportQueue';
+    import { applyCubeLutRgba, resolveCubeLutById } from '../lib/editing/cubeLut';
+    import { applySoftProofRgba } from '../lib/framing/softProof';
+    import { isTauriEnvironment } from '../lib/tauriMock';
 
     import {
         ArrowLeft,
@@ -129,6 +137,96 @@
     let isExporting = false;
     let recordingWipe = false;
     let showExportDialog = false;
+    let showRecipeCardModal = false;
+
+    interface VirtualCopyRecord {
+        id: string;
+        name: string;
+        updatedAt: number;
+        adjustments: AdjustmentState;
+    }
+    let virtualCopies: VirtualCopyRecord[] = [];
+    let activeVirtualCopyId = 'master';
+    let masterAdjustmentsSnapshot: AdjustmentState = cloneAdjustments(defaultAdjustments);
+
+    function vcStorageKey(pid: number) {
+        return `galleria-vc-v1-${pid}`;
+    }
+
+    function loadVirtualCopies(pid: number) {
+        activeVirtualCopyId = 'master';
+        if (typeof window === 'undefined') {
+            virtualCopies = [];
+            return;
+        }
+        try {
+            const raw = localStorage.getItem(vcStorageKey(pid));
+            const parsed = raw ? safeJsonParse<VirtualCopyRecord[]>(raw) : null;
+            virtualCopies = Array.isArray(parsed) ? parsed : [];
+        } catch {
+            virtualCopies = [];
+        }
+    }
+
+    function saveVirtualCopies(pid: number, copies: VirtualCopyRecord[]) {
+        if (typeof window === 'undefined') return;
+        try {
+            localStorage.setItem(vcStorageKey(pid), JSON.stringify(copies));
+        } catch {
+            // ignore
+        }
+    }
+
+    function handleCreateVirtualCopy(e: CustomEvent<string>) {
+        if (activeVirtualCopyId === 'master') {
+            masterAdjustmentsSnapshot = cloneAdjustments(adjustments);
+        }
+        const vc: VirtualCopyRecord = {
+            id: `vc-${Date.now().toString(36)}`,
+            name: e.detail,
+            updatedAt: Date.now(),
+            adjustments: cloneAdjustments(adjustments),
+        };
+        virtualCopies = [...virtualCopies, vc];
+        activeVirtualCopyId = vc.id;
+        saveVirtualCopies(photo.id, virtualCopies);
+        pushToast(`Created virtual copy “${vc.name}”`, 'success');
+    }
+
+    function handleSelectVirtualCopy(e: CustomEvent<string>) {
+        const targetId = e.detail;
+        if (targetId === activeVirtualCopyId) return;
+        // Persist edits on the outgoing branch before switching
+        if (activeVirtualCopyId === 'master') {
+            masterAdjustmentsSnapshot = cloneAdjustments(adjustments);
+        } else {
+            virtualCopies = virtualCopies.map((v) =>
+                v.id === activeVirtualCopyId ? { ...v, updatedAt: Date.now(), adjustments: cloneAdjustments(adjustments) } : v
+            );
+            saveVirtualCopies(photo.id, virtualCopies);
+        }
+        activeVirtualCopyId = targetId;
+        if (targetId === 'master') {
+            adjustments = cloneAdjustments(masterAdjustmentsSnapshot);
+        } else {
+            const found = virtualCopies.find((v) => v.id === targetId);
+            if (found) adjustments = cloneAdjustments(found.adjustments);
+        }
+        pushHistory(adjustments, targetId === 'master' ? 'Switch to Master' : 'Switch Virtual Copy');
+        runDevelopRender(false);
+    }
+
+    function handleDeleteVirtualCopy(e: CustomEvent<string>) {
+        const targetId = e.detail;
+        virtualCopies = virtualCopies.filter((v) => v.id !== targetId);
+        saveVirtualCopies(photo.id, virtualCopies);
+        if (activeVirtualCopyId === targetId) {
+            activeVirtualCopyId = 'master';
+            adjustments = cloneAdjustments(masterAdjustmentsSnapshot);
+            runDevelopRender(false);
+        }
+        pushToast('Removed virtual copy', 'info');
+    }
 
     let compareMode: 'off' | 'original' | 'split' = 'off';
     let splitPct = 50;
@@ -161,6 +259,7 @@
     $: isBrushActive = activeTool === 'mask' && selectedMask?.type === 'brush';
     $: if (photo && photo.id !== currentPhotoId) {
         currentPhotoId = photo.id;
+        loadVirtualCopies(photo.id);
         initForPhoto(photo);
     }
 
@@ -441,6 +540,8 @@
         if (
             draft &&
             applyCrop &&
+            !effectiveAdj.lutId &&
+            (!effectiveAdj.softProofProfile || effectiveAdj.softProofProfile === 'off') &&
             webglRenderer?.isAvailable &&
             canUseWebGLFastPath(effectiveAdj)
         ) {
@@ -466,7 +567,18 @@
         lastRenderedH = res.imageData.height;
         lastRenderedRgba = new Uint8ClampedArray(res.imageData.data);
 
-        const displayBuf = new Uint8ClampedArray(res.imageData.data);
+        // In native Tauri mode, browserEngine didn't run — apply 3D LUT + Soft Proof post-pass cleanly here
+        if (isTauriEnvironment()) {
+            if (effectiveAdj.lutId) {
+                const lut = resolveCubeLutById(effectiveAdj.lutId);
+                if (lut) applyCubeLutRgba(lastRenderedRgba, lut, (effectiveAdj.lutStrength ?? 100) / 100);
+            }
+            if (effectiveAdj.softProofProfile && effectiveAdj.softProofProfile !== 'off') {
+                applySoftProofRgba(lastRenderedRgba, effectiveAdj.softProofProfile, Boolean(effectiveAdj.showGamutWarning));
+            }
+        }
+
+        const displayBuf = new Uint8ClampedArray(lastRenderedRgba);
         const clipStats = applyClippingOverlay(displayBuf, {
             showShadows: showShadowClipping,
             showHighlights: showHighlightClipping,
@@ -660,14 +772,60 @@
         }
     }
 
+    async function performMasterExport(opts: ExportImageOptions) {
+        const ext = opts.format === 'jpeg' ? 'jpg' : opts.format === 'tiff' ? 'tif' : opts.format;
+        const stem = photo.filename.replace(/\.[^.]+$/, '');
+        const outFilename = `${stem}_galleria_${opts.colorSpace ?? 'srgb'}.${ext}`;
+
+        if (!isTauriEnvironment() && opts.format === 'tiff' && lastRenderedRgba && lastRenderedW > 0 && lastRenderedH > 0) {
+            const tiffBytes = encodeTiff16(
+                lastRenderedW,
+                lastRenderedH,
+                lastRenderedRgba,
+                opts.colorSpace ?? 'adobe-rgb',
+                300,
+            );
+            const blob = new Blob([tiffBytes.buffer as ArrayBuffer], { type: 'image/tiff' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = outFilename;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 4000);
+        } else if (!isTauriEnvironment() && canvasEl) {
+            const clean = getCleanAfterCanvas();
+            const mime =
+                opts.format === 'png'
+                    ? 'image/png'
+                    : opts.format === 'webp'
+                      ? 'image/webp'
+                      : 'image/jpeg';
+            const a = document.createElement('a');
+            a.href = clean.toDataURL(mime, Math.min(1, Math.max(0.5, opts.quality / 100)));
+            a.download = outFilename;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+        } else {
+            await exportImage(photo.path, adjustments, opts, outFilename);
+        }
+
+        if (opts.writeXmp) {
+            await writeXmpSidecar(photo.path, adjustments, { filename: photo.filename });
+        }
+    }
+
     async function handleExport(e: CustomEvent<ExportImageOptions>) {
         isExporting = true;
         try {
-            const ext = e.detail.format === 'jpeg' ? 'jpg' : e.detail.format;
-            const stem = photo.filename.replace(/\.[^.]+$/, '');
-            await exportImage(photo.path, adjustments, e.detail, `${stem}_galleria_01.${ext}`);
+            await performMasterExport(e.detail);
             showExportDialog = false;
-            pushToast(`Exported ${e.detail.format.toUpperCase()}`, 'success');
+            pushToast(
+                `Exported ${e.detail.format === 'tiff' ? '16-bit TIFF' : e.detail.format.toUpperCase()} (${e.detail.colorSpace ?? 'srgb'})`,
+                'success',
+            );
         } catch (err) {
             console.error(err);
             pushToast('Export failed', 'error');
@@ -676,9 +834,38 @@
         }
     }
 
+    function handleQueueExport(e: CustomEvent<ExportImageOptions>) {
+        const opts = e.detail;
+        const jobFormat = opts.format === 'tiff' ? 'tiff16' : opts.format === 'png' ? 'png' : 'jpeg';
+        enqueueExportJobs([
+            {
+                photoId: photo.id,
+                filename: photo.filename,
+                format: jobFormat,
+                colorSpace: opts.colorSpace ?? 'display-p3',
+                writeXmp: Boolean(opts.writeXmp),
+                execute: () => performMasterExport(opts),
+            },
+        ]);
+        showExportDialog = false;
+        pushToast(`Queued ${photo.filename} in Batch Exporter`, 'info');
+    }
+
     async function handleExportXmp() {
-        await writeXmpSidecar(photo.path, adjustments);
-        pushToast('Exported XMP sidecar', 'success');
+        await writeXmpSidecar(photo.path, adjustments, { filename: photo.filename });
+        pushToast('Exported standard Adobe .xmp sidecar', 'success');
+    }
+
+    function handleImportRecipe(
+        e: CustomEvent<{ name: string; adjustments: Partial<AdjustmentState>; lutId?: string | null }>
+    ) {
+        adjustments = {
+            ...cloneAdjustments(defaultAdjustments),
+            ...e.detail.adjustments,
+            lutId: e.detail.lutId ?? null,
+        };
+        pushHistory(adjustments, `Import Recipe: ${e.detail.name}`);
+        runDevelopRender(false);
     }
 
     function getCleanAfterCanvas(): HTMLCanvasElement {
@@ -1063,9 +1250,15 @@
 <!-- Dedicated Neutral Darkroom Surface (Apple Photos Edit aesthetic — single ultra-clean header) -->
 <div class="darkroom-surface flex h-full flex-col overflow-hidden" style="background: var(--bg-base); color: var(--text-primary);">
     <!-- Single Minimalist Top Bar (Zero Duplicate Tools!) -->
-    <header class="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-2 px-3 py-2 sm:px-5 sm:gap-3">
-        <!-- Left: Circular Back + Quiet Title -->
+    <!-- svelte-ignore a11y-no-static-element-interactions -->
+    <header
+        data-tauri-drag-region
+        on:mousedown={startDragAppWindow}
+        class="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-2 px-3 py-2 sm:px-5 sm:gap-3"
+    >
+        <!-- Left: Integrated Frameless Window Controls + Circular Back + Quiet Title -->
         <div class="flex min-w-0 items-center gap-2.5 sm:gap-3">
+            <WindowControls />
             <button
                 type="button"
                 class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors hover:opacity-90"
@@ -1473,6 +1666,8 @@
             bind:healSize
             bind:healFeather
             bind:healOpacity
+            {virtualCopies}
+            {activeVirtualCopyId}
             photoId={photo.id}
             photoFilename={rec?.title || photo.filename}
             on:scrub={handleScrub}
@@ -1494,6 +1689,10 @@
             on:toggleShadowClip={toggleShadowClipping}
             on:toggleHighlightClip={toggleHighlightClipping}
             on:toggleMaskOverlay={toggleMaskOverlay}
+            on:openQrRecipeCard={() => (showRecipeCardModal = true)}
+            on:createVirtualCopy={handleCreateVirtualCopy}
+            on:selectVirtualCopy={handleSelectVirtualCopy}
+            on:deleteVirtualCopy={handleDeleteVirtualCopy}
         />
     </div>
 
@@ -1505,10 +1704,22 @@
             {recordingWipe}
             on:close={() => (showExportDialog = false)}
             on:export={handleExport}
+            on:queueExport={handleQueueExport}
             on:exportXmp={handleExportXmp}
             on:sendToAtelier={handleSendToAtelier}
             on:exportBeforeAfterCard={handleExportBeforeAfterCard}
             on:exportBeforeAfterWipe={handleExportBeforeAfterWipe}
+        />
+    {/if}
+
+    {#if showRecipeCardModal}
+        <RecipeCardModal
+            recipeName={filterPresets.find((p) => p.id === adjustments.activePresetId)?.name || rec?.title || 'Galleria Look'}
+            subtitle={exifInfo.subtitle}
+            {adjustments}
+            previewCanvas={canvasEl}
+            on:close={() => (showRecipeCardModal = false)}
+            on:importRecipe={handleImportRecipe}
         />
     {/if}
 </div>

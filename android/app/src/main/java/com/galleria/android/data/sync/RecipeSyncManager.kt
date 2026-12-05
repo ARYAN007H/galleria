@@ -2,9 +2,16 @@ package com.galleria.android.data.sync
 
 import android.content.Context
 import android.net.Uri
+import com.galleria.android.data.model.DevColor
+import com.galleria.android.data.model.DevEffects
+import com.galleria.android.data.model.DevGrain
+import com.galleria.android.data.model.DevLight
+import com.galleria.android.data.model.DevVignette
+import com.galleria.android.data.model.DevWb
 import com.galleria.android.data.model.DevelopSettings
 import com.galleria.android.engine.NativeLightCraftBridge
 import com.galleria.android.security.SecuritySanitizer
+import java.net.URLDecoder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -139,6 +146,78 @@ object RecipeSyncManager {
                 true
             }.getOrDefault(false)
         }
+
+    /**
+     * Decode a compact `galleria://recipe/v1?...` QR Recipe Card URI produced by Galleria Desktop.
+     */
+    fun parseRecipeQrUri(rawUri: String): RecipeBundleItem? {
+        val trimmed = rawUri.trim()
+        val prefix = "galleria://recipe/v1?"
+        if (!trimmed.startsWith(prefix)) return null
+        val query = trimmed.substring(prefix.length)
+        val params = buildMap<String, String> {
+            for (pair in query.split("&")) {
+                val eq = pair.indexOf('=')
+                if (eq > 0) {
+                    val key = runCatching { URLDecoder.decode(pair.substring(0, eq), "UTF-8") }.getOrNull() ?: continue
+                    val value = runCatching { URLDecoder.decode(pair.substring(eq + 1), "UTF-8") }.getOrNull() ?: ""
+                    put(key, value)
+                }
+            }
+        }
+        val name = SecuritySanitizer.sanitizeDisplayLabel(
+            params["n"] ?: params["name"] ?: "QR Recipe",
+            48,
+            "QR Recipe",
+        )
+        fun fParam(primary: String, alias: String, def: Float = 0f): Float =
+            (params[primary] ?: params[alias])?.toFloatOrNull() ?: def
+
+        val temp = fParam("t", "tmp", 6500f)
+        val tint = fParam("nt", "tnt", 0f)
+        val settings = DevelopSettings(
+            treatment = if (params["bw"] == "1") "bw" else "color",
+            wb = DevWb(
+                mode = if (temp != 6500f || tint != 0f) "custom" else "asShot",
+                temp = temp,
+                tint = tint,
+            ),
+            light = DevLight(
+                exposure = fParam("e", "exp", 0f),
+                contrast = fParam("c", "con", 0f),
+                highlights = fParam("h", "hi", 0f),
+                shadows = fParam("s", "sh", 0f),
+                whites = fParam("w", "wh", 0f),
+                blacks = fParam("b", "bk", 0f),
+            ),
+            color = DevColor(
+                vibrance = fParam("v", "vib", 0f),
+                saturation = fParam("a", "sat", 0f),
+            ),
+            effects = DevEffects(
+                texture = fParam("x", "tex", 0f),
+                clarity = fParam("l", "clr", 0f),
+                dehaze = fParam("d", "dhz", 0f),
+            ),
+            vignette = DevVignette(
+                amount = fParam("g", "vig", 0f),
+            ),
+            grain = DevGrain(
+                amount = fParam("r", "grn", 0f),
+            ),
+        ).sanitized()
+        return RecipeBundleItem(name = name, settings = settings)
+    }
+
+    /**
+     * Validate whether a JSON payload is a Galleria Desktop <-> Android `galleria-lan-sync-v1` bundle.
+     */
+    fun isLanSyncBundlePayload(raw: String): Boolean {
+        if (raw.isBlank() || raw.toByteArray(Charsets.UTF_8).size > SecuritySanitizer.MAX_RECIPE_IMPORT_BYTES) {
+            return false
+        }
+        return raw.contains("\"galleria-lan-sync-v1\"") && raw.contains("\"records\"")
+    }
 
     private fun escapeXml(input: String): String = input
         .replace("&", "&amp;")

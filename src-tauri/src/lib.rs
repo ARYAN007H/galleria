@@ -88,6 +88,7 @@ pub fn run() {
             commands::delete_photo_variant,
             commands::get_duplicate_groups,
             commands::run_phash_indexing,
+            commands::get_window_chrome_info,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

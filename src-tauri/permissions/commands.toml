@@ -339,3 +339,9 @@ commands.allow = ["process_image_binary"]
 identifier = "import-lightroom-catalog"
 description = "Import Lightroom catalog archives via LightCraft v0.21"
 commands.allow = ["import_lightroom_catalog"]
+
+[[permission]]
+identifier = "get-window-chrome-info"
+description = "Detect OS and tiling WM environment for integrated frameless window controls"
+commands.allow = ["get_window_chrome_info"]
+
