@@ -341,14 +341,15 @@ async function executeProcess(
 
     try {
         // On Tauri desktop, attempt zero-base64 binary GLRF preview IPC first
-        if (isTauriEnvironment() && opts.applyCrop !== false) {
+        // (supports both applyCrop: true and applyCrop: false so Crop tab shares identical color science)
+        if (isTauriEnvironment()) {
             try {
                 const raw = await invokeCommand<ArrayBuffer>('process_image_binary', {
                     imagePath: path,
                     settings,
                     draft: opts.draft === true,
                     maxPreviewEdge: maxEdge ?? null,
-                    applyCrop: true,
+                    applyCrop: opts.applyCrop !== false,
                 });
                 if (raw instanceof ArrayBuffer) {
                     const imgData = decodeGlrfBinaryFrame(raw);
@@ -406,7 +407,7 @@ export function processImage(
 ): Promise<{ imageData: ImageData | null; histogram: HistogramData | null }> {
     const version = ++requestVersion;
     const settings = toDevelopSettings(adjustments);
-    const edge = preview ? maxPreviewEdge : 2816;
+    const edge = maxPreviewEdge ?? (preview ? 900 : 1600);
 
     return new Promise((resolve, reject) => {
         if (isProcessing) {

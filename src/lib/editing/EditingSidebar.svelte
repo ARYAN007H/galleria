@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { createEventDispatcher } from 'svelte';
+    import { createEventDispatcher, tick } from 'svelte';
     import {
         defaultAdjustments,
         filterPresets,
@@ -245,8 +245,20 @@
         loadAttempt(!isBlobOrData);
     }
 
-    function toggleSection(id: string) {
-        openSections = { ...openSections, [id]: !openSections[id] };
+    function toggleSection(id: string, e?: MouseEvent) {
+        const opening = !openSections[id];
+        openSections = { ...openSections, [id]: opening };
+        if (id === 'lensBlur' && !opening && activeTool === 'lensblur') {
+            dispatch('activateTool', 'adjust');
+        }
+        if (opening && e?.currentTarget instanceof HTMLElement) {
+            const sectionEl = e.currentTarget.closest('section');
+            if (sectionEl) {
+                tick().then(() => {
+                    sectionEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                });
+            }
+        }
     }
 
     function applyRecipe(preset: FilterPreset) {
@@ -375,7 +387,7 @@
                         type="button"
                         class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
                         style="color: var(--text-primary);"
-                        on:click={() => toggleSection('basic')}
+                        on:click={(e) => toggleSection('basic', e)}
                     >
                         <span>Light &amp; Color</span>
                         {#if openSections.basic}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
@@ -398,7 +410,7 @@
                         type="button"
                         class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
                         style="color: var(--text-primary);"
-                        on:click={() => toggleSection('curve')}
+                        on:click={(e) => toggleSection('curve', e)}
                     >
                         <span>Tone Curve</span>
                         {#if openSections.curve}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
@@ -415,7 +427,7 @@
                         type="button"
                         class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
                         style="color: var(--text-primary);"
-                        on:click={() => toggleSection('hsl')}
+                        on:click={(e) => toggleSection('hsl', e)}
                     >
                         <span>Color Mixer · HSL</span>
                         {#if openSections.hsl}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
@@ -432,7 +444,7 @@
                         type="button"
                         class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
                         style="color: var(--text-primary);"
-                        on:click={() => toggleSection('pointColor')}
+                        on:click={(e) => toggleSection('pointColor', e)}
                     >
                         <span>Point Color</span>
                         {#if openSections.pointColor}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
@@ -449,7 +461,7 @@
                         type="button"
                         class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
                         style="color: var(--text-primary);"
-                        on:click={() => toggleSection('grading')}
+                        on:click={(e) => toggleSection('grading', e)}
                     >
                         <span>Color Grading</span>
                         {#if openSections.grading}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
@@ -466,7 +478,7 @@
                         type="button"
                         class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
                         style="color: var(--text-primary);"
-                        on:click={() => toggleSection('lensBlur')}
+                        on:click={(e) => toggleSection('lensBlur', e)}
                     >
                         <span>Lens Blur · Bokeh</span>
                         {#if openSections.lensBlur}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
@@ -491,7 +503,7 @@
                         type="button"
                         class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
                         style="color: var(--text-primary);"
-                        on:click={() => toggleSection('effects')}
+                        on:click={(e) => toggleSection('effects', e)}
                     >
                         <span>Vignette &amp; Film Grain</span>
                         {#if openSections.effects}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
@@ -508,7 +520,7 @@
                         type="button"
                         class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
                         style="color: var(--text-primary);"
-                        on:click={() => toggleSection('transform')}
+                        on:click={(e) => toggleSection('transform', e)}
                     >
                         <span>Upright &amp; Geometry</span>
                         {#if openSections.transform}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
@@ -525,7 +537,7 @@
                         type="button"
                         class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
                         style="color: var(--text-primary);"
-                        on:click={() => toggleSection('detail')}
+                        on:click={(e) => toggleSection('detail', e)}
                     >
                         <span>Detail &amp; Noise</span>
                         {#if openSections.detail}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
@@ -542,7 +554,7 @@
                         type="button"
                         class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
                         style="color: var(--text-primary);"
-                        on:click={() => toggleSection('optics')}
+                        on:click={(e) => toggleSection('optics', e)}
                     >
                         <span>Optics &amp; Defringe</span>
                         {#if openSections.optics}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
@@ -559,7 +571,7 @@
                         type="button"
                         class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
                         style="color: var(--text-primary);"
-                        on:click={() => toggleSection('calibration')}
+                        on:click={(e) => toggleSection('calibration', e)}
                     >
                         <span>Camera Calibration</span>
                         {#if openSections.calibration}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
@@ -880,12 +892,15 @@
         {:else if activeTab === 'retouch'}
             <HealPanel
                 {adjustments}
+                active={activeTool === 'heal'}
                 bind:healMode
                 bind:brushSize={healSize}
                 bind:brushFeather={healFeather}
                 bind:brushOpacity={healOpacity}
                 on:change
-                on:activateHealTool={() => dispatch('activateTool', 'heal')}
+                on:activateHealTool={() =>
+                    dispatch('activateTool', activeTool === 'heal' ? 'adjust' : 'heal')
+                }
             />
 
         {:else if activeTab === 'history'}

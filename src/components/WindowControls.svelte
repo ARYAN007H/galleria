@@ -126,18 +126,30 @@
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        border: 1px solid rgba(100, 116, 139, 0.34);
-        background: color-mix(in srgb, var(--text-tertiary) 32%, transparent);
         color: transparent;
-        transition: background-color 140ms ease, border-color 140ms ease, color 120ms ease, transform 120ms ease;
+        transition: background-color 140ms ease, border-color 140ms ease, color 120ms ease, transform 120ms ease, opacity 140ms ease;
         cursor: pointer;
         padding: 0;
         flex-shrink: 0;
     }
 
+    .wc-close {
+        background: rgba(255, 95, 87, 0.82);
+        border: 1px solid rgba(190, 42, 34, 0.42);
+    }
+
+    .wc-min {
+        background: rgba(254, 188, 46, 0.84);
+        border: 1px solid rgba(186, 128, 12, 0.42);
+    }
+
+    .wc-max {
+        background: rgba(40, 200, 64, 0.82);
+        border: 1px solid rgba(20, 140, 38, 0.42);
+    }
+
     .wc-dot.wc-dark {
-        background: rgba(255, 255, 255, 0.22);
-        border-color: rgba(255, 255, 255, 0.16);
+        opacity: 0.92;
     }
 
     .wc-dot:active {
@@ -147,21 +159,24 @@
     .wc-close.wc-active,
     .wc-close:focus-visible {
         background: #ff5f57;
-        border-color: rgba(190, 42, 34, 0.45);
-        color: rgba(65, 10, 8, 0.88);
+        border-color: rgba(190, 42, 34, 0.55);
+        color: rgba(65, 10, 8, 0.92);
+        opacity: 1;
     }
 
     .wc-min.wc-active,
     .wc-min:focus-visible {
         background: #febc2e;
-        border-color: rgba(186, 128, 12, 0.45);
-        color: rgba(74, 48, 4, 0.88);
+        border-color: rgba(186, 128, 12, 0.55);
+        color: rgba(74, 48, 4, 0.92);
+        opacity: 1;
     }
 
     .wc-max.wc-active,
     .wc-max:focus-visible {
         background: #28c840;
-        border-color: rgba(20, 140, 38, 0.45);
-        color: rgba(8, 56, 16, 0.88);
+        border-color: rgba(20, 140, 38, 0.55);
+        color: rgba(8, 56, 16, 0.92);
+        opacity: 1;
     }
 </style>

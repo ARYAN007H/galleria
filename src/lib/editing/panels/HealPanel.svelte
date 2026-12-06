@@ -5,6 +5,7 @@
     import { Trash2, Bandage, Copy } from 'lucide-svelte';
 
     export let adjustments: AdjustmentState;
+    export let active = false;
     export let healMode: 'heal' | 'clone' = 'heal';
     export let brushSize = 3; // percent of short edge
     export let brushFeather = 55;
@@ -34,11 +35,12 @@
         </span>
         <button
             type="button"
-            class="rounded border px-2 py-0.5 text-[10.5px] font-medium"
-            style="border-color: var(--accent); color: var(--accent-text);"
+            aria-pressed={active}
+            class="rounded-full border px-2.5 py-0.5 text-[10.5px] font-semibold transition-colors"
+            style="background: {active ? 'var(--accent)' : 'transparent'}; border-color: var(--accent); color: {active ? 'var(--accent-on)' : 'var(--accent-text)'};"
             on:click={() => dispatch('activateHealTool')}
         >
-            Activate Tool
+            {active ? 'Tool Active' : 'Activate Tool'}
         </button>
     </div>
 

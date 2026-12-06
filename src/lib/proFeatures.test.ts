@@ -68,8 +68,14 @@ import {
 import { buildTripClusters, buildSubjectClusters, haversineKm } from './albums/smartClusters';
 import { refineMaskJointBilateral, applyShapeBokeh } from './editing/bokehAndMasks';
 import { hasSubstantiveDraftDiff } from './editor/draftRecovery';
+import {
+    computeFittedStageSize,
+    hasActiveCropGeometry,
+    shouldUseCuratedDemoRecord,
+} from './editor/stageGeometry';
 import { generateStaticMonographHtml } from './exhibition/monographExporter';
 import { shouldShowWindowControls } from './windowChrome';
+import { calculateMosaicLayout, isMosaicDateBreak, type MosaicRow } from './mosaicLayout';
 import type { Photo } from './stores/library';
 
 function makePhoto(id: number, overrides: Partial<Photo> = {}): Photo {
@@ -660,4 +666,52 @@ test('Darkroom draft recovery detects substantive adjustment diffs cleanly', () 
         true,
     );
 });
+
+test('Darkroom stage geometry fits portrait and landscape photos without cropping or overflow', () => {
+    // Portrait 2:3 inside 900x600 Darkroom stage
+    const portrait = computeFittedStageSize(900, 600, 2 / 3, 16, 16);
+    assert.ok(portrait.width <= 884 && portrait.height <= 584);
+    assert.ok(Math.abs(portrait.width / portrait.height - 2 / 3) < 0.01);
+
+    // Landscape 3:2 inside 900x600 Darkroom stage
+    const landscape = computeFittedStageSize(900, 600, 3 / 2, 16, 16);
+    assert.ok(landscape.width <= 884 && landscape.height <= 584);
+    assert.ok(Math.abs(landscape.width / landscape.height - 3 / 2) < 0.01);
+
+    // Ultra-wide 16:9 inside narrow 500x700 viewport
+    const wide = computeFittedStageSize(500, 700, 16 / 9, 16, 16);
+    assert.equal(wide.width, 484);
+    assert.ok(Math.abs(wide.width / wide.height - 16 / 9) < 0.02);
+});
+
+test('hasActiveCropGeometry skips redundant Crop-tab re-renders when geometry is untouched', () => {
+    assert.equal(hasActiveCropGeometry(defaultAdjustments), false);
+    assert.equal(hasActiveCropGeometry({ ...defaultAdjustments, cropWidth: 0.8 }), true);
+    assert.equal(hasActiveCropGeometry({ ...defaultAdjustments, cropRotation: 4.5 }), true);
+    assert.equal(hasActiveCropGeometry({ ...defaultAdjustments, flipH: true }), true);
+});
+
+test('shouldUseCuratedDemoRecord disables demo archive metadata inside desktop Tauri runtime', () => {
+    assert.equal(shouldUseCuratedDemoRecord(true), false);
+    assert.equal(shouldUseCuratedDemoRecord(false), true);
+});
+
+test('Expressive mosaic layout keeps 7 mixed photos in generous multi-row editorial bands', () => {
+    const sevenPhotos: Photo[] = [
+        makePhoto(1, { width: 2000, height: 3000, takenAt: '2026-12-01T10:00:00Z' }),
+        makePhoto(2, { width: 3000, height: 2000, takenAt: '2026-12-01T10:01:00Z' }),
+        makePhoto(3, { width: 2000, height: 3000, takenAt: '2026-12-01T10:02:00Z' }),
+        makePhoto(4, { width: 3000, height: 2000, takenAt: '2026-12-01T10:03:00Z' }),
+        makePhoto(5, { width: 2000, height: 3000, takenAt: '2026-12-01T10:04:00Z' }),
+        makePhoto(6, { width: 2400, height: 1800, takenAt: '2026-12-01T10:05:00Z' }),
+        makePhoto(7, { width: 2000, height: 3000, takenAt: '2026-12-01T10:06:00Z' }),
+    ];
+    const items = calculateMosaicLayout(sevenPhotos, 1180, 280, 8);
+    const rows = items.filter((it): it is MosaicRow<Photo> => !isMosaicDateBreak(it));
+    assert.ok(rows.length >= 2, `Expected >=2 balanced rows for 7 photos, got ${rows.length}`);
+    for (const r of rows) {
+        assert.ok(r.rowHeight >= 190, `Expected generous rowHeight >= 190px, got ${r.rowHeight}`);
+    }
+});
+
 

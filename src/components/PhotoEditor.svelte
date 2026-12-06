@@ -82,6 +82,7 @@
     import { applyCubeLutRgba, resolveCubeLutById } from '../lib/editing/cubeLut';
     import { applySoftProofRgba } from '../lib/framing/softProof';
     import { isTauriEnvironment } from '../lib/tauriMock';
+    import { computeFittedStageSize, hasActiveCropGeometry } from '../lib/editor/stageGeometry';
 
     import {
         ArrowLeft,
@@ -251,13 +252,36 @@
     let canvasEl: HTMLCanvasElement;
     let origCanvasEl: HTMLCanvasElement;
     let rubylithCanvasEl: HTMLCanvasElement;
+    let stageContainerEl: HTMLDivElement;
     let stageFrameEl: HTMLDivElement;
+    let stageBoxW = 0;
+    let stageBoxH = 0;
+    let thumbNaturalW = 0;
+    let thumbNaturalH = 0;
+    let stageResizeObserver: ResizeObserver | null = null;
+    let lastSavedAdjustments: AdjustmentState = cloneAdjustments(defaultAdjustments);
     let currentPhotoId = -1;
     let paintingBrush = false;
     let draggingFocus = false;
     let maskScrubRaf = 0;
     let renderSeq = 0;
     let initSeq = 0;
+
+    $: activeCanvasAspect =
+        lastRenderedW > 0 && lastRenderedH > 0
+            ? lastRenderedW / lastRenderedH
+            : thumbNaturalW > 0 && thumbNaturalH > 0
+              ? thumbNaturalW / thumbNaturalH
+              : photo?.width && photo?.height && photo.height > 0
+                ? photo.width / photo.height
+                : 4 / 3;
+    $: fittedStage =
+        stageBoxW > 0 && stageBoxH > 0
+            ? computeFittedStageSize(stageBoxW, stageBoxH, activeCanvasAspect, 16, 16)
+            : null;
+    $: stageSizeStyle = fittedStage
+        ? `width: ${fittedStage.width}px; height: ${fittedStage.height}px;`
+        : '';
 
     let lastRenderedRgba: Uint8ClampedArray | null = null;
     let lastRenderedW = 0;
@@ -336,6 +360,8 @@
             const w = img.naturalWidth;
             const h = img.naturalHeight;
             if (w <= 0 || h <= 0) return;
+            thumbNaturalW = w;
+            thumbNaturalH = h;
             canvasEl.width = w;
             canvasEl.height = h;
             const ctx = canvasEl.getContext('2d');
@@ -360,6 +386,8 @@
         lastRenderedRgba = null;
         lastRenderedW = 0;
         lastRenderedH = 0;
+        thumbNaturalW = 0;
+        thumbNaturalH = 0;
         loupe = { zoom: 1, panX: 0, panY: 0 };
         clearHistory();
 
@@ -393,6 +421,7 @@
             }
 
             adjustments = initial;
+            lastSavedAdjustments = cloneAdjustments(initial);
             initHistory(initial);
 
             // Crash-safe Draft Recovery: check if an unsaved draft exists for this photo
@@ -560,8 +589,10 @@
         const effectiveAdj = stateOverride ?? previewAdjustments ?? adjustments;
         const applyCrop = activeTool !== 'crop';
 
-        // 120fps WebGL2 fast path during live slider scrubbing on hardware GPUs
+        // 120fps WebGL2 fast path in browser mode only — on Tauri desktop use unified Rust LightCraft
+        // color science across both draft scrubs and full renders so colors never shift on release or tab switch.
         if (
+            !isTauriEnvironment() &&
             draft &&
             applyCrop &&
             !effectiveAdj.lutId &&
@@ -665,6 +696,15 @@
         loupe = computeLoupeZoom(loupe, targetZoom, cursorX, cursorY);
     }
 
+    function stepLoupeZoom(delta: number) {
+        const next = Math.max(1, Math.min(4, Number((loupe.zoom + delta).toFixed(2))));
+        setLoupeZoom(next < 1.05 ? 1 : next, 0.5, 0.5);
+    }
+
+    function resetLoupeZoom() {
+        loupe = { zoom: 1, panX: 0, panY: 0 };
+    }
+
     function cycleLoupeZoom(cursorX = 0.5, cursorY = 0.5) {
         if (loupe.zoom < 1.5) setLoupeZoom(2, cursorX, cursorY);
         else setLoupeZoom(1, 0.5, 0.5);
@@ -688,12 +728,20 @@
 
     function handleScrub(e: CustomEvent<AdjustmentPatchEvent>) {
         adjustments = applyPatch(e.detail).next;
+        if (!adjustments.lensBlurEnabled && activeTool === 'lensblur') {
+            activeTool = 'adjust';
+            draggingFocus = false;
+        }
         runDevelopRender(true);
     }
 
     function handleChange(e: CustomEvent<AdjustmentPatchEvent>) {
         const { next, label } = applyPatch(e.detail);
         adjustments = next;
+        if (!adjustments.lensBlurEnabled && activeTool === 'lensblur') {
+            activeTool = 'adjust';
+            draggingFocus = false;
+        }
         pushHistory(adjustments, label);
         runDevelopRender(false);
     }
@@ -701,11 +749,16 @@
     function handleReplaceState(e: CustomEvent<AdjustmentState>) {
         previewAdjustments = null;
         adjustments = cloneAdjustments(e.detail);
+        if (!adjustments.lensBlurEnabled && activeTool === 'lensblur') {
+            activeTool = 'adjust';
+            draggingFocus = false;
+        }
         pushHistory(adjustments, 'Apply Recipe');
         runDevelopRender(false);
     }
 
     function handlePreviewState(e: CustomEvent<AdjustmentState | null>) {
+        if (!e.detail && !previewAdjustments) return;
         previewAdjustments = e.detail ? cloneAdjustments(e.detail) : null;
         runDevelopRender(Boolean(previewAdjustments));
     }
@@ -790,6 +843,7 @@
                 setEditedPreview(photo.id, canvasEl.toDataURL('image/jpeg', 0.9));
             }
             clearDarkroomDraft(photo.id);
+            lastSavedAdjustments = cloneAdjustments(adjustments);
             pendingDraft = null;
             pushToast('Saved edits', 'success');
         } catch (err) {
@@ -998,9 +1052,12 @@
         dispatch('openAtelier', photo);
     }
 
-    function setTool(tool: EditorTool) {
+    async function setTool(tool: EditorTool) {
         const prev = activeTool;
         activeTool = tool;
+        if (tool !== 'lensblur') {
+            draggingFocus = false;
+        }
         if (tool === 'crop') {
             loupe = { zoom: 1, panX: 0, panY: 0 };
         }
@@ -1012,12 +1069,12 @@
                     lensBlurEnabled: true,
                     lensBlurAmount: adjustments.lensBlurAmount > 0 ? adjustments.lensBlurAmount : 38,
                 };
-                runDevelopRender(false);
+                await runDevelopRender(false);
             }
         }
-        if (prev === 'crop' || tool === 'crop') {
-            renderOriginalCanvas(photo.path, adjustments, tool !== 'crop');
-            runDevelopRender(false);
+        if ((prev === 'crop' || tool === 'crop') && hasActiveCropGeometry(adjustments)) {
+            await renderOriginalCanvas(photo.path, adjustments, tool !== 'crop');
+            await runDevelopRender(false);
         }
         renderRubylithCanvas();
     }
@@ -1316,6 +1373,15 @@
         } else if (lower === 'z' && !e.metaKey && !e.ctrlKey) {
             e.preventDefault();
             cycleLoupeZoom(0.5, 0.5);
+        } else if ((e.key === '+' || e.key === '=') && !e.altKey) {
+            e.preventDefault();
+            stepLoupeZoom(0.5);
+        } else if (e.key === '-' && !e.altKey) {
+            e.preventDefault();
+            stepLoupeZoom(-0.5);
+        } else if (e.key === '0' && !e.altKey) {
+            e.preventDefault();
+            resetLoupeZoom();
         } else if (lower === 'o' && !e.metaKey && !e.ctrlKey && activeTool === 'mask') {
             e.preventDefault();
             toggleMaskOverlay();
@@ -1328,8 +1394,12 @@
         } else if (e.key === ' ' && loupe.zoom > 1.01) {
             e.preventDefault();
             spaceHeld = true;
-        } else if (e.key === 'Escape' && activeTool !== 'adjust') {
-            setTool('adjust');
+        } else if (e.key === 'Escape') {
+            if (activeTool !== 'adjust') {
+                setTool('adjust');
+            } else if (loupe.zoom > 1.01) {
+                resetLoupeZoom();
+            }
         }
     }
 
@@ -1343,13 +1413,25 @@
         window.addEventListener('keyup', handleKeyup);
         window.addEventListener('pointermove', handleCanvasPointerMove);
         window.addEventListener('pointerup', handleCanvasPointerUp);
+        if (stageContainerEl && typeof ResizeObserver !== 'undefined') {
+            const measure = () => {
+                if (!stageContainerEl) return;
+                stageBoxW = stageContainerEl.clientWidth;
+                stageBoxH = stageContainerEl.clientHeight;
+            };
+            measure();
+            stageResizeObserver = new ResizeObserver(measure);
+            stageResizeObserver.observe(stageContainerEl);
+        }
     });
 
     onDestroy(() => {
         clearHoldCompare();
-        if (photo && hasSubstantiveDraftDiff(adjustments)) {
+        if (photo && hasSubstantiveDraftDiff(adjustments, lastSavedAdjustments)) {
             saveDarkroomDraft(photo.id, photo.filename, adjustments);
         }
+        stageResizeObserver?.disconnect();
+        stageResizeObserver = null;
         window.removeEventListener('keydown', handleKeydown);
         window.removeEventListener('keyup', handleKeyup);
         window.removeEventListener('pointermove', handleCanvasPointerMove);
@@ -1428,22 +1510,42 @@
                 Split
             </button>
             <span class="mx-0.5 h-3.5 w-px" style="background: var(--border-subtle);" />
-            <button
-                type="button"
-                data-loupe-zoom
-                class="flex items-center gap-1 rounded-full px-2.5 py-1 font-mono-tech text-[11px] font-medium whitespace-nowrap transition-colors"
-                style="background: {loupe.zoom > 1.01 ? 'var(--accent-subtle)' : 'transparent'}; color: {loupe.zoom > 1.01 ? 'var(--accent-text)' : 'var(--text-secondary)'};"
-                title="Toggle 200% Loupe Zoom (Z) · Hold Space to pan"
-                on:click={() => cycleLoupeZoom(0.5, 0.5)}
-            >
-                {#if loupe.zoom > 1.01}
+            <div class="flex items-center gap-0.5">
+                <button
+                    type="button"
+                    data-loupe-zoom-out
+                    disabled={loupe.zoom <= 1.01}
+                    class="flex h-7 w-7 items-center justify-center rounded-full transition-opacity disabled:opacity-30 hover:bg-white/5"
+                    style="color: var(--text-secondary);"
+                    title="Zoom Out (-)"
+                    aria-label="Zoom out"
+                    on:click={() => stepLoupeZoom(-0.5)}
+                >
                     <ZoomOut size={12} />
-                    {Math.round(loupe.zoom * 100)}%
-                {:else}
+                </button>
+                <button
+                    type="button"
+                    data-loupe-zoom
+                    class="flex items-center gap-1 rounded-full px-2 py-1 font-mono-tech text-[11px] font-medium whitespace-nowrap transition-colors"
+                    style="background: {loupe.zoom > 1.01 ? 'var(--accent-subtle)' : 'transparent'}; color: {loupe.zoom > 1.01 ? 'var(--accent-text)' : 'var(--text-secondary)'};"
+                    title={loupe.zoom > 1.01 ? 'Reset to Fit (0 or Z)' : 'Toggle 200% Loupe Zoom (Z)'}
+                    on:click={() => cycleLoupeZoom(0.5, 0.5)}
+                >
+                    {loupe.zoom > 1.01 ? `${Math.round(loupe.zoom * 100)}%` : 'Fit'}
+                </button>
+                <button
+                    type="button"
+                    data-loupe-zoom-in
+                    disabled={loupe.zoom >= 3.99}
+                    class="flex h-7 w-7 items-center justify-center rounded-full transition-opacity disabled:opacity-30 hover:bg-white/5"
+                    style="color: var(--text-secondary);"
+                    title="Zoom In (+)"
+                    aria-label="Zoom in"
+                    on:click={() => stepLoupeZoom(0.5)}
+                >
                     <ZoomIn size={12} />
-                    Fit
-                {/if}
-            </button>
+                </button>
+            </div>
             <span class="mx-0.5 h-3.5 w-px" style="background: var(--border-subtle);" />
             <button
                 type="button"
@@ -1534,14 +1636,18 @@
                 </div>
             {/if}
             <!-- Canvas Stage -->
-            <div class="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-1.5 sm:p-2.5">
+            <div
+                bind:this={stageContainerEl}
+                class="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-1.5 sm:p-2.5"
+            >
                 <div
                     bind:this={stageFrameEl}
-                    class="relative inline-flex max-h-full max-w-full items-center justify-center overflow-hidden rounded-xl shadow-[0_24px_64px_rgba(0,0,0,0.65)]"
-                    style={heroStyle}
+                    data-darkroom-stage-frame
+                    class="relative flex items-center justify-center overflow-hidden rounded-xl shadow-[0_24px_64px_rgba(0,0,0,0.65)]"
+                    style="{stageSizeStyle} {heroStyle}"
                 >
                     <div
-                        class="relative inline-flex max-h-full max-w-full items-center justify-center transition-transform duration-150 ease-out"
+                        class="relative h-full w-full transition-transform duration-150 ease-out"
                         style="transform: scale({loupe.zoom}) translate({loupe.panX * 100}%, {loupe.panY * 100}%); transform-origin: center center;"
                     >
                         <canvas
@@ -1553,7 +1659,7 @@
                             on:touchstart={handleCanvasTouchStart}
                             on:touchmove={handleCanvasTouchMove}
                             on:touchend={handleCanvasTouchEnd}
-                            class="block max-h-full max-w-full object-contain"
+                            class="block h-full w-full object-contain"
                             style="cursor: {panningLoupe ? 'grabbing' : (spaceHeld || (activeTool === 'adjust' && loupe.zoom > 1.01)) ? 'grab' : activeTool === 'heal' || activeTool === 'lensblur' ? 'crosshair' : isBrushActive ? 'none' : 'default'}; opacity: {compareMode === 'original' || loadError ? 0 : 1}; touch-action: none;"
                         />
 
@@ -1747,9 +1853,18 @@
                     </div>
                 {:else if loupe.zoom > 1.01}
                     <div
-                        class="pointer-events-none absolute bottom-2 left-1/2 z-[50] -translate-x-1/2 rounded-full bg-black/70 px-3 py-1 text-[11px] text-white/90 backdrop-blur-md"
+                        class="absolute bottom-2 left-1/2 z-[50] flex -translate-x-1/2 items-center gap-2 rounded-full bg-black/75 px-3 py-1 text-[11px] text-white/95 shadow-lg backdrop-blur-md"
                     >
-                        {Math.round(loupe.zoom * 100)}% Loupe · Drag to pan · Press Z to fit
+                        <span>{Math.round(loupe.zoom * 100)}% Loupe · Drag to pan</span>
+                        <button
+                            type="button"
+                            data-loupe-reset-fit
+                            class="rounded-full px-2 py-0.5 text-[10.5px] font-semibold transition-opacity hover:opacity-90"
+                            style="background: var(--accent); color: var(--accent-on);"
+                            on:click={resetLoupeZoom}
+                        >
+                            Reset to Fit
+                        </button>
                     </div>
                 {/if}
 
