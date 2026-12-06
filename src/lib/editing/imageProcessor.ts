@@ -9,6 +9,7 @@ import { toDevelopSettings, autoPatchToState, type DevelopSettings } from './dev
 import { renderBrowserDevelop } from './browserEngine';
 import type { AdjustmentState } from './adjustments';
 import type { ExportColorSpace } from './exportFormats';
+import { resolveCubeLutById } from './cubeLut';
 import { serializeXmpSidecar } from './xmpSidecar';
 
 interface ProcessResult {
@@ -195,26 +196,58 @@ export async function autoEnhance(
     }
 }
 
+/**
+ * Render a clean (no soft-proof/gamut/clipping) browser-mode frame at the requested export resolution.
+ * `maxLongEdge === 0` renders at native source resolution.
+ */
+export async function renderBrowserExportFrame(
+    rawPath: string,
+    adjustments: AdjustmentState,
+    maxLongEdge: number,
+): Promise<{ rgba: Uint8ClampedArray; width: number; height: number } | null> {
+    const img = await loadHtmlImageForFallback(rawPath);
+    if (!img) return null;
+    const edge = maxLongEdge > 0 ? maxLongEdge : Math.max(img.naturalWidth, img.naturalHeight, 1);
+    return renderBrowserDevelop(img, adjustments, false, edge);
+}
+
 export async function exportImage(
     imagePath: string,
     adjustments: AdjustmentState,
     options: ExportImageOptions,
     outputPath: string,
 ): Promise<void> {
+    const devSettings = toDevelopSettings(adjustments);
+    if (adjustments.lutId && devSettings.lut) {
+        const resolved = resolveCubeLutById(adjustments.lutId);
+        // Attach full table payload only for custom imported .cube LUTs (built-ins run procedurally in Rust)
+        if (resolved && resolved.id.startsWith('custom-')) {
+            devSettings.lut = {
+                id: resolved.id,
+                strength: adjustments.lutStrength ?? 100,
+                size: resolved.size,
+                domain_min: resolved.domainMin,
+                domain_max: resolved.domainMax,
+                data: Array.from(resolved.data),
+            };
+        }
+    }
+
     await invokeCommand('export_image', {
         imagePath,
-        settings: toDevelopSettings(adjustments),
+        settings: devSettings,
         options,
         outputPath,
         req: {
             source_path: imagePath,
             dest_path: outputPath,
-            settings: toDevelopSettings(adjustments),
+            settings: devSettings,
             format: options.format,
             quality: options.quality,
             max_edge: options.maxLongEdge > 0 ? options.maxLongEdge : null,
             bit_depth: options.bitDepth ?? 8,
             hdr: options.hdr ?? false,
+            color_space: options.colorSpace ?? 'srgb',
         },
     });
 }

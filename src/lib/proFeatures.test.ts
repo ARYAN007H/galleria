@@ -11,6 +11,11 @@ import {
 import { serializeXmpSidecar, parseXmpSidecar } from './editing/xmpSidecar';
 import { defaultAdjustments } from './editing/adjustments';
 import {
+    toDevelopSettings,
+    applyDevelopSettings,
+    mergeDevelopCategories,
+} from './editing/developSettings';
+import {
     convertSrgbTripletToColorSpace,
     rgba8ToRgb16,
     encodeTiff16,
@@ -56,6 +61,8 @@ import {
 import {
     isPrivateLanIpv4,
     buildLanPairingUri,
+    buildPhotoSyncKey,
+    buildLanSyncRecords,
     createLanPairingSession,
     parseLanPairingUri,
     mergeLanSyncBundles,
@@ -73,7 +80,7 @@ import {
     hasActiveCropGeometry,
     shouldUseCuratedDemoRecord,
 } from './editor/stageGeometry';
-import { generateStaticMonographHtml } from './exhibition/monographExporter';
+import { generateStaticMonographHtml, sanitizeImageSrc } from './exhibition/monographExporter';
 import { shouldShowWindowControls } from './windowChrome';
 import { calculateMosaicLayout, isMosaicDateBreak, type MosaicRow } from './mosaicLayout';
 import {
@@ -770,6 +777,145 @@ test('motionEngine computes sliding pill geometry, segmented transforms, prefetc
     assert.deepEqual(delivered, [35, 99]);
     assert.equal(coalescer.isPending(), false);
 });
+
+test('DevelopSettings LUT serialization, deserialization & grading batch-merge round-trip', () => {
+    const edited = {
+        ...defaultAdjustments,
+        lutId: 'kodak-2383',
+        lutStrength: 82,
+    };
+    const dev = toDevelopSettings(edited);
+    assert.deepEqual(dev.lut, { id: 'kodak-2383', strength: 82 });
+
+    const restored = applyDevelopSettings(dev);
+    assert.equal(restored.lutId, 'kodak-2383');
+    assert.equal(restored.lutStrength, 82);
+
+    const merged = mergeDevelopCategories(defaultAdjustments, edited, ['grading']);
+    assert.equal(merged.lutId, 'kodak-2383');
+    assert.equal(merged.lutStrength, 82);
+});
+
+test('Semantic search rejects stop-word-only queries and prevents short-token substring false positives', () => {
+    const locationPhoto = makePhoto(101, {
+        filename: 'vacation_location_2025.jpg',
+        folderRel: 'Vacations',
+    });
+    const catPhoto = makePhoto(102, {
+        filename: 'orange_cat_portrait.jpg',
+        folderRel: 'Pets',
+    });
+
+    assert.equal(scoreSemanticPhotoMatch(locationPhoto, 'in'), 0);
+    assert.equal(scoreSemanticPhotoMatch(locationPhoto, 'the and of'), 0);
+    assert.equal(scoreSemanticPhotoMatch(locationPhoto, 'cat'), 0);
+    assert.ok(scoreSemanticPhotoMatch(catPhoto, 'cat') > 0);
+});
+
+test('Monograph sanitizeImageSrc blocks SVG data URIs and protocol-relative URLs', () => {
+    assert.equal(sanitizeImageSrc('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4='), '');
+    assert.equal(sanitizeImageSrc('//evil.example.com/tracker.jpg'), '');
+    assert.equal(sanitizeImageSrc('javascript:alert(1)'), '');
+    assert.equal(sanitizeImageSrc('data:image/jpeg;base64,AAAA'), 'data:image/jpeg;base64,AAAA');
+    assert.equal(sanitizeImageSrc('https://cdn.example.com/plate.webp'), 'https://cdn.example.com/plate.webp');
+    assert.equal(sanitizeImageSrc('/gallery/p-coast.webp'), '/gallery/p-coast.webp');
+});
+
+test('Burst stacking selects highest-rated/picked cover frame while preserving stable stackId', () => {
+    const p1 = makePhoto(10, { takenAt: '2025-05-01T10:00:00Z' });
+    const p2 = makePhoto(11, { takenAt: '2025-05-01T10:00:01Z' });
+    const p3 = makePhoto(12, { takenAt: '2025-05-01T10:00:02Z' });
+
+    const stacks = buildBurstStacks(
+        [p1, p2, p3],
+        4,
+        new Set(),
+        { ratings: { 10: 2, 11: 5, 12: 3 }, flags: { 11: 'pick' } },
+    );
+    assert.equal(stacks.length, 1);
+    assert.equal(stacks[0].stackId, 'stack-10');
+    assert.equal(stacks[0].cover.id, 11);
+});
+
+test('LAN Sync emits collision-safe relative keys, tombstones & merges cleared ratings cleanly', () => {
+    const pA = makePhoto(1, { filename: 'IMG_001.jpg', folderRel: 'TripA' });
+    const pB = makePhoto(2, { filename: 'IMG_001.jpg', folderRel: 'TripB' });
+    assert.equal(buildPhotoSyncKey(pA.filename, pA.folderRel), 'TripA/IMG_001.jpg');
+    assert.equal(buildPhotoSyncKey(pB.filename, pB.folderRel), 'TripB/IMG_001.jpg');
+
+    const localRecs = buildLanSyncRecords([pA, pB], { 1: 5, 2: 0 }, { 1: 'pick', 2: 'none' }, { 1: 1000, 2: 2000 });
+    assert.equal(localRecs['TripA/IMG_001.jpg'].rating, 5);
+    assert.equal(localRecs['TripB/IMG_001.jpg'].rating, 0);
+    assert.equal(localRecs['TripB/IMG_001.jpg'].updatedAt, 2000);
+
+    const localBundle: LanSyncBundle = {
+        schema: 'galleria-lan-sync-v1',
+        peerId: 'desk',
+        deviceName: 'Desktop',
+        exportedAt: 1000,
+        records: localRecs,
+        smartAlbums: [],
+    };
+    const remoteBundle: LanSyncBundle = {
+        schema: 'galleria-lan-sync-v1',
+        peerId: 'phone',
+        deviceName: 'Pixel',
+        exportedAt: 3000,
+        records: {
+            'TripA/IMG_001.jpg': {
+                filename: 'IMG_001.jpg',
+                relativeKey: 'TripA/IMG_001.jpg',
+                rating: 0,
+                flag: 'none',
+                updatedAt: 3000,
+            },
+        },
+        smartAlbums: [],
+    };
+    const merged = mergeLanSyncBundles(localBundle, remoteBundle);
+    assert.equal(merged.merged.records['TripA/IMG_001.jpg'].rating, 0);
+    assert.equal(merged.merged.records['TripA/IMG_001.jpg'].flag, 'none');
+});
+
+test('Auto-updater URL allowlist blocks third-party GitHub repos and raw.githubusercontent.com', () => {
+    assert.equal(
+        isTrustedUpdateUrl('https://github.com/attacker/galleria/releases/download/v1.0.0/evil.exe'),
+        false,
+    );
+    assert.equal(
+        isTrustedUpdateUrl('https://api.github.com/repos/attacker/galleria/releases/latest'),
+        false,
+    );
+    assert.equal(
+        isTrustedUpdateUrl('https://raw.githubusercontent.com/attacker/repo/main/evil.exe'),
+        false,
+    );
+    assert.equal(
+        isTrustedUpdateUrl('https://api.github.com/repos/ARYAN007H/galleria/releases/latest'),
+        true,
+    );
+});
+
+test('Geo clustering never assigns synthetic showcase coordinates to real desktop photos without GPS', () => {
+    const realDesktopPhoto = makePhoto(50, {
+        path: '/home/aryan/Pictures/p-coast.webp',
+        filename: 'p-coast.webp',
+        source: 'Pictures',
+        gpsLat: null,
+        gpsLon: null,
+    });
+    assert.equal(clusterGeoLocations([realDesktopPhoto]).length, 0);
+
+    const demoShowcasePhoto = makePhoto(51, {
+        path: '/gallery/p-coast.webp',
+        filename: 'p-coast.webp',
+        source: 'Local Archive',
+        gpsLat: null,
+        gpsLon: null,
+    });
+    assert.equal(clusterGeoLocations([demoShowcasePhoto]).length, 1);
+});
+
 
 
 

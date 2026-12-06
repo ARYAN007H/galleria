@@ -142,7 +142,11 @@
 
     function filterByMonth(mk: string) {
         const [y, m] = mk.split('-').map(Number);
-        filters.update((f) => ({ ...f, selectedYear: y || null, selectedMonth: m || null }));
+        filters.update((f) => ({
+            ...f,
+            selectedYear: Number.isFinite(y) ? y : null,
+            selectedMonth: Number.isFinite(m) && m >= 1 && m <= 12 ? m - 1 : null,
+        }));
         showChronicleAtlas.set(false);
     }
 

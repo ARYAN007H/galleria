@@ -92,15 +92,28 @@ customSmartAlbums.subscribe((list) => {
     }
 });
 
-export function addCustomSmartAlbum(name: string, rule: SmartAlbumRule, description = 'Custom rule'): SmartAlbum {
+export function addCustomSmartAlbum(
+    name: string,
+    rule: SmartAlbumRule,
+    description = 'Custom rule',
+    explicitId?: string,
+): SmartAlbum {
     const album: SmartAlbum = {
-        id: `smart-custom-${Date.now().toString(36)}`,
+        id: explicitId && explicitId.trim() ? explicitId.trim() : `smart-custom-${Date.now().toString(36)}`,
         name: name.trim() || 'Untitled Smart Album',
         description,
         builtIn: false,
         rule,
     };
-    customSmartAlbums.update((list) => [album, ...list]);
+    customSmartAlbums.update((list) => {
+        const idx = list.findIndex((a) => a.id === album.id);
+        if (idx >= 0) {
+            const next = list.slice();
+            next[idx] = album;
+            return next;
+        }
+        return [album, ...list];
+    });
     return album;
 }
 
@@ -287,6 +300,12 @@ export function clusterGeoLocations(photos: Photo[]): GeoCluster[] {
         let label = p.folderRel || 'Location';
 
         if (lat == null || lon == null) {
+            // Only infer showcase coordinates for bundled demo archive frames — NEVER falsely pin real user photos without GPS!
+            const isDemoFrame =
+                p.path.startsWith('/gallery/') ||
+                p.path.includes('/assets/images/gallery_') ||
+                p.source === 'Curated Collection';
+            if (!isDemoFrame) continue;
             const hay = `${p.filename} ${p.folderRel} ${p.path}`;
             const hint = SHOWCASE_GEO_HINTS.find((h) => h.match.test(hay));
             if (!hint) continue;

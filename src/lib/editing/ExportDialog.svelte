@@ -2,6 +2,7 @@
     import { createEventDispatcher } from 'svelte';
     import type { ExportImageOptions } from './imageProcessor';
     import { COLOR_SPACE_LABELS, type ExportColorSpace } from './exportFormats';
+    import { isTauriEnvironment } from '../tauriMock';
     import { X, Download, Frame, FileCode2, SplitSquareHorizontal, Film, Layers } from 'lucide-svelte';
 
     export let photoFilename = 'photograph.jpg';
@@ -138,13 +139,17 @@
                 </div>
             </div>
 
-            {#if format === 'jpeg' || format === 'webp' || format === 'avif'}
+            {#if format === 'jpeg' || format === 'avif' || (format === 'webp' && !isTauriEnvironment())}
                 <div>
                     <div class="mb-1 flex items-center justify-between text-xs">
                         <span style="color: var(--text-secondary);">Compression Quality</span>
                         <span class="font-mono-tech tabular-nums" style="color: var(--text-primary);">{quality}%</span>
                     </div>
                     <input type="range" min="60" max="100" bind:value={quality} class="studio-range" />
+                </div>
+            {:else if format === 'webp' && isTauriEnvironment()}
+                <div class="rounded-xl border px-3 py-2 text-[11px]" style="background: var(--bg-surface); border-color: var(--border-subtle); color: var(--text-secondary);">
+                    Desktop WebP exports use lossless compression to preserve full tonal fidelity.
                 </div>
             {/if}
 
@@ -165,7 +170,9 @@
                         </button>
                         <button
                             type="button"
-                            class="rounded-xl border py-1.5 font-mono-tech text-xs"
+                            disabled={format !== 'tiff'}
+                            title={format === 'tiff' ? '16-bit uncompressed archival RGB TIFF' : '16-bit depth is available for archival TIFF exports'}
+                            class="rounded-xl border py-1.5 font-mono-tech text-xs disabled:opacity-40"
                             style="background: {bitDepth === 16 ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; border-color: {bitDepth === 16 ? 'var(--accent)' : 'var(--border-subtle)'}; color: var(--text-primary);"
                             on:click={() => (bitDepth = 16)}
                         >

@@ -4,6 +4,7 @@
         photos,
         invokeCommand,
         convertFileSource,
+        pickSaveFile,
         copyDevelopSettings,
         developClipboard,
         setEditedPreview,
@@ -40,6 +41,7 @@
         processImage,
         autoEnhance,
         exportImage,
+        renderBrowserExportFrame,
         writeXmpSidecar,
         type HistogramData,
         type ExportImageOptions,
@@ -78,7 +80,7 @@
     import FramelessDragBar from './FramelessDragBar.svelte';
     import GridImage from './GridImage.svelte';
     import { startDragAppWindow, windowControlsVisible } from '../lib/windowChrome';
-    import { encodeTiff16 } from '../lib/editing/exportFormats';
+    import { encodeTiff16, convertRgba8ToColorSpace, type ExportFileFormat } from '../lib/editing/exportFormats';
     import { enqueueExportJobs } from '../lib/stores/exportQueue';
     import { applyCubeLutRgba, resolveCubeLutById } from '../lib/editing/cubeLut';
     import { applySoftProofRgba } from '../lib/framing/softProof';
@@ -621,22 +623,23 @@
         loadError = false;
         lastRenderedW = res.imageData.width;
         lastRenderedH = res.imageData.height;
+        // Keep lastRenderedRgba strictly CLEAN (LUT applied, NO soft-proof/gamut/clipping overlays)
+        // so saved previews, exports, and Before/After cards never inherit display overlays.
         lastRenderedRgba = new Uint8ClampedArray(res.imageData.data);
 
-        // In native Tauri mode, browserEngine didn't run — apply 3D LUT + Soft Proof post-pass cleanly here
-        if (isTauriEnvironment()) {
-            if (effectiveAdj.lutId) {
-                const lut = resolveCubeLutById(effectiveAdj.lutId);
-                if (lut) applyCubeLutRgba(lastRenderedRgba, lut, (effectiveAdj.lutStrength ?? 100) / 100);
-            }
-            if (effectiveAdj.softProofProfile && effectiveAdj.softProofProfile !== 'off') {
-                applySoftProofRgba(lastRenderedRgba, effectiveAdj.softProofProfile, Boolean(effectiveAdj.showGamutWarning));
-            }
+        // In native Tauri mode, browserEngine didn't run — apply 3D LUT post-pass onto the clean frame
+        if (isTauriEnvironment() && effectiveAdj.lutId) {
+            const lut = resolveCubeLutById(effectiveAdj.lutId);
+            if (lut) applyCubeLutRgba(lastRenderedRgba, lut, (effectiveAdj.lutStrength ?? 100) / 100);
         }
 
-        // Zero-copy fast path when clipping overlays are off (saves ~7MB allocation on every scrub frame!)
-        const needsClippingCopy = showShadowClipping || showHighlightClipping;
-        const displayBuf = needsClippingCopy ? new Uint8ClampedArray(lastRenderedRgba) : lastRenderedRgba;
+        // Display-only overlays (soft-proofing, gamut warning, clipping markers) operate on a separate copy
+        const softProofActive = Boolean(effectiveAdj.softProofProfile && effectiveAdj.softProofProfile !== 'off');
+        const needsDisplayCopy = softProofActive || showShadowClipping || showHighlightClipping;
+        const displayBuf = needsDisplayCopy ? new Uint8ClampedArray(lastRenderedRgba) : lastRenderedRgba;
+        if (softProofActive && effectiveAdj.softProofProfile && effectiveAdj.softProofProfile !== 'off') {
+            applySoftProofRgba(displayBuf, effectiveAdj.softProofProfile, Boolean(effectiveAdj.showGamutWarning));
+        }
         const clipStats = applyClippingOverlay(displayBuf, {
             showShadows: showShadowClipping,
             showHighlights: showHighlightClipping,
@@ -661,7 +664,11 @@
 
     function repaintClippingOverlayOnly() {
         if (!lastRenderedRgba || !canvasEl || lastRenderedW <= 0 || lastRenderedH <= 0) return;
+        const effectiveAdj = previewAdjustments ?? adjustments;
         const displayBuf = new Uint8ClampedArray(lastRenderedRgba);
+        if (effectiveAdj.softProofProfile && effectiveAdj.softProofProfile !== 'off') {
+            applySoftProofRgba(displayBuf, effectiveAdj.softProofProfile, Boolean(effectiveAdj.showGamutWarning));
+        }
         const stats = applyClippingOverlay(displayBuf, {
             showShadows: showShadowClipping,
             showHighlights: showHighlightClipping,
@@ -849,8 +856,9 @@
                 photoId: photo.id,
                 paramsJson: JSON.stringify(toDevelopSettings(adjustments)),
             });
-            if (canvasEl && canvasEl.width > 0) {
-                setEditedPreview(photo.id, canvasEl.toDataURL('image/jpeg', 0.9));
+            const clean = getCleanAfterCanvas();
+            if (clean && clean.width > 0) {
+                setEditedPreview(photo.id, clean.toDataURL('image/jpeg', 0.9));
             }
             clearDarkroomDraft(photo.id);
             lastSavedAdjustments = cloneAdjustments(adjustments);
@@ -863,58 +871,140 @@
         }
     }
 
-    async function performMasterExport(opts: ExportImageOptions) {
-        const ext = opts.format === 'jpeg' ? 'jpg' : opts.format === 'tiff' ? 'tif' : opts.format;
-        const stem = photo.filename.replace(/\.[^.]+$/, '');
-        const outFilename = `${stem}_galleria_${opts.colorSpace ?? 'srgb'}.${ext}`;
+    interface ExportSnapshot {
+        photoPath: string;
+        photoFilename: string;
+        adjustments: AdjustmentState;
+        destPathOverride?: string;
+    }
 
-        if (!isTauriEnvironment() && opts.format === 'tiff' && lastRenderedRgba && lastRenderedW > 0 && lastRenderedH > 0) {
-            const tiffBytes = encodeTiff16(
-                lastRenderedW,
-                lastRenderedH,
-                lastRenderedRgba,
-                opts.colorSpace ?? 'adobe-rgb',
-                300,
-            );
-            const blob = new Blob([tiffBytes.buffer as ArrayBuffer], { type: 'image/tiff' });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = outFilename;
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-            setTimeout(() => URL.revokeObjectURL(url), 4000);
-        } else if (!isTauriEnvironment() && canvasEl) {
-            const clean = getCleanAfterCanvas();
-            const mime =
-                opts.format === 'png'
-                    ? 'image/png'
-                    : opts.format === 'webp'
-                      ? 'image/webp'
-                      : 'image/jpeg';
-            const a = document.createElement('a');
-            a.href = clean.toDataURL(mime, Math.min(1, Math.max(0.5, opts.quality / 100)));
-            a.download = outFilename;
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
+    function buildDefaultExportPath(sourcePath: string, filename: string): string {
+        const lastSep = Math.max(sourcePath.lastIndexOf('/'), sourcePath.lastIndexOf('\\'));
+        if (lastSep > 0) {
+            const sep = sourcePath.includes('\\') && !sourcePath.includes('/') ? '\\' : '/';
+            return `${sourcePath.slice(0, lastSep)}${sep}${filename}`;
+        }
+        return filename;
+    }
+
+    async function performMasterExport(
+        opts: ExportImageOptions,
+        snapshot?: ExportSnapshot,
+    ): Promise<{ cancelled?: boolean; actualFormatLabel: string }> {
+        const snap: ExportSnapshot = snapshot ?? {
+            photoPath: photo.path,
+            photoFilename: photo.filename,
+            adjustments: cloneAdjustments(adjustments),
+        };
+        const ext = opts.format === 'jpeg' ? 'jpg' : opts.format === 'tiff' ? 'tif' : opts.format;
+        const stem = snap.photoFilename.replace(/\.[^.]+$/, '');
+        const colorSpace = opts.colorSpace ?? 'srgb';
+        let outFilename = `${stem}_galleria_${colorSpace}.${ext}`;
+        let actualFormatLabel = opts.format === 'tiff' ? '16-bit TIFF' : opts.format.toUpperCase();
+
+        if (!isTauriEnvironment()) {
+            const rendered =
+                (await renderBrowserExportFrame(snap.photoPath, snap.adjustments, opts.maxLongEdge)) ??
+                (lastRenderedRgba && lastRenderedW > 0 && lastRenderedH > 0
+                    ? { rgba: lastRenderedRgba, width: lastRenderedW, height: lastRenderedH }
+                    : null);
+            if (!rendered) {
+                throw new Error('Could not decode source image for export');
+            }
+
+            if (opts.format === 'tiff') {
+                const tiffBytes = encodeTiff16(
+                    rendered.width,
+                    rendered.height,
+                    rendered.rgba,
+                    colorSpace,
+                    300,
+                );
+                const blob = new Blob([tiffBytes.buffer as ArrayBuffer], { type: 'image/tiff' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = outFilename;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 4000);
+            } else {
+                const exportRgba = convertRgba8ToColorSpace(rendered.rgba, colorSpace);
+                const clean = document.createElement('canvas');
+                clean.width = rendered.width;
+                clean.height = rendered.height;
+                const cctx = clean.getContext('2d');
+                cctx?.putImageData(new ImageData(exportRgba, rendered.width, rendered.height), 0, 0);
+
+                let mime =
+                    opts.format === 'png'
+                        ? 'image/png'
+                        : opts.format === 'webp'
+                          ? 'image/webp'
+                          : opts.format === 'avif'
+                            ? 'image/avif'
+                            : 'image/jpeg';
+
+                const quality = Math.min(1, Math.max(0.5, opts.quality / 100));
+                let dataUrl = clean.toDataURL(mime, quality);
+
+                // Detect browsers without canvas AVIF/WebP encoding so we never write mismatched bytes
+                if (opts.format === 'avif' && !dataUrl.startsWith('data:image/avif')) {
+                    const webpUrl = clean.toDataURL('image/webp', quality);
+                    if (webpUrl.startsWith('data:image/webp')) {
+                        dataUrl = webpUrl;
+                        outFilename = `${stem}_galleria_${colorSpace}.webp`;
+                        actualFormatLabel = 'WebP (browser AVIF unavailable)';
+                    } else {
+                        dataUrl = clean.toDataURL('image/png');
+                        outFilename = `${stem}_galleria_${colorSpace}.png`;
+                        actualFormatLabel = 'PNG (browser AVIF unavailable)';
+                    }
+                } else if (opts.format === 'webp' && !dataUrl.startsWith('data:image/webp')) {
+                    dataUrl = clean.toDataURL('image/png');
+                    outFilename = `${stem}_galleria_${colorSpace}.png`;
+                    actualFormatLabel = 'PNG (browser WebP unavailable)';
+                }
+
+                clean.width = 0;
+                clean.height = 0;
+
+                const a = document.createElement('a');
+                a.href = dataUrl;
+                a.download = outFilename;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+            }
         } else {
-            await exportImage(photo.path, adjustments, opts, outFilename);
+            let destPath = snap.destPathOverride ?? null;
+            if (!destPath) {
+                const defaultPath = buildDefaultExportPath(snap.photoPath, outFilename);
+                destPath = await pickSaveFile('Export Photograph', defaultPath, [
+                    { name: `${actualFormatLabel} Image`, extensions: [ext] },
+                ]);
+                if (!destPath) {
+                    return { cancelled: true, actualFormatLabel };
+                }
+            }
+            await exportImage(snap.photoPath, snap.adjustments, opts, destPath);
         }
 
         if (opts.writeXmp) {
-            await writeXmpSidecar(photo.path, adjustments, { filename: photo.filename });
+            await writeXmpSidecar(snap.photoPath, snap.adjustments, { filename: snap.photoFilename });
         }
+        return { actualFormatLabel };
     }
 
     async function handleExport(e: CustomEvent<ExportImageOptions>) {
         isExporting = true;
         try {
-            await performMasterExport(e.detail);
+            const res = await performMasterExport(e.detail);
+            if (res.cancelled) return;
             showExportDialog = false;
             pushToast(
-                `Exported ${e.detail.format === 'tiff' ? '16-bit TIFF' : e.detail.format.toUpperCase()} (${e.detail.colorSpace ?? 'srgb'})`,
+                `Exported ${res.actualFormatLabel} (${e.detail.colorSpace ?? 'srgb'})`,
                 'success',
             );
         } catch (err) {
@@ -925,21 +1015,56 @@
         }
     }
 
-    function handleQueueExport(e: CustomEvent<ExportImageOptions>) {
-        const opts = e.detail;
-        const jobFormat = opts.format === 'tiff' ? 'tiff16' : opts.format === 'png' ? 'png' : 'jpeg';
+    async function handleQueueExport(e: CustomEvent<ExportImageOptions>) {
+        const opts = { ...e.detail };
+        const ext = opts.format === 'jpeg' ? 'jpg' : opts.format === 'tiff' ? 'tif' : opts.format;
+        const stem = photo.filename.replace(/\.[^.]+$/, '');
+        const colorSpace = opts.colorSpace ?? 'display-p3';
+        const outFilename = `${stem}_galleria_${colorSpace}.${ext}`;
+
+        // On desktop, prompt destination once before queuing so background execution never stalls or writes to CWD
+        let destPathOverride: string | undefined;
+        if (isTauriEnvironment()) {
+            const picked = await pickSaveFile(
+                'Choose Destination for Queued Export',
+                buildDefaultExportPath(photo.path, outFilename),
+                [{ name: `${opts.format.toUpperCase()} Image`, extensions: [ext] }],
+            );
+            if (!picked) return;
+            destPathOverride = picked;
+        }
+
+        // Snapshot state now so closing Darkroom or switching photos never corrupts queued jobs
+        const snapshot: ExportSnapshot = {
+            photoPath: photo.path,
+            photoFilename: photo.filename,
+            adjustments: cloneAdjustments(adjustments),
+            destPathOverride,
+        };
+        const jobFormat: ExportFileFormat =
+            opts.format === 'tiff'
+                ? 'tiff16'
+                : opts.format === 'png'
+                  ? 'png'
+                  : opts.format === 'webp'
+                    ? 'webp'
+                    : opts.format === 'avif'
+                      ? 'avif'
+                      : 'jpeg';
         enqueueExportJobs([
             {
                 photoId: photo.id,
-                filename: photo.filename,
+                filename: snapshot.photoFilename,
                 format: jobFormat,
-                colorSpace: opts.colorSpace ?? 'display-p3',
+                colorSpace,
                 writeXmp: Boolean(opts.writeXmp),
-                execute: () => performMasterExport(opts),
+                execute: async () => {
+                    await performMasterExport(opts, snapshot);
+                },
             },
         ]);
         showExportDialog = false;
-        pushToast(`Queued ${photo.filename} in Batch Exporter`, 'info');
+        pushToast(`Queued ${snapshot.photoFilename} in Batch Exporter`, 'info');
     }
 
     async function handleExportXmp() {

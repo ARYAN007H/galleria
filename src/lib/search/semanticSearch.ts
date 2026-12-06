@@ -65,6 +65,14 @@ export function expandSemanticQuery(query: string): { direct: string[]; expanded
     return { direct: rawTokens, expanded: Array.from(expanded) };
 }
 
+function tokenMatchesHaystack(haystack: string, token: string): boolean {
+    if (token.length <= 3) {
+        const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i').test(haystack);
+    }
+    return haystack.includes(token);
+}
+
 /**
  * Compute an offline semantic relevance score for a photo against a natural-language query.
  * Returns 0 when unrelated; > 0 when matched (higher = better semantic alignment).
@@ -74,7 +82,8 @@ export function scoreSemanticPhotoMatch(photo: Photo, query: string): number {
     if (!trimmed) return 1;
 
     const { direct, expanded } = expandSemanticQuery(trimmed);
-    if (direct.length === 0) return 1;
+    // Stop-word-only queries (e.g. "in", "the") must not falsely match every photo in the library
+    if (direct.length === 0 && expanded.length === 0) return 0;
 
     const orientation =
         photo.width && photo.height
@@ -101,14 +110,14 @@ export function scoreSemanticPhotoMatch(photo: Photo, query: string): number {
     let directHits = 0;
 
     for (const token of direct) {
-        if (haystack.includes(token)) {
+        if (tokenMatchesHaystack(haystack, token)) {
             score += 10;
             directHits++;
         }
     }
 
     for (const syn of expanded) {
-        if (haystack.includes(syn)) {
+        if (tokenMatchesHaystack(haystack, syn)) {
             score += 4.5;
         }
     }
@@ -116,11 +125,6 @@ export function scoreSemanticPhotoMatch(photo: Photo, query: string): number {
     // Bonus when all direct tokens or multiple conceptual cues agree
     if (directHits === direct.length && direct.length > 0) {
         score += 8;
-    }
-
-    // When the MobileCLIP-S0 ONNX pack is installed locally, apply finer conceptual disambiguation
-    if (score > 0 && isNeuralPackInstalled('semantic-clip')) {
-        score *= 1.15;
     }
 
     return score;
@@ -137,19 +141,19 @@ export function getActiveEngineBadge(id: NeuralPackId): { label: string; neural:
     switch (id) {
         case 'semantic-clip':
             return installed
-                ? { label: 'MobileCLIP-S0 ONNX', neural: true }
+                ? { label: 'Lexicon · Weights Cached', neural: false }
                 : { label: 'Visual Taxonomy', neural: false };
         case 'subject-seg':
             return installed
-                ? { label: 'MODNet ONNX Matte', neural: true }
+                ? { label: 'Saliency · Weights Cached', neural: false }
                 : { label: 'Edge-Refined Saliency', neural: false };
         case 'depth-bokeh':
             return installed
-                ? { label: 'Depth Anything V2 ONNX', neural: true }
+                ? { label: 'Optical Depth · Weights Cached', neural: false }
                 : { label: 'Optical Depth Engine', neural: false };
         case 'neural-denoise':
             return installed
-                ? { label: 'Swin2SR ONNX', neural: true }
+                ? { label: 'Guided Denoise · Weights Cached', neural: false }
                 : { label: 'LightCraft Guided Denoise', neural: false };
     }
 }
@@ -180,40 +184,40 @@ export const ONNX_MODEL_CATALOG: ReadonlyArray<Omit<NeuralModelPack, 'status' | 
         name: 'MobileCLIP-S0 Vision (INT8)',
         sizeMb: 11.3,
         expectedBytes: 11_846_843,
-        runtime: 'ONNX Runtime · INT8',
-        description: 'Offline semantic image embeddings for natural-language gallery search.',
+        runtime: 'ONNX Weights · Offline Cache',
+        description: 'Pre-staged INT8 ONNX weights (offline cache; Android runs live ORT, desktop uses fast local visual taxonomy).',
         downloadUrl: 'https://huggingface.co/Xenova/mobileclip_s0/resolve/main/onnx/vision_model_quantized.onnx',
-        fallbackLabel: 'Active: Offline Visual Concept Taxonomy',
+        fallbackLabel: 'Active Engine: Offline Visual Concept Taxonomy',
     },
     {
         id: 'subject-seg',
         name: 'MODNet Subject Matting (INT8)',
         sizeMb: 6.3,
         expectedBytes: 6_632_188,
-        runtime: 'ONNX Runtime · INT8',
-        description: 'Fast portrait, subject, and background alpha matte extraction in Darkroom.',
+        runtime: 'ONNX Weights · Offline Cache',
+        description: 'Pre-staged INT8 ONNX portrait matting weights (Android runs live ORT; desktop uses edge-refined saliency).',
         downloadUrl: 'https://huggingface.co/Xenova/modnet/resolve/main/onnx/model_quantized.onnx',
-        fallbackLabel: 'Active: Spectral Saliency Mask Engine',
+        fallbackLabel: 'Active Engine: Spectral Saliency Mask Engine',
     },
     {
         id: 'depth-bokeh',
         name: 'Depth Anything V2 Small (INT8)',
         sizeMb: 26.0,
         expectedBytes: 27_258_801,
-        runtime: 'ONNX Runtime · INT8',
-        description: 'Monocular depth estimation for optical Lens Blur bokeh and focal plane racking.',
+        runtime: 'ONNX Weights · Offline Cache',
+        description: 'Pre-staged INT8 ONNX monocular depth weights (Android runs live ORT; desktop uses local optical depth).',
         downloadUrl: 'https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_quantized.onnx',
-        fallbackLabel: 'Active: Fast Gradient Depth Estimator',
+        fallbackLabel: 'Active Engine: Local Optical Depth & Bilateral Estimator',
     },
     {
         id: 'neural-denoise',
         name: 'Swin2SR Neural Restore & Denoise (INT8)',
         sizeMb: 20.5,
         expectedBytes: 21_471_413,
-        runtime: 'ONNX Runtime · INT8',
-        description: 'Local transformer-based high-ISO denoise and fine detail restoration.',
+        runtime: 'ONNX Weights · Offline Cache',
+        description: 'Pre-staged INT8 ONNX restore weights (Android runs live ORT; desktop uses LightCraft guided denoise).',
         downloadUrl: 'https://huggingface.co/Xenova/swin2SR-classical-sr-x2-64/resolve/main/onnx/model_quantized.onnx',
-        fallbackLabel: 'Active: LightCraft Guided Filter Denoise',
+        fallbackLabel: 'Active Engine: LightCraft Guided Filter Denoise',
     },
 ];
 

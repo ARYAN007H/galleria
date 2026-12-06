@@ -71,20 +71,35 @@ export const photoFlags = writable<Record<number, CullFlag>>(
 );
 photoFlags.subscribe((v) => writeJson('galleria_flags', v));
 
-export function setPhotoRating(photoId: number, stars: number): void {
+export const photoMetaUpdatedAt = writable<Record<number, number>>(
+    readJson<Record<number, number>>('galleria_meta_updated_at', {}),
+);
+photoMetaUpdatedAt.subscribe((v) => writeJson('galleria_meta_updated_at', v));
+
+function touchPhotoMetaTimestamp(photoId: number, updatedAt?: number): void {
+    const ts = typeof updatedAt === 'number' && Number.isFinite(updatedAt) && updatedAt > 0
+        ? Math.floor(updatedAt)
+        : Date.now();
+    photoMetaUpdatedAt.update((m) => ({ ...m, [photoId]: ts }));
+}
+
+export function setPhotoRating(photoId: number, stars: number, updatedAt?: number): void {
     const clamped = Math.max(0, Math.min(5, Math.round(stars)));
     photoRatings.update((m) => ({ ...m, [photoId]: clamped }));
+    touchPhotoMetaTimestamp(photoId, updatedAt);
 }
 
-export function setPhotoFlag(photoId: number, flag: CullFlag): void {
+export function setPhotoFlag(photoId: number, flag: CullFlag, updatedAt?: number): void {
     photoFlags.update((m) => ({ ...m, [photoId]: flag }));
+    touchPhotoMetaTimestamp(photoId, updatedAt);
 }
 
-export function togglePhotoFlag(photoId: number, flag: 'pick' | 'reject'): void {
+export function togglePhotoFlag(photoId: number, flag: 'pick' | 'reject', updatedAt?: number): void {
     photoFlags.update((m) => ({
         ...m,
         [photoId]: m[photoId] === flag ? 'none' : flag,
     }));
+    touchPhotoMetaTimestamp(photoId, updatedAt);
 }
 
 // Survey Compare (2-4 photographs side by side)

@@ -85,6 +85,8 @@ fun SettingsSheet(
     onScanQrRecipe: () -> Unit,
     onSyncPairedPeer: () -> Unit,
     onRediscoverLanPeer: () -> Unit = {},
+    onConfirmDiscoveredPeer: () -> Unit = {},
+    onDismissDiscoveredPeer: () -> Unit = {},
     onUploadPhotosOverLan: () -> Unit = {},
     onResolveLanConflict: (String, LanConflictChoice) -> Unit = { _, _ -> },
     onDisconnectLanPeer: () -> Unit,
@@ -359,6 +361,53 @@ fun SettingsSheet(
                                 else "Send Recent Photos / RAW to Desktop",
                                 maxLines = 1,
                             )
+                        }
+
+                        val candidate = lanSyncState.discoveredCandidate
+                        if (candidate != null) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(tokens.bgElevated)
+                                    .border(1.dp, tokens.accent.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = "Confirm discovered PC IP",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = tokens.accent,
+                                )
+                                Text(
+                                    text = "${candidate.deviceName.ifBlank { "Galleria Desktop" }} responded at ${candidate.host}:${candidate.port}. Verify this matches your PC before sending your pairing token.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.textSecondary,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    OutlinedButton(
+                                        onClick = onDismissDiscoveredPeer,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text("Cancel", maxLines = 1)
+                                    }
+                                    Button(
+                                        onClick = onConfirmDiscoveredPeer,
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = tokens.accent,
+                                            contentColor = tokens.accentOn,
+                                        ),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text("Connect", maxLines = 1)
+                                    }
+                                }
+                            }
                         }
 
                         if (lanSyncState.pendingConflicts.isNotEmpty()) {

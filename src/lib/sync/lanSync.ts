@@ -18,10 +18,60 @@ export interface LanPairingSession {
 
 export interface SyncedPhotoRecord {
     filename: string;
+    relativeKey?: string;
     rating: number;
     flag: 'pick' | 'reject' | 'none';
     updatedAt: number;
     adjustments?: Partial<AdjustmentState>;
+}
+
+/**
+ * Builds a collision-safe sync key using folderRel + filename (e.g. "2025/Tokyo/IMG_001.jpg")
+ * while keeping bare filename fallback compatibility for peers without subfolder metadata.
+ */
+export function buildPhotoSyncKey(filename: string, folderRel?: string): string {
+    const cleanFile = filename.trim();
+    const cleanFolder = (folderRel ?? '')
+        .replace(/\\/g, '/')
+        .replace(/^\/+|\/+$/g, '')
+        .trim();
+    return cleanFolder ? `${cleanFolder}/${cleanFile}` : cleanFile;
+}
+
+export interface SyncPhotoCandidate {
+    id: number;
+    filename: string;
+    folderRel?: string;
+}
+
+/**
+ * Builds LAN sync photo records using real persisted mutation timestamps and emitting
+ * tombstones (rating: 0, flag: 'none') whenever a photo has a tracked mutation timestamp.
+ */
+export function buildLanSyncRecords(
+    photos: SyncPhotoCandidate[],
+    ratings: Record<number, number>,
+    flags: Record<number, 'pick' | 'reject' | 'none'>,
+    updatedAtMap: Record<number, number>,
+): Record<string, SyncedPhotoRecord> {
+    const records: Record<string, SyncedPhotoRecord> = {};
+    for (const p of photos) {
+        const rating = ratings[p.id] ?? 0;
+        const flag = flags[p.id] ?? 'none';
+        const trackedTs = updatedAtMap[p.id] ?? 0;
+        // Emit record if actively rated/flagged OR if we have a tracked mutation timestamp (tombstone)
+        if (rating > 0 || flag !== 'none' || trackedTs > 0) {
+            const key = buildPhotoSyncKey(p.filename, p.folderRel);
+            records[key] = {
+                filename: p.filename,
+                relativeKey: key,
+                rating,
+                flag,
+                updatedAt: trackedTs > 0 ? trackedTs : 1,
+            };
+        }
+    }
+    return records;
 }
 
 export interface SyncedRecipeRecord {

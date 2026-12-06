@@ -451,17 +451,52 @@
 
     function exportFramedPrint(format: 'png' | 'jpeg' | 'tiff16') {
         if (!sourceImg) return;
-        const exportCanvas = document.createElement('canvas');
+        const innerCanvas = document.createElement('canvas');
         const targetEdge =
             printSizeId === 'original'
                 ? 2600
-                : Math.min(3600, Math.max(printLayout.totalWidthPx, printLayout.totalHeightPx));
-        renderFramedCanvas(exportCanvas, sourceImg, recipe, exif, targetEdge, loadedLogos);
-        const ctx = exportCanvas.getContext('2d', { willReadFrequently: true });
-        if (ctx && includeBleedAndCropMarks) {
-            drawPrintCropMarks(ctx, exportCanvas.width, exportCanvas.height);
+                : Math.min(6000, Math.max(printLayout.totalWidthPx, printLayout.totalHeightPx));
+        renderFramedCanvas(innerCanvas, sourceImg, recipe, exif, targetEdge, loadedLogos);
+
+        let exportCanvas = innerCanvas;
+        if (includeBleedAndCropMarks) {
+            const bleedPad = Math.max(18, Math.round(Math.min(innerCanvas.width, innerCanvas.height) * 0.032));
+            const outer = document.createElement('canvas');
+            outer.width = innerCanvas.width + bleedPad * 2;
+            outer.height = innerCanvas.height + bleedPad * 2;
+            const octx = outer.getContext('2d', { willReadFrequently: true });
+            if (octx) {
+                octx.fillStyle = recipe.paperColor || '#ffffff';
+                octx.fillRect(0, 0, outer.width, outer.height);
+                octx.drawImage(innerCanvas, bleedPad, bleedPad);
+                // Place trim marks cleanly in the outer bleed zone (never cutting across the artwork!)
+                octx.save();
+                octx.strokeStyle = 'rgba(20, 20, 20, 0.72)';
+                octx.lineWidth = Math.max(1.5, Math.round(bleedPad / 18));
+                const gap = Math.max(4, Math.round(bleedPad * 0.22));
+                const markLen = Math.max(8, bleedPad - gap - 2);
+                const trimCorners: Array<[number, number, number, number]> = [
+                    [bleedPad, bleedPad, -1, -1],
+                    [outer.width - bleedPad, bleedPad, 1, -1],
+                    [bleedPad, outer.height - bleedPad, -1, 1],
+                    [outer.width - bleedPad, outer.height - bleedPad, 1, 1],
+                ];
+                for (const [cx, cy, dx, dy] of trimCorners) {
+                    octx.beginPath();
+                    octx.moveTo(cx + dx * gap, cy);
+                    octx.lineTo(cx + dx * (gap + markLen), cy);
+                    octx.moveTo(cx, cy + dy * gap);
+                    octx.lineTo(cx, cy + dy * (gap + markLen));
+                    octx.stroke();
+                }
+                octx.restore();
+                innerCanvas.width = 0;
+                innerCanvas.height = 0;
+                exportCanvas = outer;
+            }
         }
 
+        const ctx = exportCanvas.getContext('2d', { willReadFrequently: true });
         const stem = (exif.title || photo.filename).toLowerCase().replace(/[^a-z0-9]+/g, '_');
 
         if (format === 'tiff16' && ctx) {
@@ -482,12 +517,16 @@
             a.click();
             a.remove();
             setTimeout(() => URL.revokeObjectURL(url), 1000);
+            exportCanvas.width = 0;
+            exportCanvas.height = 0;
             pushToast(`Exported 16-bit Adobe RGB TIFF (${printDpi} DPI)`, 'success');
             return;
         }
 
         const mime = format === 'png' ? 'image/png' : 'image/jpeg';
         const url = exportCanvas.toDataURL(mime, 0.95);
+        exportCanvas.width = 0;
+        exportCanvas.height = 0;
         const a = document.createElement('a');
         a.href = url;
         a.download = `${stem}_${recipe.template}.${format === 'jpeg' ? 'jpg' : 'png'}`;

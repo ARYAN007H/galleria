@@ -54,6 +54,9 @@ async function drainQueue(): Promise<void> {
             }));
 
             try {
+                // Re-check status in case cancelled between ticks
+                const latest = get(exportQueue).jobs.find((j) => j.id === next.id);
+                if (!latest || latest.status === 'cancelled') continue;
                 await next.execute();
                 exportQueue.update((s) => ({
                     ...s,
@@ -69,7 +72,7 @@ async function drainQueue(): Promise<void> {
                     ...s,
                     activeJobId: null,
                     jobs: s.jobs.map((j) =>
-                        j.id === next.id
+                        j.id === next.id && j.status !== 'cancelled'
                             ? {
                                   ...j,
                                   status: 'error',

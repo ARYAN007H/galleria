@@ -20,6 +20,7 @@ import com.galleria.android.data.model.SyncCategory
 import com.galleria.android.data.prefs.AppearancePreferences
 import com.galleria.android.data.prefs.AppearanceState
 import com.galleria.android.data.sync.LanConflictChoice
+import com.galleria.android.data.sync.LanDiscoveredPeerDto
 import com.galleria.android.data.sync.LanPairingPayload
 import com.galleria.android.data.sync.LanSyncAdjustmentsDto
 import com.galleria.android.data.sync.LanSyncBundleDto
@@ -92,6 +93,7 @@ data class StorageUsageSummary(
 data class LanSyncUiState(
     val pairedPeer: LanPairingPayload? = null,
     val pairedHost: String? = null,
+    val discoveredCandidate: LanDiscoveredPeerDto? = null,
     val isSyncing: Boolean = false,
     val isUploadingPhotos: Boolean = false,
     val lastSummary: String? = null,
@@ -850,31 +852,53 @@ class GalleriaViewModel(application: Application) : AndroidViewModel(application
         val peer = state.pairedPeer ?: return
         if (state.isSyncing) return
         viewModelScope.launch {
-            _lanSyncState.update { it.copy(isSyncing = true, errorMessage = null) }
+            _lanSyncState.update { it.copy(isSyncing = true, errorMessage = null, discoveredCandidate = null) }
             val discovered = LanSyncClient.discoverDesktopPeer(expectedPeerId = peer.peerId)
             if (discovered != null) {
-                val updatedPeer = peer.copy(host = discovered.host, port = discovered.port)
-                prefs.setLastPairedLan(updatedPeer.rawUri, discovered.host)
+                // Never automatically send credentials or photos to an unauthenticated UDP reply IP;
+                // surface the discovered host for explicit user confirmation first.
                 _lanSyncState.update {
                     it.copy(
-                        pairedPeer = updatedPeer,
-                        pairedHost = discovered.host,
                         isSyncing = false,
-                        lastSummary = "Found ${discovered.deviceName} at ${discovered.host}:${discovered.port}",
+                        discoveredCandidate = discovered,
+                        lastSummary = "Found ${discovered.deviceName} at ${discovered.host}:${discovered.port} — confirm to connect",
                     )
                 }
-                showBanner("Found Desktop at ${discovered.host}")
-                connectAndSyncLanPeer(updatedPeer, discovered.host)
+                showBanner("Found Desktop at ${discovered.host} — tap Connect to confirm")
             } else {
                 _lanSyncState.update {
                     it.copy(
                         isSyncing = false,
+                        discoveredCandidate = null,
                         errorMessage = "Desktop not found on Wi-Fi (UDP 47832). Make sure LAN Sync is active on Desktop.",
                     )
                 }
                 showErrorBanner("Auto-discover Desktop", "No Galleria Desktop responded on local Wi-Fi")
             }
         }
+    }
+
+    fun confirmDiscoveredLanPeer() {
+        val state = _lanSyncState.value
+        val peer = state.pairedPeer ?: return
+        val candidate = state.discoveredCandidate ?: return
+        if (state.isSyncing) return
+        viewModelScope.launch {
+            val updatedPeer = peer.copy(host = candidate.host, port = candidate.port)
+            prefs.setLastPairedLan(updatedPeer.rawUri, candidate.host)
+            _lanSyncState.update {
+                it.copy(
+                    pairedPeer = updatedPeer,
+                    pairedHost = candidate.host,
+                    discoveredCandidate = null,
+                )
+            }
+            connectAndSyncLanPeer(updatedPeer, candidate.host)
+        }
+    }
+
+    fun dismissDiscoveredLanPeer() {
+        _lanSyncState.update { it.copy(discoveredCandidate = null) }
     }
 
     fun uploadRecentPhotosOverLan(maxCount: Int = 10) {
@@ -921,12 +945,12 @@ class GalleriaViewModel(application: Application) : AndroidViewModel(application
         if (state.isSyncing) return
         viewModelScope.launch {
             val res = connectAndSyncLanPeer(peer, state.pairedHost)
-            // If IP changed on Wi-Fi, automatically attempt UDP rediscovery once!
             if (res.isFailure) {
-                val discovered = LanSyncClient.discoverDesktopPeer(expectedPeerId = peer.peerId)
-                if (discovered != null && discovered.host != state.pairedHost) {
-                    val updatedPeer = peer.copy(host = discovered.host, port = discovered.port)
-                    connectAndSyncLanPeer(updatedPeer, discovered.host)
+                _lanSyncState.update {
+                    it.copy(
+                        errorMessage = (it.errorMessage ?: "Could not reach paired Desktop.") +
+                            " If your PC's Wi-Fi IP changed, tap Find PC or re-scan the QR code.",
+                    )
                 }
             }
         }

@@ -13,7 +13,6 @@ import {
     type SpatialMaskGrid,
 } from './bokehAndMasks';
 import { applyCubeLutRgba, resolveCubeLutById } from './cubeLut';
-import { applySoftProofRgba } from '../framing/softProof';
 
 export interface ContentMaskMaps {
     subject?: SpatialMaskGrid;
@@ -634,10 +633,8 @@ export function renderBrowserDevelop(
         }
     }
 
-    // 7. Optional Print Lab Soft Proofing & Out-of-Gamut Overlay
-    if (adj.softProofProfile && adj.softProofProfile !== 'off') {
-        applySoftProofRgba(data, adj.softProofProfile, Boolean(adj.showGamutWarning));
-    }
+    // Note: Print Lab Soft Proofing & Gamut Warning are strictly display-only overlays
+    // applied onto the preview canvas copy in PhotoEditor so they never bake into exports or saves.
 
     return { rgba: data, width: outW, height: outH };
 }

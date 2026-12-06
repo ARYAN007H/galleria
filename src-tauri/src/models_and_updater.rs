@@ -216,6 +216,9 @@ fn build_http_client() -> Result<reqwest::Client, String> {
 }
 
 fn is_allowed_download_url(raw: &str) -> bool {
+    if is_allowed_update_url(raw) {
+        return true;
+    }
     let Ok(parsed) = reqwest::Url::parse(raw) else {
         return false;
     };
@@ -226,15 +229,13 @@ fn is_allowed_download_url(raw: &str) -> bool {
         return false;
     };
     let h = host.to_ascii_lowercase();
-    h == "api.github.com"
-        || h == "github.com"
-        || h == "objects.githubusercontent.com"
-        || h == "release-assets.githubusercontent.com"
-        || h.ends_with(".githubusercontent.com")
-        || h == "huggingface.co"
+    h == "huggingface.co"
         || h.ends_with(".huggingface.co")
         || h == "hf.co"
         || h.ends_with(".hf.co")
+        || h == "cdn-lfs.hf.co"
+        || h == "cdn-lfs-us-1.hf.co"
+        || h == "cdn-lfs-eu-1.hf.co"
 }
 
 fn is_allowed_update_url(raw: &str) -> bool {
@@ -248,10 +249,16 @@ fn is_allowed_update_url(raw: &str) -> bool {
         return false;
     };
     let h = host.to_ascii_lowercase();
-    h == "github.com"
-        || h == "objects.githubusercontent.com"
+    let path = parsed.path().to_ascii_lowercase();
+    if h == "github.com" {
+        return path.starts_with("/aryan007h/galleria/");
+    }
+    if h == "api.github.com" {
+        return path.starts_with("/repos/aryan007h/galleria/");
+    }
+    h == "objects.githubusercontent.com"
         || h == "release-assets.githubusercontent.com"
-        || h.ends_with(".githubusercontent.com")
+        || h == "github-releases.githubusercontent.com"
 }
 
 fn sanitize_filename(raw: &str, fallback: &str) -> String {
@@ -671,10 +678,10 @@ async fn fetch_expected_sha256(
     client: &reqwest::Client,
     checksum_url: Option<&str>,
     asset_name: &str,
-) -> Result<Option<String>, String> {
-    let Some(url) = checksum_url else {
-        return Ok(None);
-    };
+) -> Result<String, String> {
+    let url = checksum_url.ok_or_else(|| {
+        "Release is missing SHA256SUMS.txt — refusing to install an unverified update.".to_string()
+    })?;
     if !is_allowed_update_url(url) {
         return Err("Refused checksum manifest from untrusted host".to_string());
     }
@@ -684,13 +691,18 @@ async fn fetch_expected_sha256(
         .await
         .map_err(|e| format!("Failed downloading SHA256SUMS.txt: {e}"))?;
     if !resp.status().is_success() {
-        return Ok(None);
+        return Err(format!(
+            "Could not verify release checksum (SHA256SUMS.txt returned HTTP {})",
+            resp.status().as_u16()
+        ));
     }
     let text = resp
         .text()
         .await
         .map_err(|e| format!("Failed reading SHA256SUMS.txt: {e}"))?;
-    Ok(parse_expected_sha256(&text, asset_name))
+    parse_expected_sha256(&text, asset_name).ok_or_else(|| {
+        format!("SHA256SUMS.txt does not contain an entry for {asset_name} — update aborted.")
+    })
 }
 
 #[tauri::command]
@@ -725,22 +737,14 @@ pub async fn download_app_update(
         let client = build_http_client()?;
         let expected_sha = fetch_expected_sha256(&client, checksum_url.as_deref(), &asset_name).await?;
 
-        // Reuse already-downloaded intact installer if exact size (and checksum if published) matches
+        // Reuse already-downloaded intact installer only if exact size AND official SHA-256 match
         if expected_size > 0 {
             if let Ok(meta) = std::fs::metadata(&final_path) {
                 if meta.len() == expected_size {
                     let bytes = std::fs::read(&final_path)
                         .map_err(|e| format!("Failed reading cached update: {e}"))?;
                     let hash = hex::encode(Sha256::digest(&bytes));
-                    let verified = match expected_sha.as_deref() {
-                        Some(exp) if exp != hash => {
-                            let _ = std::fs::remove_file(&final_path);
-                            false
-                        }
-                        Some(_) => true,
-                        None => false,
-                    };
-                    if expected_sha.is_none() || verified {
+                    if hash == expected_sha {
                         let _ = app.emit(
                             "app-update-progress",
                             UpdateProgressEvent {
@@ -753,8 +757,10 @@ pub async fn download_app_update(
                             file_path: final_path.to_string_lossy().to_string(),
                             sha256: hash,
                             size_bytes: expected_size,
-                            checksum_verified: verified,
+                            checksum_verified: true,
                         });
+                    } else {
+                        let _ = std::fs::remove_file(&final_path);
                     }
                 }
             }
@@ -827,16 +833,12 @@ pub async fn download_app_update(
         }
 
         let hash = hex::encode(hasher.finalize());
-        let checksum_verified = if let Some(expected) = expected_sha.as_deref() {
-            if expected != hash {
-                return Err(format!(
-                    "SHA-256 verification failed for {asset_name} — the downloaded installer does not match the official release checksum."
-                ));
-            }
-            true
-        } else {
-            false
-        };
+        if hash != expected_sha {
+            return Err(format!(
+                "SHA-256 verification failed for {asset_name} — the downloaded installer does not match the official release checksum."
+            ));
+        }
+        let checksum_verified = true;
 
         tokio::fs::rename(&part_path, &final_path)
             .await
@@ -955,29 +957,59 @@ pub async fn install_app_update(app: AppHandle, downloaded_path: String) -> Resu
             std::fs::set_permissions(&target, perms)
                 .map_err(|e| format!("Failed marking AppImage executable: {e}"))?;
 
-            // If running from a writable AppImage, atomically replace in place and relaunch!
+            // If running from a writable AppImage, back up the existing binary, install the new one,
+            // launch with sanitized AppImage environment variables, and roll back if spawn fails.
             if let Ok(current_appimage) = std::env::var("APPIMAGE") {
                 let current_path = PathBuf::from(&current_appimage);
                 let backup_path = PathBuf::from(format!("{current_appimage}.bak"));
-                if current_path.exists()
-                    && std::fs::copy(&target, &backup_path).is_ok()
-                {
+                let staged_path = PathBuf::from(format!("{current_appimage}.new"));
+                if current_path.exists() && std::fs::copy(&target, &staged_path).is_ok() {
                     let _ = std::fs::set_permissions(
-                        &backup_path,
+                        &staged_path,
                         std::fs::Permissions::from_mode(0o755),
                     );
-                    if std::fs::rename(&backup_path, &current_path).is_ok() {
-                        let _ = std::process::Command::new(&current_path).spawn();
-                        app.exit(0);
-                        return Ok("Replaced AppImage and restarting".to_string());
+                    let _ = std::fs::remove_file(&backup_path);
+                    if std::fs::rename(&current_path, &backup_path).is_ok() {
+                        if std::fs::rename(&staged_path, &current_path).is_ok() {
+                            match std::process::Command::new(&current_path)
+                                .env_remove("APPIMAGE")
+                                .env_remove("APPDIR")
+                                .env_remove("ARGV0")
+                                .env_remove("OWD")
+                                .env_remove("LD_LIBRARY_PATH")
+                                .spawn()
+                            {
+                                Ok(_) => {
+                                    app.exit(0);
+                                    return Ok("Replaced AppImage and restarting".to_string());
+                                }
+                                Err(spawn_err) => {
+                                    // Roll back to the previous working AppImage
+                                    let _ = std::fs::remove_file(&current_path);
+                                    let _ = std::fs::rename(&backup_path, &current_path);
+                                    return Err(format!(
+                                        "Failed launching updated AppImage (rolled back previous version): {spawn_err}"
+                                    ));
+                                }
+                            }
+                        } else {
+                            // Restore original AppImage on rename failure
+                            let _ = std::fs::rename(&backup_path, &current_path);
+                            let _ = std::fs::remove_file(&staged_path);
+                        }
                     } else {
-                        let _ = std::fs::remove_file(&backup_path);
+                        let _ = std::fs::remove_file(&staged_path);
                     }
                 }
             }
 
-            // Fallback: launch the new AppImage directly from updates cache
+            // Fallback: launch the new AppImage directly from updates cache with clean env
             std::process::Command::new(&target)
+                .env_remove("APPIMAGE")
+                .env_remove("APPDIR")
+                .env_remove("ARGV0")
+                .env_remove("OWD")
+                .env_remove("LD_LIBRARY_PATH")
                 .spawn()
                 .map_err(|e| format!("Failed launching updated AppImage: {e}"))?;
             app.exit(0);
@@ -1044,6 +1076,7 @@ mod tests {
     fn download_url_allowlist_blocks_untrusted_hosts() {
         assert!(is_allowed_download_url("https://huggingface.co/Xenova/modnet/resolve/main/onnx/model_quantized.onnx"));
         assert!(is_allowed_update_url("https://github.com/ARYAN007H/galleria/releases/download/v0.28.0/app.AppImage"));
+        assert!(!is_allowed_update_url("https://github.com/other-user/evil-repo/releases/download/v1.0/app.AppImage"));
         assert!(!is_allowed_download_url("http://huggingface.co/insecure"));
         assert!(!is_allowed_download_url("https://127.0.0.1/evil.onnx"));
         assert!(!is_allowed_update_url("https://evil.example/update.exe"));

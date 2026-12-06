@@ -17,14 +17,38 @@ function getPhotoEpochMs(photo: Photo): number {
     return Number.isFinite(ms) ? ms : 0;
 }
 
+export interface BurstStackMeta {
+    ratings?: Record<number, number>;
+    flags?: Record<number, 'pick' | 'reject' | 'none'>;
+}
+
+function selectBestBurstCover(group: Photo[], meta?: BurstStackMeta): Photo {
+    let best = group[0];
+    let bestScore = -Infinity;
+    for (const p of group) {
+        const rating = meta?.ratings?.[p.id] ?? 0;
+        const flag = meta?.flags?.[p.id] ?? 'none';
+        const flagScore = flag === 'pick' ? 40 : flag === 'reject' ? -40 : 0;
+        const favScore = p.isFavorite ? 15 : 0;
+        const resScore = Math.min(10, ((p.width ?? 0) * (p.height ?? 0)) / 4_000_000);
+        const score = rating * 20 + flagScore + favScore + resScore;
+        if (score > bestScore) {
+            bestScore = score;
+            best = p;
+        }
+    }
+    return best;
+}
+
 /**
  * Group chronologically adjacent photos taken within `windowSeconds` (and same camera when known)
- * into clean burst stacks. Preserves input order while keeping stack computation O(n).
+ * into clean burst stacks. Chooses the highest-rated/picked/sharpest frame as the cover.
  */
 export function buildBurstStacks(
     photos: Photo[],
     windowSeconds = 8,
-    expandedStackIds: Set<string> = new Set()
+    expandedStackIds: Set<string> = new Set(),
+    meta?: BurstStackMeta,
 ): BurstStackEntry[] {
     if (photos.length === 0) return [];
     const thresholdMs = Math.max(1, windowSeconds) * 1000;
@@ -35,10 +59,10 @@ export function buildBurstStacks(
 
     const flush = () => {
         if (currentGroup.length === 0) return;
-        const cover = currentGroup[0];
-        const stackId = `stack-${cover.id}`;
+        const cover = currentGroup.length > 1 ? selectBestBurstCover(currentGroup, meta) : currentGroup[0];
+        // Stable stack ID anchored on first member so rating a member inside an expanded stack doesn't collapse it
+        const stackId = `stack-${currentGroup[0].id}`;
         if (currentGroup.length > 1 && expandedStackIds.has(stackId)) {
-            // When expanded, emit each member individually while still letting UI know it came from a stack
             for (const member of currentGroup) {
                 grouped.push({ cover: member, members: currentGroup, stackId });
             }

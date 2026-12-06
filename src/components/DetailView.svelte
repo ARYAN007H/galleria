@@ -170,6 +170,7 @@
             lastHeroId = currentPhoto.id;
             imgFailed = false;
             fullImgLoaded = false;
+            focusSharpPercent = 0;
             loupe = { zoom: 1, panX: 0, panY: 0 };
             runHeroFlip(currentPhoto.id);
             // Warm adjacent prev/next full images so arrow navigation has zero white flash

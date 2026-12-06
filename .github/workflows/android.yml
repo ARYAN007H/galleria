@@ -20,6 +20,9 @@ on:
       - 'crates/galleria-android-jni/**'
       - '.github/workflows/android.yml'
 
+permissions:
+  contents: read
+
 concurrency:
   group: android-${{ github.ref }}
   cancel-in-progress: true

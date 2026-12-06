@@ -1,15 +1,15 @@
 <script lang="ts">
     import { createEventDispatcher } from 'svelte';
     import type { AdjustmentState, BokehShape } from '../adjustments';
-    import { neuralPacks } from '../../search/semanticSearch';
+    import { neuralPacks, getActiveEngineBadge } from '../../search/semanticSearch';
     import SliderRow from '../SliderRow.svelte';
     import { Crosshair, Sparkles } from 'lucide-svelte';
 
     export let adjustments: AdjustmentState;
     export let focusPickerActive = false;
 
-    $: depthOnnxActive = $neuralPacks.some((p) => p.id === 'depth-bokeh' && p.status === 'installed');
-    $: matteOnnxActive = $neuralPacks.some((p) => p.id === 'subject-seg' && p.status === 'installed');
+    $: depthWeightsCached = $neuralPacks.some((p) => p.id === 'depth-bokeh' && p.status === 'installed');
+    $: depthEngineLabel = $neuralPacks.length >= 0 ? getActiveEngineBadge('depth-bokeh') : 'Halo-Free Occlusion Depth';
 
     const dispatch = createEventDispatcher<{
         change: { key: keyof AdjustmentState; value: unknown } | Partial<AdjustmentState>;
@@ -62,8 +62,8 @@
             <span class="font-mono-tech block text-[10px] uppercase tracking-[0.12em]" style="color: var(--text-tertiary);">
                 Lens Blur · Optical Bokeh
             </span>
-            <span class="font-mono-tech block truncate text-[9.5px]" style="color: {depthOnnxActive || matteOnnxActive ? 'var(--accent-text)' : 'var(--text-tertiary)'};">
-                {depthOnnxActive ? 'Depth Anything V2 ONNX' : matteOnnxActive ? 'MODNet ONNX Matte' : 'Halo-Free Occlusion Depth'}
+            <span class="font-mono-tech block truncate text-[9.5px]" style="color: {depthWeightsCached ? 'var(--accent-text)' : 'var(--text-tertiary)'};">
+                {depthEngineLabel}
             </span>
         </div>
         <button

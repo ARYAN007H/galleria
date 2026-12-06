@@ -297,17 +297,113 @@ export function getBuiltInCubeLut(id: string): CubeLut | null {
     return lut;
 }
 
+const CUSTOM_LUT_STORAGE_KEY = 'galleria-custom-luts-v1';
+const MAX_PERSISTED_CUSTOM_LUTS = 8;
+
 const customLutRegistry = new Map<string, CubeLut>();
+let customLutsHydrated = false;
+
+interface PersistedCubeLut {
+    id: string;
+    title: string;
+    size: number;
+    domainMin: [number, number, number];
+    domainMax: [number, number, number];
+    /** Quantized uint16 (0..65535) base64-encoded table to keep localStorage compact */
+    dataB64: string;
+}
+
+function encodeFloatLutToB64(data: Float32Array): string {
+    const u16 = new Uint16Array(data.length);
+    for (let i = 0; i < data.length; i++) {
+        u16[i] = Math.round(clamp01(data[i]) * 65535);
+    }
+    const bytes = new Uint8Array(u16.buffer);
+    let bin = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+        bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    }
+    return btoa(bin);
+}
+
+function decodeB64ToFloatLut(b64: string, expectedLen: number): Float32Array | null {
+    try {
+        const bin = atob(b64);
+        if (bin.length !== expectedLen * 2) return null;
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const u16 = new Uint16Array(bytes.buffer);
+        const out = new Float32Array(expectedLen);
+        const inv = 1 / 65535;
+        for (let i = 0; i < expectedLen; i++) out[i] = u16[i] * inv;
+        return out;
+    } catch {
+        return null;
+    }
+}
+
+function hydrateCustomLuts(): void {
+    if (customLutsHydrated) return;
+    customLutsHydrated = true;
+    if (typeof localStorage === 'undefined') return;
+    try {
+        const raw = localStorage.getItem(CUSTOM_LUT_STORAGE_KEY);
+        if (!raw) return;
+        const parsed = JSON.parse(raw) as PersistedCubeLut[];
+        if (!Array.isArray(parsed)) return;
+        for (const item of parsed) {
+            if (!item?.id || !item?.size || item.size < 2 || item.size > 65 || !item.dataB64) continue;
+            const expected = item.size * item.size * item.size * 3;
+            const data = decodeB64ToFloatLut(item.dataB64, expected);
+            if (!data) continue;
+            customLutRegistry.set(item.id, {
+                id: item.id,
+                title: item.title || item.id,
+                size: item.size,
+                domainMin: item.domainMin ?? [0, 0, 0],
+                domainMax: item.domainMax ?? [1, 1, 1],
+                data,
+            });
+        }
+    } catch {
+        // Ignore corrupted storage
+    }
+}
+
+function persistCustomLuts(): void {
+    if (typeof localStorage === 'undefined') return;
+    try {
+        const entries = Array.from(customLutRegistry.values()).slice(-MAX_PERSISTED_CUSTOM_LUTS);
+        const payload: PersistedCubeLut[] = entries
+            .filter((lut) => lut.size <= 33) // Keep localStorage well under 5MB quota
+            .map((lut) => ({
+                id: lut.id,
+                title: lut.title,
+                size: lut.size,
+                domainMin: lut.domainMin,
+                domainMax: lut.domainMax,
+                dataB64: encodeFloatLutToB64(lut.data),
+            }));
+        localStorage.setItem(CUSTOM_LUT_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+        // Quota exceeded — keep in-memory registry working
+    }
+}
 
 export function registerCustomCubeLut(lut: CubeLut): void {
+    hydrateCustomLuts();
     customLutRegistry.set(lut.id, lut);
+    persistCustomLuts();
 }
 
 export function getCustomCubeLuts(): CubeLut[] {
+    hydrateCustomLuts();
     return Array.from(customLutRegistry.values());
 }
 
 export function resolveCubeLutById(id: string | null | undefined): CubeLut | null {
     if (!id) return null;
+    hydrateCustomLuts();
     return customLutRegistry.get(id) ?? getBuiltInCubeLut(id);
 }

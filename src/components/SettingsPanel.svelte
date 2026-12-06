@@ -16,8 +16,10 @@
         photos,
         photoRatings,
         photoFlags,
+        photoMetaUpdatedAt,
         setPhotoRating,
-        togglePhotoFlag,
+        setPhotoFlag,
+        loadAllPhotos,
         pushToast,
         type AccentColor,
         type ColorPalette,
@@ -30,6 +32,8 @@
     import {
         createLanPairingSession,
         buildLanPairingUri,
+        buildPhotoSyncKey,
+        buildLanSyncRecords,
         mergeLanSyncBundles,
         detectLanSyncConflicts,
         applyLanSyncConflictResolutions,
@@ -38,7 +42,6 @@
         type LanSyncBundle,
         type LanSyncConflict,
         type ConflictResolutionChoice,
-        type SyncedPhotoRecord,
     } from '../lib/sync/lanSync';
     import LanConflictModal from './LanConflictModal.svelte';
     import { reportFailure } from '../lib/stores/studio';
@@ -181,19 +184,22 @@
     $: pairingQrSvg = renderQrSvg(pairingSession.qrUri, { sizePx: 88, quietZone: 2 });
 
     function commitMergedLanBundle(merged: LanSyncBundle, sourceDeviceName: string, summary: { addedRecords: number; updatedRecords: number; mergedRecipes: number }) {
+        const byRelKey = new Map($photos.map((p) => [buildPhotoSyncKey(p.filename, p.folderRel), p]));
         const byFilename = new Map($photos.map((p) => [p.filename, p]));
-        for (const rec of Object.values(merged.records)) {
-            const target = byFilename.get(rec.filename);
+        for (const [key, rec] of Object.entries(merged.records)) {
+            const target = byRelKey.get(rec.relativeKey || key) ?? byFilename.get(rec.filename);
             if (!target) continue;
-            if (rec.rating > 0) setPhotoRating(target.id, rec.rating);
-            if (rec.flag !== 'none' && ($photoFlags[target.id] ?? 'none') !== rec.flag) {
-                togglePhotoFlag(target.id, rec.flag);
+            const localTs = $photoMetaUpdatedAt[target.id] ?? 0;
+            if (rec.updatedAt >= localTs) {
+                setPhotoRating(target.id, rec.rating, rec.updatedAt);
+                setPhotoFlag(target.id, rec.flag, rec.updatedAt);
             }
         }
         const existingIds = new Set($customSmartAlbums.map((a) => a.id));
         for (const sa of merged.smartAlbums) {
             if (!existingIds.has(sa.id)) {
-                addCustomSmartAlbum(sa.name, sa.rule, sa.description);
+                addCustomSmartAlbum(sa.name, sa.rule, sa.description, sa.id);
+                existingIds.add(sa.id);
             }
         }
         const existingPresetNames = new Set($customPresets.map((p) => p.name.toLowerCase()));
@@ -291,12 +297,22 @@
                     peerIp: string;
                     filename: string;
                     savedPath: string;
+                    syncDir?: string;
                     sizeBytes: number;
-                }>('lan-sync-media-received', (ev) => {
+                }>('lan-sync-media-received', async (ev) => {
                     pushToast(
                         `Received ${ev.payload.filename} over Wi-Fi (${formatBytes(ev.payload.sizeBytes)})`,
                         'success',
                     );
+                    const targetDir = ev.payload.syncDir || ev.payload.savedPath.replace(/[\\/][^\\/]+$/, '');
+                    if (targetDir) {
+                        try {
+                            await invokeCommand('add_library_path', { path: targetDir });
+                            await loadAllPhotos();
+                        } catch {
+                            // Keep received file on disk even if indexing is busy
+                        }
+                    }
                 });
             }
         } catch (err) {
@@ -306,7 +322,10 @@
         }
     }
 
-    async function stopDesktopLanServer() {
+    let lanServerManuallyStopped = false;
+
+    async function stopDesktopLanServer(manual = false) {
+        if (manual) lanServerManuallyStopped = true;
         if (lanUnlistenPeer) {
             lanUnlistenPeer();
             lanUnlistenPeer = null;
@@ -330,41 +349,35 @@
         void refreshStorageUsage();
     }
 
-    $: if (isTauri && $showSettings && !lanServerRunning && !lanServerError) {
+    // Start LAN sync server when Settings opens (unless user explicitly stopped it),
+    // and keep it running in the background after closing Settings so phone transfers never drop mid-sync.
+    $: if (isTauri && $showSettings && !lanServerRunning && !lanServerError && !lanServerManuallyStopped) {
         void startDesktopLanServer(pairingSession);
     }
 
-    $: if (!$showSettings && lanServerRunning) {
-        void stopDesktopLanServer();
-    }
-
     onDestroy(() => {
-        void stopDesktopLanServer();
+        if (lanUnlistenPeer) lanUnlistenPeer();
+        if (lanUnlistenBundle) lanUnlistenBundle();
+        if (lanUnlistenMedia) lanUnlistenMedia();
     });
 
     function refreshLanPairing() {
         lanConnectedPeer = null;
         lanServerError = null;
+        lanServerManuallyStopped = false;
         pairingSession = createLanPairingSession('Galleria Studio');
         if (isTauri) {
             void startDesktopLanServer(pairingSession);
         }
     }
 
+    function parsePresetTimestamp(id: string): number {
+        const match = /^custom-(\d+)$/.exec(id);
+        return match ? Number.parseInt(match[1], 10) || 1 : 1;
+    }
+
     function buildLocalSyncBundle(): LanSyncBundle {
-        const records: Record<string, SyncedPhotoRecord> = {};
-        for (const p of $photos) {
-            const rating = $photoRatings[p.id] ?? 0;
-            const flag = $photoFlags[p.id] ?? 'none';
-            if (rating > 0 || flag !== 'none') {
-                records[p.filename] = {
-                    filename: p.filename,
-                    rating,
-                    flag,
-                    updatedAt: Date.now(),
-                };
-            }
-        }
+        const records = buildLanSyncRecords($photos, $photoRatings, $photoFlags, $photoMetaUpdatedAt);
         return {
             schema: 'galleria-lan-sync-v1',
             peerId: pairingSession.peerId,
@@ -374,7 +387,7 @@
             smartAlbums: $customSmartAlbums,
             customRecipes: $customPresets.map((p) => ({
                 name: p.name,
-                updatedAt: Date.now(),
+                updatedAt: parsePresetTimestamp(p.id),
                 adjustments: p.adjustments,
             })),
         };
@@ -387,7 +400,8 @@
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `galleria-lan-sync-${pairingSession.pin}.json`;
+        const dateStamp = new Date().toISOString().slice(0, 10);
+        a.download = `galleria-lan-sync-${dateStamp}.json`;
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -715,15 +729,34 @@
                                 <div class="text-[10.5px]" style="color: var(--text-tertiary);">Pair Desktop &amp; Android over local Wi-Fi</div>
                             </div>
                         </div>
-                        <button
-                            type="button"
-                            class="flex h-7 w-7 items-center justify-center rounded-full transition-opacity hover:opacity-80"
-                            style="background: var(--bg-elevated); color: var(--text-secondary);"
-                            title="Rotate ephemeral pairing token"
-                            on:click={refreshLanPairing}
-                        >
-                            <RefreshCw size={12} />
-                        </button>
+                        <div class="flex items-center gap-1.5">
+                            {#if isTauri}
+                                <button
+                                    type="button"
+                                    class="rounded-full px-2.5 py-1 text-[10px] font-semibold transition-opacity hover:opacity-85"
+                                    style="background: var(--bg-elevated); color: {lanServerRunning ? 'var(--text-secondary)' : 'var(--accent-text)'};"
+                                    on:click={() => {
+                                        if (lanServerRunning) {
+                                            void stopDesktopLanServer(true);
+                                        } else {
+                                            lanServerManuallyStopped = false;
+                                            void startDesktopLanServer(pairingSession);
+                                        }
+                                    }}
+                                >
+                                    {lanServerRunning ? 'Stop' : 'Start'}
+                                </button>
+                            {/if}
+                            <button
+                                type="button"
+                                class="flex h-7 w-7 items-center justify-center rounded-full transition-opacity hover:opacity-80"
+                                style="background: var(--bg-elevated); color: var(--text-secondary);"
+                                title="Rotate ephemeral pairing token"
+                                on:click={refreshLanPairing}
+                            >
+                                <RefreshCw size={12} />
+                            </button>
+                        </div>
                     </div>
 
                     <div class="flex items-center gap-3 rounded-xl p-2.5" style="background: var(--bg-elevated);">
@@ -807,8 +840,8 @@
                         <div class="flex items-center gap-2">
                             <Cpu size={14} style="color: var(--accent);" />
                             <div>
-                                <div class="text-xs font-semibold" style="color: var(--text-primary);">On-Device AI Models (ONNX)</div>
-                                <div class="text-[10.5px]" style="color: var(--text-tertiary);">4 quantized local models — zero cloud uploads</div>
+                                <div class="text-xs font-semibold" style="color: var(--text-primary);">On-Device AI Model Weights (ONNX)</div>
+                                <div class="text-[10.5px]" style="color: var(--text-tertiary);">4 quantized INT8 packs · offline cache (desktop uses fast native engines)</div>
                             </div>
                         </div>
                         <span class="font-mono-tech text-[10px] tabular-nums" style="color: var(--text-tertiary);">
@@ -857,7 +890,7 @@
                                             style="background: var(--accent); color: var(--accent-on);"
                                             on:click={async () => {
                                                 const ok = await installNeuralPack(pack.id);
-                                                if (ok) pushToast(`Downloaded ${pack.name}`, 'success');
+                                                if (ok) pushToast(`Cached ${pack.name}`, 'success');
                                             }}
                                         >
                                             {pack.status === 'error' ? 'Retry' : 'Download'}
@@ -880,7 +913,7 @@
                                         style="color: {pack.status === 'installed' ? 'var(--accent-text)' : pack.status === 'error' ? 'var(--danger)' : 'var(--text-tertiary)'};"
                                     >
                                         {#if pack.status === 'installed'}
-                                            Installed locally ({formatBytes(pack.downloadedBytes || pack.expectedBytes)})
+                                            Weights cached locally ({formatBytes(pack.downloadedBytes || pack.expectedBytes)}) · {pack.fallbackLabel}
                                         {:else if pack.status === 'error' && pack.error}
                                             {pack.error}
                                         {:else}

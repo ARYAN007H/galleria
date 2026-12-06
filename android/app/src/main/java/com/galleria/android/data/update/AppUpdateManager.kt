@@ -115,10 +115,16 @@ object UpdateVersionMath {
         val parsed = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return false
         if (!parsed.scheme.equals("https", ignoreCase = true)) return false
         val host = parsed.host?.lowercase()?.trimEnd('.') ?: return false
-        return host == "github.com" ||
-            host == "api.github.com" ||
-            host.endsWith(".github.com") ||
-            host.endsWith(".githubusercontent.com")
+        val path = parsed.path?.lowercase().orEmpty()
+        if (host == "github.com") {
+            return path.startsWith("/aryan007h/galleria/")
+        }
+        if (host == "api.github.com") {
+            return path.startsWith("/repos/aryan007h/galleria/")
+        }
+        return host == "objects.githubusercontent.com" ||
+            host == "release-assets.githubusercontent.com" ||
+            host == "github-releases.githubusercontent.com"
     }
 
     fun sanitizeApkFileName(raw: String): String {
@@ -441,24 +447,38 @@ class AppUpdateManager(
                 throw IllegalStateException("Could not create update cache folder.")
             }
 
-            // Re-use intact cached APK
+            // Require official SHA256SUMS.txt before accepting cached or freshly downloaded APKs (fail-closed)
+            val checksumUrl = current.checksumUrl
+            if (checksumUrl.isNullOrBlank() || !UpdateVersionMath.isTrustedGithubUrl(checksumUrl)) {
+                throw SecurityException("Release is missing official SHA256SUMS.txt — update aborted for your safety.")
+            }
+            val expectedSha = fetchExpectedSha256(checksumUrl, assetName)
+                ?: throw SecurityException("Could not verify APK checksum in SHA256SUMS.txt — update aborted.")
+
+            // Re-use intact cached APK only when exact SHA-256 matches
             if (isValidDownloadedApk(targetFile, current.assetSizeBytes)) {
-                val readyStatus = if (canInstallPackages()) {
-                    AppUpdateStatus.READY_TO_INSTALL
+                val cachedSha = computeFileSha256(targetFile)
+                if (cachedSha.equals(expectedSha, ignoreCase = true)) {
+                    val readyStatus = if (canInstallPackages()) {
+                        AppUpdateStatus.READY_TO_INSTALL
+                    } else {
+                        AppUpdateStatus.NEEDS_INSTALL_PERMISSION
+                    }
+                    _state.update {
+                        it.copy(
+                            status = readyStatus,
+                            checksumVerified = true,
+                            downloadedBytes = targetFile.length(),
+                            totalBytes = targetFile.length(),
+                            progress = 100,
+                            downloadedFilePath = targetFile.absolutePath,
+                            errorMessage = null,
+                        )
+                    }
+                    return@withContext true
                 } else {
-                    AppUpdateStatus.NEEDS_INSTALL_PERMISSION
+                    targetFile.delete()
                 }
-                _state.update {
-                    it.copy(
-                        status = readyStatus,
-                        downloadedBytes = targetFile.length(),
-                        totalBytes = targetFile.length(),
-                        progress = 100,
-                        downloadedFilePath = targetFile.absolutePath,
-                        errorMessage = null,
-                    )
-                }
-                return@withContext true
             }
 
             // Clean old stale update files before downloading a fresh one
@@ -540,20 +560,13 @@ class AppUpdateManager(
                     throw IllegalStateException("Downloaded file is not a valid Android APK package.")
                 }
 
-                // Verify SHA-256 against GitHub Release SHA256SUMS.txt when published
-                var checksumVerified = false
-                val checksumUrl = current.checksumUrl
-                if (!checksumUrl.isNullOrBlank() && UpdateVersionMath.isTrustedGithubUrl(checksumUrl)) {
-                    val actualSha = shaDigest.digest().joinToString("") { "%02x".format(it) }
-                    val expectedSha = fetchExpectedSha256(checksumUrl, assetName)
-                    if (expectedSha != null) {
-                        if (!actualSha.equals(expectedSha, ignoreCase = true)) {
-                            partFile.delete()
-                            throw SecurityException("APK SHA-256 verification failed — update aborted for your safety.")
-                        }
-                        checksumVerified = true
-                    }
+                // Fail-closed SHA-256 verification against official release SHA256SUMS.txt
+                val actualSha = shaDigest.digest().joinToString("") { "%02x".format(it) }
+                if (!actualSha.equals(expectedSha, ignoreCase = true)) {
+                    partFile.delete()
+                    throw SecurityException("APK SHA-256 verification failed — update aborted for your safety.")
                 }
+                val checksumVerified = true
 
                 if (targetFile.exists()) targetFile.delete()
                 if (!partFile.renameTo(targetFile)) {
@@ -671,6 +684,19 @@ class AppUpdateManager(
         if (!file.isFile || file.length() < 1_000_000L) return false
         if (expectedSize > 0L && file.length() != expectedSize) return false
         return hasZipPkHeader(file)
+    }
+
+    private fun computeFileSha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(32 * 1024)
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                digest.update(buf, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun fetchExpectedSha256(checksumUrl: String, assetName: String): String? {
