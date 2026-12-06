@@ -505,7 +505,7 @@ async fn handle_lan_connection(
                 }
             };
 
-            let parsed: serde_json::Value = match serde_json::from_str(&incoming_str) {
+            let parsed: serde_json::Value = match serde_json::from_str::<serde_json::Value>(&incoming_str) {
                 Ok(v) if v.get("schema").and_then(|s| s.as_str()) == Some("galleria-lan-sync-v1") => v,
                 _ => {
                     write_http_json(&mut stream, 400, "Bad Request", r#"{"error":"invalid galleria-lan-sync-v1 bundle"}"#).await;
