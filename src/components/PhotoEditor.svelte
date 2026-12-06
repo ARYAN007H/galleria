@@ -8,6 +8,7 @@
         copyDevelopSettings,
         developClipboard,
         setEditedPreview,
+        setPhotoAdjustments,
         editedPreviewCache,
         pushToast,
         reportFailure,
@@ -80,7 +81,13 @@
     import FramelessDragBar from './FramelessDragBar.svelte';
     import GridImage from './GridImage.svelte';
     import { startDragAppWindow, windowControlsVisible } from '../lib/windowChrome';
-    import { encodeTiff16, convertRgba8ToColorSpace, type ExportFileFormat } from '../lib/editing/exportFormats';
+    import {
+        encodeTiff16,
+        convertRgba8ToColorSpace,
+        injectJpegIccProfile,
+        injectPngIccProfile,
+        type ExportFileFormat,
+    } from '../lib/editing/exportFormats';
     import { enqueueExportJobs } from '../lib/stores/exportQueue';
     import { applyCubeLutRgba, resolveCubeLutById } from '../lib/editing/cubeLut';
     import { applySoftProofRgba } from '../lib/framing/softProof';
@@ -856,6 +863,7 @@
                 photoId: photo.id,
                 paramsJson: JSON.stringify(toDevelopSettings(adjustments)),
             });
+            setPhotoAdjustments(photo.id, cloneAdjustments(adjustments));
             const clean = getCleanAfterCanvas();
             if (clean && clean.width > 0) {
                 setEditedPreview(photo.id, clean.toDataURL('image/jpeg', 0.9));
@@ -967,15 +975,35 @@
                     actualFormatLabel = 'PNG (browser WebP unavailable)';
                 }
 
+                let downloadHref = dataUrl;
+                let revokeUrl: string | null = null;
+                if (dataUrl.startsWith('data:image/jpeg;base64,') || dataUrl.startsWith('data:image/png;base64,')) {
+                    const isPng = dataUrl.startsWith('data:image/png;base64,');
+                    const bin = atob(dataUrl.slice(dataUrl.indexOf(',') + 1));
+                    const rawBytes = new Uint8Array(bin.length);
+                    for (let bi = 0; bi < bin.length; bi++) rawBytes[bi] = bin.charCodeAt(bi);
+                    const tagged = isPng
+                        ? injectPngIccProfile(rawBytes, colorSpace)
+                        : injectJpegIccProfile(rawBytes, colorSpace);
+                    const blob = new Blob([tagged.buffer as ArrayBuffer], {
+                        type: isPng ? 'image/png' : 'image/jpeg',
+                    });
+                    revokeUrl = URL.createObjectURL(blob);
+                    downloadHref = revokeUrl;
+                }
+
                 clean.width = 0;
                 clean.height = 0;
 
                 const a = document.createElement('a');
-                a.href = dataUrl;
+                a.href = downloadHref;
                 a.download = outFilename;
                 document.body.appendChild(a);
                 a.click();
                 a.remove();
+                if (revokeUrl) {
+                    setTimeout(() => URL.revokeObjectURL(revokeUrl as string), 4000);
+                }
             }
         } else {
             let destPath = snap.destPathOverride ?? null;
@@ -1593,7 +1621,6 @@
     <!-- Single Minimalist Top Bar (Zero Duplicate Tools!) -->
     <!-- svelte-ignore a11y-no-static-element-interactions -->
     <header
-        data-tauri-drag-region
         on:mousedown={startDragAppWindow}
         class="flex shrink-0 flex-wrap items-center justify-between gap-2 px-3 sm:px-5 sm:gap-3 {$windowControlsVisible ? 'min-h-11 pt-0.5 pb-1.5' : 'min-h-14 py-2'}"
     >

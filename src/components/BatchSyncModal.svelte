@@ -6,6 +6,7 @@
         pushToast,
         invokeCommand,
         photos,
+        setPhotoAdjustments,
     } from '../lib/store';
     import {
         applyDevelopSettings,
@@ -81,6 +82,7 @@
                     photoId,
                     paramsJson: JSON.stringify(toDevelopSettings(merged)),
                 });
+                setPhotoAdjustments(photoId, merged);
             }
 
             pushToast(

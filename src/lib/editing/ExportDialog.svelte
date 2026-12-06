@@ -30,7 +30,7 @@
 
     const FORMATS: Array<{ id: ExportImageOptions['format']; label: string; desc: string }> = [
         { id: 'jpeg', label: 'JPEG', desc: 'Universal web & print' },
-        { id: 'png', label: 'PNG', desc: 'Lossless 8/16-bit' },
+        { id: 'png', label: 'PNG', desc: 'Lossless 8-bit' },
         { id: 'webp', label: 'WebP', desc: 'Compact high fidelity' },
         { id: 'tiff', label: 'TIFF', desc: 'Archival 16-bit master' },
         { id: 'avif', label: 'AVIF', desc: 'Next-gen HDR color' },
@@ -38,12 +38,16 @@
 
     const COLOR_SPACES: ExportColorSpace[] = ['srgb', 'display-p3', 'adobe-rgb'];
 
+    $: if (format !== 'tiff' && bitDepth !== 8) {
+        bitDepth = 8;
+    }
+
     function buildOptions(): ExportImageOptions {
         return {
             format,
             quality,
             maxLongEdge,
-            bitDepth: format === 'tiff' ? 16 : format === 'png' || format === 'avif' ? bitDepth : 8,
+            bitDepth: format === 'tiff' ? bitDepth : 8,
             hdr,
             colorSpace,
             writeXmp,
@@ -102,11 +106,12 @@
                     {#each FORMATS as f (f.id)}
                         <button
                             type="button"
+                            data-export-format={f.id}
                             class="rounded-xl border py-2 text-center font-mono-tech text-[11px] font-semibold transition-colors"
                             style="background: {format === f.id ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; border-color: {format === f.id ? 'var(--accent)' : 'var(--border-subtle)'}; color: {format === f.id ? 'var(--accent-text)' : 'var(--text-secondary)'};"
                             on:click={() => {
                                 format = f.id;
-                                if (f.id === 'tiff') bitDepth = 16;
+                                bitDepth = f.id === 'tiff' ? 16 : 8;
                             }}
                         >
                             {f.label}
@@ -162,6 +167,8 @@
                     <div class="grid grid-cols-2 gap-1">
                         <button
                             type="button"
+                            data-bit-depth="8"
+                            aria-pressed={bitDepth === 8}
                             class="rounded-xl border py-1.5 font-mono-tech text-xs"
                             style="background: {bitDepth === 8 ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; border-color: {bitDepth === 8 ? 'var(--accent)' : 'var(--border-subtle)'}; color: var(--text-primary);"
                             on:click={() => (bitDepth = 8)}
@@ -170,11 +177,15 @@
                         </button>
                         <button
                             type="button"
+                            data-bit-depth="16"
+                            aria-pressed={bitDepth === 16}
                             disabled={format !== 'tiff'}
                             title={format === 'tiff' ? '16-bit uncompressed archival RGB TIFF' : '16-bit depth is available for archival TIFF exports'}
                             class="rounded-xl border py-1.5 font-mono-tech text-xs disabled:opacity-40"
-                            style="background: {bitDepth === 16 ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; border-color: {bitDepth === 16 ? 'var(--accent)' : 'var(--border-subtle)'}; color: var(--text-primary);"
-                            on:click={() => (bitDepth = 16)}
+                            style="background: {bitDepth === 16 && format === 'tiff' ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; border-color: {bitDepth === 16 && format === 'tiff' ? 'var(--accent)' : 'var(--border-subtle)'}; color: var(--text-primary);"
+                            on:click={() => {
+                                if (format === 'tiff') bitDepth = 16;
+                            }}
                         >
                             16-bit
                         </button>

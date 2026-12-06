@@ -60,6 +60,7 @@ struct ModelCatalogEntry {
     file_name: &'static str,
     download_url: &'static str,
     expected_bytes: u64,
+    expected_sha256: &'static str,
     runtime: &'static str,
     description: &'static str,
     fallback_label: &'static str,
@@ -72,7 +73,8 @@ const MODEL_CATALOG: &[ModelCatalogEntry] = &[
         file_name: "mobileclip-s0-vision-int8.onnx",
         download_url: "https://huggingface.co/Xenova/mobileclip_s0/resolve/main/onnx/vision_model_quantized.onnx",
         expected_bytes: 11_846_843,
-        runtime: "ONNX Runtime · INT8",
+        expected_sha256: "fcbd153d1aa1314fb72ea39b20c37e0572e7e7b05359b51f3efee5d682658472",
+        runtime: "ONNX INT8 Weights · Offline Cache",
         description: "Offline semantic image embeddings for natural-language gallery search.",
         fallback_label: "Active: Offline Visual Concept Taxonomy",
     },
@@ -82,7 +84,8 @@ const MODEL_CATALOG: &[ModelCatalogEntry] = &[
         file_name: "modnet-subject-int8.onnx",
         download_url: "https://huggingface.co/Xenova/modnet/resolve/main/onnx/model_quantized.onnx",
         expected_bytes: 6_632_188,
-        runtime: "ONNX Runtime · INT8",
+        expected_sha256: "92e49898c3e05a6d7a944fc67a8cb87c4aad754ffb6ebd949528c7d1105fee3a",
+        runtime: "ONNX INT8 Weights · Offline Cache",
         description: "Fast portrait, subject, and background alpha matte extraction in Darkroom.",
         fallback_label: "Active: Spectral Saliency Mask Engine",
     },
@@ -92,7 +95,8 @@ const MODEL_CATALOG: &[ModelCatalogEntry] = &[
         file_name: "depth-anything-v2-small-int8.onnx",
         download_url: "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_quantized.onnx",
         expected_bytes: 27_258_801,
-        runtime: "ONNX Runtime · INT8",
+        expected_sha256: "fcf51f1b230362b28690bb9d1809bf0431f29cad20534e3f589bd7285547f20d",
+        runtime: "ONNX INT8 Weights · Offline Cache",
         description: "Monocular depth estimation for optical Lens Blur bokeh and focus racking.",
         fallback_label: "Active: Fast Gradient Depth Estimator",
     },
@@ -102,7 +106,8 @@ const MODEL_CATALOG: &[ModelCatalogEntry] = &[
         file_name: "swin2sr-denoise-int8.onnx",
         download_url: "https://huggingface.co/Xenova/swin2SR-classical-sr-x2-64/resolve/main/onnx/model_quantized.onnx",
         expected_bytes: 21_471_413,
-        runtime: "ONNX Runtime · INT8",
+        expected_sha256: "83cff83efba9df253c5d11cda5b944d0ce4d4ef595d2669dc268421519fe34ec",
+        runtime: "ONNX INT8 Weights · Offline Cache",
         description: "Local transformer-based high-ISO denoise and fine detail restoration.",
         fallback_label: "Active: LightCraft Guided Filter Denoise",
     },
@@ -467,6 +472,7 @@ pub async fn download_neural_model(
         let mut downloaded: u64 = 0;
         let mut last_emit = Instant::now();
         let mut checked_header = false;
+        let mut hasher = Sha256::new();
 
         while let Some(chunk_res) = stream.next().await {
             if cancel_flag.load(Ordering::SeqCst) {
@@ -484,6 +490,7 @@ pub async fn download_neural_model(
             if downloaded > MAX_MODEL_BYTES {
                 return Err("Model exceeded maximum allowed size".to_string());
             }
+            hasher.update(&chunk);
             file.write_all(&chunk)
                 .await
                 .map_err(|e| format!("Disk write failed: {e}"))?;
@@ -514,6 +521,19 @@ pub async fn download_neural_model(
 
         if downloaded < 64 * 1024 {
             return Err("Downloaded model file is incomplete".to_string());
+        }
+
+        let actual_sha256: String = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if actual_sha256 != entry.expected_sha256 {
+            let _ = tokio::fs::remove_file(&part_path).await;
+            return Err(format!(
+                "Model integrity check failed for {} (SHA-256 mismatch)",
+                entry.name
+            ));
         }
 
         tokio::fs::rename(&part_path, &final_path)

@@ -342,7 +342,6 @@
     <!-- Quiet Exhibition Lighting Controls -->
     <!-- svelte-ignore a11y-no-static-element-interactions -->
     <div
-        data-tauri-drag-region
         on:mousedown={startDragAppWindow}
         class="z-10 flex shrink-0 flex-wrap items-center justify-between gap-2 px-3 sm:px-6 {$windowControlsVisible ? 'pt-0.5 pb-2.5 sm:pb-3' : 'py-3 sm:py-4'}"
     >

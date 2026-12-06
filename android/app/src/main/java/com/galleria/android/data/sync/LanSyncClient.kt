@@ -13,6 +13,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -90,6 +91,7 @@ data class LanSyncPhotoRecordDto(
     val flag: String = "none",
     val updatedAt: Long = 0L,
     val adjustments: LanSyncAdjustmentsDto? = null,
+    val relativeKey: String? = null,
 )
 
 @Serializable
@@ -106,6 +108,7 @@ data class LanSyncBundleDto(
     val deviceName: String = "Galleria Android",
     val exportedAt: Long = 0L,
     val records: Map<String, LanSyncPhotoRecordDto> = emptyMap(),
+    val smartAlbums: List<JsonObject> = emptyList(),
     val customRecipes: List<LanSyncRecipeRecordDto> = emptyList(),
 )
 
@@ -230,19 +233,40 @@ object LanSyncMath {
     fun sanitizeHeaderValue(raw: String): String =
         raw.filter { it.code in 32..126 && it != '\r' && it != '\n' }.take(96)
 
+    fun buildPhotoSyncKey(filename: String, folderRel: String? = null): String {
+        val cleanFile = filename.trim()
+        val cleanFolder = (folderRel ?: "")
+            .replace('\\', '/')
+            .trim('/')
+            .trim()
+        return if (cleanFolder.isNotEmpty()) "$cleanFolder/$cleanFile" else cleanFile
+    }
+
     fun detectConflicts(
         localRecords: Map<String, LanSyncPhotoRecordDto>,
         remoteRecords: Map<String, LanSyncPhotoRecordDto>,
     ): List<LanSyncConflict> {
         val out = mutableListOf<LanSyncConflict>()
-        for ((filename, remote) in remoteRecords) {
-            val local = localRecords[filename] ?: continue
+        // Build unambiguous bare-filename lookup so Desktop ("Travel/IMG_001.jpg") matches Android ("Camera/IMG_001.jpg" or "IMG_001.jpg")
+        val byFilenameCount = mutableMapOf<String, Int>()
+        val byFilenameRecord = mutableMapOf<String, LanSyncPhotoRecordDto>()
+        for (rec in localRecords.values) {
+            val fn = rec.filename
+            byFilenameCount[fn] = (byFilenameCount[fn] ?: 0) + 1
+            byFilenameRecord[fn] = rec
+        }
+
+        for ((key, remote) in remoteRecords) {
+            val local = localRecords[remote.relativeKey ?: key]
+                ?: localRecords[key]
+                ?: if (byFilenameCount[remote.filename] == 1) byFilenameRecord[remote.filename] else null
+                ?: continue
             val ratingDiff = local.rating != remote.rating && local.rating > 0 && remote.rating > 0
             val flagDiff = local.flag != remote.flag && local.flag != "none" && remote.flag != "none"
             val adjDiff = local.adjustments != null && remote.adjustments != null && local.adjustments != remote.adjustments
             if (ratingDiff || flagDiff || adjDiff) {
                 out += LanSyncConflict(
-                    filename = filename,
+                    filename = remote.relativeKey ?: key,
                     localRecord = local,
                     remoteRecord = remote,
                 )

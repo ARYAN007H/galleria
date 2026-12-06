@@ -40,7 +40,7 @@ jobs:
       - name: install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf squashfs-tools
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf squashfs-tools desktop-file-utils
 
       - name: setup node
         uses: actions/setup-node@v4
@@ -76,13 +76,10 @@ jobs:
           # --appimage-extract leaves 0700 dirs; appimagetool refuses to package
           # an AppDir that other users cannot read/execute.
           chmod -R a+rX squashfs-root
-          TOOL=$(find "$HOME/.cache/tauri" -maxdepth 3 -type f -name 'appimagetool*.AppImage' 2>/dev/null | head -1 || true)
-          if [ -z "$TOOL" ]; then
-            curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-x86_64.AppImage
-            chmod +x appimagetool
-            TOOL="./appimagetool"
-          fi
-          ARCH=x86_64 "$TOOL" --appimage-extract-and-run squashfs-root repacked.AppImage
+          curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-x86_64.AppImage
+          echo "46fdd785094c7f6e545b61afcfb0f3d98d8eab243f644b4b17698c01d06083d1  appimagetool" | sha256sum -c -
+          chmod +x appimagetool
+          ARCH=x86_64 ./appimagetool --appimage-extract-and-run squashfs-root repacked.AppImage
           mv -f repacked.AppImage "$f"
 
       - name: upload Linux bundles

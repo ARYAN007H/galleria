@@ -677,20 +677,24 @@ class GalleriaViewModel(application: Application) : AndroidViewModel(application
 
         val photos = allPhotos.value
         val metaMap = photoMetaMap.value
-        val uriByFilename = photos.associateBy { it.displayName }
+        val photoByRelKey = photos.associateBy { LanSyncMath.buildPhotoSyncKey(it.displayName, it.bucketName) }
+        val photoByFilename = photos.associateBy { it.displayName }
 
         val outgoingRecords = mutableMapOf<String, LanSyncPhotoRecordDto>()
         for (photo in photos) {
             val meta = metaMap[photo.uriString] ?: continue
-            if (meta.rating > 0 || meta.flag != PhotoFlag.NONE || meta.isFavorite || meta.hasEdits) {
+            // Emit record for active metadata OR tracked tombstones (rating=0, flag=none with updatedAt > 0)
+            if (meta.rating > 0 || meta.flag != PhotoFlag.NONE || meta.isFavorite || meta.hasEdits || meta.updatedAt > 0L) {
                 val adj = meta.developSettingsJson?.let { DevelopSettings.fromJson(it) }
                     ?.let { LanSyncAdjustmentsDto.fromDevelopSettings(it) }
-                outgoingRecords[photo.displayName] = LanSyncPhotoRecordDto(
+                val syncKey = LanSyncMath.buildPhotoSyncKey(photo.displayName, photo.bucketName)
+                outgoingRecords[syncKey] = LanSyncPhotoRecordDto(
                     filename = photo.displayName,
                     rating = meta.rating,
                     flag = if (meta.flag != PhotoFlag.NONE) meta.flag.raw else if (meta.isFavorite) "pick" else "none",
-                    updatedAt = meta.updatedAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                    updatedAt = meta.updatedAt.takeIf { it > 0L } ?: 1L,
                     adjustments = adj,
+                    relativeKey = syncKey,
                 )
             }
         }
@@ -729,25 +733,33 @@ class GalleriaViewModel(application: Application) : AndroidViewModel(application
                 var updatedPhotos = 0
                 val updatesToPersist = mutableListOf<PhotoMetaEntity>()
                 val conflicts = LanSyncMath.detectConflicts(outgoingRecords, incoming.records)
-                val conflictFilenames = conflicts.map { it.filename }.toSet()
+                val conflictKeys = conflicts.map { it.filename }.toSet()
 
-                for ((filename, remoteRec) in incoming.records) {
-                    if (filename in conflictFilenames) continue
-                    val localPhoto = uriByFilename[filename] ?: continue
+                for ((key, remoteRec) in incoming.records) {
+                    val lookupKey = remoteRec.relativeKey ?: key
+                    if (lookupKey in conflictKeys || key in conflictKeys) continue
+                    val localPhoto = photoByRelKey[lookupKey]
+                        ?: photoByRelKey[key]
+                        ?: photoByFilename[remoteRec.filename]
+                        ?: continue
                     val existing = db.photoMetaDao().getByUri(localPhoto.uriString)
                         ?: PhotoMetaEntity(uri = localPhoto.uriString)
-                    if (remoteRec.updatedAt >= existing.updatedAt || existing.updatedAt == 0L) {
+                    if (remoteRec.updatedAt > existing.updatedAt || existing.updatedAt == 0L) {
                         val mergedRating = remoteRec.rating.coerceIn(0, 5)
                         val mergedFlag = PhotoFlag.fromRaw(remoteRec.flag)
-                        val mergedFav = existing.isFavorite || mergedFlag == PhotoFlag.PICK
+                        val mergedFav = when (mergedFlag) {
+                            PhotoFlag.PICK -> true
+                            PhotoFlag.REJECT -> false
+                            PhotoFlag.NONE -> if (mergedRating == 0) false else existing.isFavorite
+                        }
                         val mergedDevJson = remoteRec.adjustments?.toDevelopSettings()?.toJson()
                             ?: existing.developSettingsJson
                         updatesToPersist += existing.copy(
-                            rating = if (mergedRating > 0) mergedRating else existing.rating,
-                            flag = if (mergedFlag != PhotoFlag.NONE) mergedFlag.raw else existing.flag,
+                            rating = mergedRating,
+                            flag = mergedFlag.raw,
                             isFavorite = mergedFav,
                             developSettingsJson = mergedDevJson,
-                            updatedAt = maxOf(remoteRec.updatedAt, System.currentTimeMillis()),
+                            updatedAt = remoteRec.updatedAt.coerceAtLeast(1L),
                         )
                         updatedPhotos++
                     }
@@ -817,17 +829,23 @@ class GalleriaViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 if (choice == LanConflictChoice.KEEP_DESKTOP) {
-                    val photo = allPhotos.value.firstOrNull { it.displayName == filename }
+                    val r = conflict.remoteRecord
+                    val photo = allPhotos.value.firstOrNull {
+                        LanSyncMath.buildPhotoSyncKey(it.displayName, it.bucketName) == (r.relativeKey ?: filename)
+                    } ?: allPhotos.value.firstOrNull { it.displayName == r.filename || it.displayName == filename }
                     if (photo != null) {
                         val existing = db.photoMetaDao().getByUri(photo.uriString)
                             ?: PhotoMetaEntity(uri = photo.uriString)
-                        val r = conflict.remoteRecord
                         val mergedFlag = PhotoFlag.fromRaw(r.flag)
                         db.photoMetaDao().upsert(
                             existing.copy(
                                 rating = r.rating.coerceIn(0, 5),
                                 flag = mergedFlag.raw,
-                                isFavorite = existing.isFavorite || mergedFlag == PhotoFlag.PICK,
+                                isFavorite = when (mergedFlag) {
+                                    PhotoFlag.PICK -> true
+                                    PhotoFlag.REJECT -> false
+                                    PhotoFlag.NONE -> if (r.rating == 0) false else existing.isFavorite
+                                },
                                 developSettingsJson = r.adjustments?.toDevelopSettings()?.toJson() ?: existing.developSettingsJson,
                                 updatedAt = System.currentTimeMillis(),
                             ),
@@ -838,8 +856,8 @@ class GalleriaViewModel(application: Application) : AndroidViewModel(application
                     st.copy(pendingConflicts = st.pendingConflicts.filterNot { it.filename == filename })
                 }
                 showBanner(
-                    if (choice == LanConflictChoice.KEEP_DESKTOP) "Applied Desktop edits for $filename"
-                    else "Kept Phone edits for $filename",
+                    if (choice == LanConflictChoice.KEEP_DESKTOP) "Applied Desktop edits for ${conflict.remoteRecord.filename}"
+                    else "Kept Phone edits for ${conflict.localRecord.filename}",
                 )
             }.onFailure { err ->
                 showErrorBanner("Resolve conflict", err.message)

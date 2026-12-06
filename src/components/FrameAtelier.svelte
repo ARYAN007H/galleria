@@ -456,7 +456,11 @@
             printSizeId === 'original'
                 ? 2600
                 : Math.min(6000, Math.max(printLayout.totalWidthPx, printLayout.totalHeightPx));
-        renderFramedCanvas(innerCanvas, sourceImg, recipe, exif, targetEdge, loadedLogos);
+        const printAspectRatio =
+            printSizeId === 'original'
+                ? undefined
+                : printLayout.trimWidthPx / Math.max(1, printLayout.trimHeightPx);
+        renderFramedCanvas(innerCanvas, sourceImg, recipe, exif, targetEdge, loadedLogos, printAspectRatio);
 
         let exportCanvas = innerCanvas;
         if (includeBleedAndCropMarks) {
@@ -624,7 +628,6 @@
         <!-- Minimal Airy Action Row -->
         <!-- svelte-ignore a11y-no-static-element-interactions -->
         <div
-            data-tauri-drag-region
             on:mousedown={startDragAppWindow}
             class="flex shrink-0 flex-wrap items-center justify-between gap-2 px-3 sm:px-5 {$windowControlsVisible ? 'min-h-10 py-1 lg:h-11' : 'min-h-12 py-1.5 lg:h-14'}"
         >

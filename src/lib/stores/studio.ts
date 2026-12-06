@@ -76,11 +76,25 @@ export const photoMetaUpdatedAt = writable<Record<number, number>>(
 );
 photoMetaUpdatedAt.subscribe((v) => writeJson('galleria_meta_updated_at', v));
 
+export const photoAdjustments = writable<Record<number, Partial<AdjustmentState>>>(
+    readJson<Record<number, Partial<AdjustmentState>>>('galleria_photo_adjustments', {}),
+);
+photoAdjustments.subscribe((v) => writeJson('galleria_photo_adjustments', v));
+
 function touchPhotoMetaTimestamp(photoId: number, updatedAt?: number): void {
     const ts = typeof updatedAt === 'number' && Number.isFinite(updatedAt) && updatedAt > 0
         ? Math.floor(updatedAt)
         : Date.now();
     photoMetaUpdatedAt.update((m) => ({ ...m, [photoId]: ts }));
+}
+
+export function setPhotoAdjustments(
+    photoId: number,
+    adjustments: Partial<AdjustmentState>,
+    updatedAt?: number,
+): void {
+    photoAdjustments.update((m) => ({ ...m, [photoId]: { ...adjustments } }));
+    touchPhotoMetaTimestamp(photoId, updatedAt);
 }
 
 export function setPhotoRating(photoId: number, stars: number, updatedAt?: number): void {

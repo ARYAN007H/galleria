@@ -298,10 +298,49 @@ export function getBuiltInCubeLut(id: string): CubeLut | null {
 }
 
 const CUSTOM_LUT_STORAGE_KEY = 'galleria-custom-luts-v1';
-const MAX_PERSISTED_CUSTOM_LUTS = 8;
+const MAX_PERSISTED_CUSTOM_LUTS = 12;
+const MAX_PERSISTED_LUT_SIZE = 33;
 
 const customLutRegistry = new Map<string, CubeLut>();
 let customLutsHydrated = false;
+
+/**
+ * Resample a high-resolution (e.g. 64³ or 65³) 3D LUT down to a compact size (default 33³)
+ * via trilinear interpolation so it persists cleanly within browser localStorage quotas.
+ */
+export function resampleCubeLut(lut: CubeLut, targetSize = MAX_PERSISTED_LUT_SIZE): CubeLut {
+    if (lut.size <= targetSize) return lut;
+    const n = Math.max(2, Math.min(33, Math.round(targetSize)));
+    const data = new Float32Array(n * n * n * 3);
+    const inv = 1 / (n - 1);
+    const dMin = lut.domainMin;
+    const dMax = lut.domainMax;
+    const spanR = dMax[0] - dMin[0];
+    const spanG = dMax[1] - dMin[1];
+    const spanB = dMax[2] - dMin[2];
+    let offset = 0;
+    for (let bi = 0; bi < n; bi++) {
+        const b = dMin[2] + bi * inv * spanB;
+        for (let gi = 0; gi < n; gi++) {
+            const g = dMin[1] + gi * inv * spanG;
+            for (let ri = 0; ri < n; ri++) {
+                const r = dMin[0] + ri * inv * spanR;
+                const [or, og, ob] = sampleCubeLutRgb(lut, r, g, b);
+                data[offset++] = or;
+                data[offset++] = og;
+                data[offset++] = ob;
+            }
+        }
+    }
+    return {
+        id: lut.id,
+        title: lut.title,
+        size: n,
+        domainMin: [...lut.domainMin],
+        domainMax: [...lut.domainMax],
+        data,
+    };
+}
 
 interface PersistedCubeLut {
     id: string;
@@ -375,16 +414,17 @@ function persistCustomLuts(): void {
     if (typeof localStorage === 'undefined') return;
     try {
         const entries = Array.from(customLutRegistry.values()).slice(-MAX_PERSISTED_CUSTOM_LUTS);
-        const payload: PersistedCubeLut[] = entries
-            .filter((lut) => lut.size <= 33) // Keep localStorage well under 5MB quota
-            .map((lut) => ({
+        const payload: PersistedCubeLut[] = entries.map((rawLut) => {
+            const lut = rawLut.size > MAX_PERSISTED_LUT_SIZE ? resampleCubeLut(rawLut, MAX_PERSISTED_LUT_SIZE) : rawLut;
+            return {
                 id: lut.id,
                 title: lut.title,
                 size: lut.size,
                 domainMin: lut.domainMin,
                 domainMax: lut.domainMax,
                 dataB64: encodeFloatLutToB64(lut.data),
-            }));
+            };
+        });
         localStorage.setItem(CUSTOM_LUT_STORAGE_KEY, JSON.stringify(payload));
     } catch {
         // Quota exceeded — keep in-memory registry working
