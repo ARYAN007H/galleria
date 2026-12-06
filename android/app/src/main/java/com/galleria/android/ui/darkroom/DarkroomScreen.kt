@@ -73,6 +73,7 @@ import androidx.compose.material.icons.rounded.InvertColors
 import androidx.compose.material.icons.rounded.LensBlur
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.RotateRight
@@ -255,6 +256,7 @@ fun DarkroomScreen(
     var showExportSheet by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showSaveRecipeDialog by remember { mutableStateOf(false) }
+    var showQrScanner by remember { mutableStateOf(false) }
     var customRecipeName by remember { mutableStateOf("") }
 
     // Canvas zoom / pan state (smooth spring on double-tap)
@@ -424,6 +426,7 @@ fun DarkroomScreen(
     CompositionLocalProvider(
         LocalDialHudController provides dialHudController,
     ) {
+    Box(modifier = Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -566,6 +569,14 @@ fun DarkroomScreen(
                             onClick = {
                                 showOverflowMenu = false
                                 showSaveRecipeDialog = true
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Scan QR Recipe", color = tokens.textPrimary) },
+                            leadingIcon = { Icon(Icons.Rounded.QrCodeScanner, null, tint = tokens.accent) },
+                            onClick = {
+                                showOverflowMenu = false
+                                showQrScanner = true
                             },
                         )
                         DropdownMenuItem(
@@ -935,6 +946,7 @@ fun DarkroomScreen(
                             },
                             onCommit = { commitCurrent() },
                             onSaveCustom = { showSaveRecipeDialog = true },
+                            onScanQr = { showQrScanner = true },
                         )
 
                         DarkroomTab.TONE -> ToneDialPanel(
@@ -1152,6 +1164,34 @@ fun DarkroomScreen(
             }
         }
     }
+    AnimatedVisibility(
+        visible = showQrScanner,
+        enter = fadeIn(tween(180)),
+        exit = fadeOut(tween(150)),
+    ) {
+        com.galleria.android.ui.scanner.QrRecipeScannerScreen(
+            applyActionLabel = "Apply & Save",
+            onImportRecipe = { item ->
+                onSaveCustomRecipe(item.name, item.settings)
+                val importedRecipe = FilmRecipe(
+                    id = "qr_${System.currentTimeMillis()}",
+                    name = item.name,
+                    category = "Custom",
+                    accentHex = 0xFF7EB2FFL,
+                    settings = item.settings,
+                )
+                activeRecipe = importedRecipe
+                recipeAmount = 100f
+                updateSettings(
+                    BuiltInRecipes.applyRecipeCleanly(settings, importedRecipe, 100f),
+                    commitToUndo = true,
+                )
+                onExportedMessage("Applied QR recipe \"${item.name}\"")
+            },
+            onDismiss = { showQrScanner = false },
+        )
+    }
+    }
     }
 
     // Theme-Adaptive Export Bottom Sheet
@@ -1269,6 +1309,7 @@ private fun LooksDialPanel(
     onAmountChange: (Float) -> Unit,
     onCommit: () -> Unit,
     onSaveCustom: () -> Unit,
+    onScanQr: () -> Unit,
 ) {
     val visibleRecipes = remember(selectedCategory) {
         if (selectedCategory == "All") BuiltInRecipes.ALL
@@ -1280,7 +1321,7 @@ private fun LooksDialPanel(
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
         Column {
-            // Category filter strip + Save Current button
+            // Category filter strip + Scan QR + Save Current buttons
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1304,7 +1345,30 @@ private fun LooksDialPanel(
                         )
                     }
                 }
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(6.dp))
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(tokens.bgElevated)
+                        .border(1.dp, tokens.borderSubtle, RoundedCornerShape(8.dp))
+                        .clickable(onClick = onScanQr)
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.QrCodeScanner,
+                        contentDescription = "Scan QR recipe",
+                        tint = tokens.accent,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = "QR",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = tokens.textPrimary,
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
                 Text(
                     text = "+ Save",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),

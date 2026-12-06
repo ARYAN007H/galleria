@@ -63,4 +63,30 @@ class SecuritySanitizerTest {
         val clean = SecuritySanitizer.sanitizeDisplayLabel(evil)
         assertEquals("Portra400", clean)
     }
+
+    @Test
+    fun qrRecipeUriParsesDesktopPayloadAndRejectsUntrustedSchemes() {
+        val uri = "galleria://recipe/v1?n=Kodak+Gold+200&t=6850&nt=8&e=0.45&c=18&h=-24&s=32&v=14&l=10&r=22"
+        val parsed = RecipeSyncManager.parseRecipeQrUri(uri)
+        assertTrue(parsed != null)
+        assertEquals("Kodak Gold 200", parsed!!.name)
+        assertEquals("color", parsed.settings.treatment)
+        assertEquals(6850f, parsed.settings.wb.temp, 0.5f)
+        assertEquals(8f, parsed.settings.wb.tint, 0.5f)
+        assertEquals(0.45f, parsed.settings.light.exposure, 0.01f)
+        assertEquals(18f, parsed.settings.light.contrast, 0.5f)
+        assertEquals(-24f, parsed.settings.light.highlights, 0.5f)
+        assertEquals(32f, parsed.settings.light.shadows, 0.5f)
+        assertEquals(14f, parsed.settings.color.vibrance, 0.5f)
+        assertEquals(10f, parsed.settings.effects.clarity, 0.5f)
+        assertEquals(22f, parsed.settings.grain.amount, 0.5f)
+
+        val bwParsed = RecipeSyncManager.parseRecipeQrUri("galleria://recipe/v1?n=Tri-X&bw=1&c=35")
+        assertTrue(bwParsed != null)
+        assertEquals("bw", bwParsed!!.settings.treatment)
+        assertEquals(35f, bwParsed.settings.light.contrast, 0.5f)
+
+        assertEquals(null, RecipeSyncManager.parseRecipeQrUri("https://example.com/recipe?n=Evil"))
+        assertEquals(null, RecipeSyncManager.parseRecipeQrUri("javascript:alert(1)"))
+    }
 }

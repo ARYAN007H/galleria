@@ -23,6 +23,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -55,6 +58,7 @@ fun SettingsSheet(
     onShowHistogramChange: (Boolean) -> Unit,
     onDialHapticsChange: (Boolean) -> Unit,
     onDialSoundChange: (Boolean) -> Unit,
+    onScanQrRecipe: () -> Unit,
     onImportRecipeFile: () -> Unit,
     onExportRecipesBundle: () -> Unit,
     onDismiss: () -> Unit,
@@ -207,14 +211,27 @@ fun SettingsSheet(
 
             HorizontalDivider(color = tokens.borderSubtle)
 
-            // Desktop <-> Android XMP / Recipe Sync
+            // Desktop <-> Android QR / XMP / Recipe Sync
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Desktop ↔ Phone Sync", style = MaterialTheme.typography.titleSmall)
                 Text(
-                    text = "Import .xmp sidecars or .json film recipes from Galleria Desktop, or export your $customRecipesCount custom recipe(s).",
+                    text = "Scan a Galleria Desktop QR Recipe Card, import .xmp/.json files, or export your $customRecipesCount custom recipe(s).",
                     style = MaterialTheme.typography.bodySmall,
                     color = tokens.textSecondary,
                 )
+                Button(
+                    onClick = onScanQrRecipe,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = tokens.accent,
+                        contentColor = tokens.accentOn,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Scan QR Recipe Card")
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),

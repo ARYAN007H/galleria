@@ -135,8 +135,24 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        val dataUri = intent.data
+        if (intent.action == Intent.ACTION_VIEW &&
+            dataUri != null &&
+            dataUri.scheme.equals("galleria", ignoreCase = true) &&
+            dataUri.host.equals("recipe", ignoreCase = true)
+        ) {
+            val parsed = com.galleria.android.data.sync.RecipeSyncManager.parseRecipeQrUri(dataUri.toString())
+            if (parsed != null) {
+                viewModel.saveCustomPreset(parsed.name, parsed.settings)
+                viewModel.copySettings(parsed.settings)
+                viewModel.showBanner("Imported QR recipe \"${parsed.name}\"")
+            } else {
+                viewModel.showBanner("Could not read recipe QR link")
+            }
+            return
+        }
         val incomingUri: Uri? = when (intent.action) {
-            Intent.ACTION_VIEW, Intent.ACTION_EDIT -> intent.data
+            Intent.ACTION_VIEW, Intent.ACTION_EDIT -> dataUri
             Intent.ACTION_SEND -> {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
@@ -219,6 +235,7 @@ private fun GalleriaRoot(
     var showAlbumsSheet by remember { mutableStateOf(false) }
     var showAddToAlbumSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var showQrScanner by remember { mutableStateOf(false) }
     var exhibitionChromeVisible by remember { mutableStateOf(true) }
     var exhibitionWallIsDark by remember { mutableStateOf(tokens.isDark) }
     var detailImmersive by remember { mutableStateOf(false) }
@@ -235,6 +252,7 @@ private fun GalleriaRoot(
     LaunchedEffect(darkroomUri) { if (darkroomUri != null) lastDarkroomUri = darkroomUri }
 
     val useDarkSystemIcons = when {
+        showQrScanner -> false
         darkroomUri != null -> !tokens.isDark
         detailUri != null -> !tokens.isDark && !detailImmersive
         activeTab == TopTab.EXHIBIT -> !exhibitionWallIsDark
@@ -434,6 +452,23 @@ private fun GalleriaRoot(
             }
         }
 
+        // Fullscreen QR Recipe Scanner overlay (opened from Settings)
+        AnimatedVisibility(
+            visible = showQrScanner,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(150)),
+        ) {
+            com.galleria.android.ui.scanner.QrRecipeScannerScreen(
+                applyActionLabel = "Save Recipe",
+                onImportRecipe = { item ->
+                    viewModel.saveCustomPreset(item.name, item.settings)
+                    viewModel.copySettings(item.settings)
+                    viewModel.showBanner("Saved QR recipe \"${item.name}\"")
+                },
+                onDismiss = { showQrScanner = false },
+            )
+        }
+
         // Floating minimal status toast
         AnimatedVisibility(
             visible = statusBanner != null,
@@ -585,6 +620,10 @@ private fun GalleriaRoot(
             onShowHistogramChange = viewModel::setShowHistogram,
             onDialHapticsChange = viewModel::setDialHapticsEnabled,
             onDialSoundChange = viewModel::setDialSoundEnabled,
+            onScanQrRecipe = {
+                showSettingsSheet = false
+                showQrScanner = true
+            },
             onImportRecipeFile = {
                 importRecipeLauncher.launch(arrayOf("application/json", "application/rdf+xml", "text/xml", "application/octet-stream", "*/*"))
             },

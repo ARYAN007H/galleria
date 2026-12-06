@@ -21,6 +21,10 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 
+# Keep ZXing QR code reader classes in minified release builds
+-keep class com.google.zxing.qrcode.** { *; }
+-dontwarn com.google.zxing.**
+
 # Strip verbose debug logs in release builds
 -assumenosideeffects class android.util.Log {
     public static int d(...);

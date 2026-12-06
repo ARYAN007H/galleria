@@ -10,6 +10,11 @@
         android:maxSdkVersion="32" />
     <!-- Access original GPS/EXIF location tags when viewing EXIF metadata -->
     <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
+    <!-- Optional Camera permission for scanning Desktop Darkroom QR Recipe Cards -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature
+        android:name="android.hardware.camera.any"
+        android:required="false" />
 
     <application
         android:name=".GalleriaApplication"
@@ -49,6 +54,16 @@
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="image/*" />
+            </intent-filter>
+
+            <!-- Deep link so scanning a Desktop Recipe Card with the stock Camera app imports directly -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="recipe"
+                    android:scheme="galleria" />
             </intent-filter>
         </activity>
 
