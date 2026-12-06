@@ -58,6 +58,8 @@
     import GridImage from './GridImage.svelte';
     import FramelessDragBar from './FramelessDragBar.svelte';
     import { startDragAppWindow, windowControlsVisible } from '../lib/windowChrome';
+    import { prefetchThumbnails } from '../lib/thumbLoader';
+    import { computePrefetchSlice } from '../lib/motion/motionEngine';
     import { buildBurstStacks } from '../lib/culling/burstStack';
     import {
         DEFAULT_SMART_ALBUMS,
@@ -125,11 +127,25 @@
     let viewportHeight = 860;
     let isScrolling = false;
     let scrollRaf = 0;
+    let lastScrollTop = 0;
+    let scrollDirection: 1 | -1 = 1;
+    let heartPopPhotoId: number | null = null;
+    let heartPopTimer: ReturnType<typeof setTimeout> | null = null;
     let scrollEndTimer: ReturnType<typeof setTimeout> | null = null;
     let resizeTimer: ReturnType<typeof setTimeout> | null = null;
 
     const SCROLL_BUCKET_PX = 140;
     const VIRTUAL_OVERSCAN_PX = 420;
+
+    function triggerTileFavorite(photoId: number) {
+        heartPopPhotoId = photoId;
+        if (heartPopTimer) clearTimeout(heartPopTimer);
+        heartPopTimer = setTimeout(() => {
+            heartPopPhotoId = null;
+            heartPopTimer = null;
+        }, 280);
+        toggleFavorite(photoId);
+    }
 
     function handleScroll() {
         if (!isScrolling) {
@@ -147,7 +163,12 @@
         scrollRaf = requestAnimationFrame(() => {
             scrollRaf = 0;
             if (!scrollContainerEl) return;
-            const nextBucket = quantizeScrollPosition(scrollContainerEl.scrollTop, SCROLL_BUCKET_PX);
+            const currentTop = scrollContainerEl.scrollTop;
+            if (currentTop !== lastScrollTop) {
+                scrollDirection = currentTop >= lastScrollTop ? 1 : -1;
+                lastScrollTop = currentTop;
+            }
+            const nextBucket = quantizeScrollPosition(currentTop, SCROLL_BUCKET_PX);
             const nextVh = scrollContainerEl.clientHeight || 860;
             if (nextBucket !== scrollBucket) scrollBucket = nextBucket;
             if (nextVh !== viewportHeight) viewportHeight = nextVh;
@@ -187,6 +208,7 @@
             if (scrollRaf) cancelAnimationFrame(scrollRaf);
             if (scrollEndTimer) clearTimeout(scrollEndTimer);
             if (resizeTimer) clearTimeout(resizeTimer);
+            if (heartPopTimer) clearTimeout(heartPopTimer);
             setGalleryScrolling(false);
         };
     });
@@ -370,6 +392,47 @@
             ? getVisibleGridRange(visiblePhotos.length, 1, 69, 0, Math.max(0, scrollBucket - 120), viewportHeight, 5)
             : { startIndex: 0, endIndex: 0, topPadding: 0, bottomPadding: 0, totalHeight: 0, columns: 1 };
     $: visibleListPhotos = $galleryViewMode === 'list' ? visiblePhotos.slice(listRange.startIndex, listRange.endIndex) : [];
+
+    // Directional idle lookahead pre-warmer: fetches & GPU-decodes upcoming rows ahead of scroll
+    $: {
+        let lookaheadPaths: string[] = [];
+        if ($galleryViewMode === 'expressive' && expressiveItems.length > 0 && lastExprEnd > lastExprStart) {
+            const slice = computePrefetchSlice(lastExprStart, lastExprEnd, expressiveItems.length, scrollDirection, 4);
+            for (let i = slice.start; i < slice.end; i++) {
+                const it = expressiveItems[i];
+                if (it && !isMosaicDateBreak(it)) {
+                    for (const lp of (it as MosaicRow<Photo>).photos) {
+                        lookaheadPaths.push(lp.photo.path);
+                    }
+                }
+            }
+        } else if ($galleryViewMode === 'wall' && visiblePhotos.length > 0) {
+            const slice = computePrefetchSlice(wallRange.startIndex, wallRange.endIndex, visiblePhotos.length, scrollDirection, 8);
+            lookaheadPaths = visiblePhotos.slice(slice.start, slice.end).map((p) => p.path);
+        } else if ($galleryViewMode === 'contact' && visiblePhotos.length > 0) {
+            const slice = computePrefetchSlice(contactRange.startIndex, contactRange.endIndex, visiblePhotos.length, scrollDirection, 12);
+            lookaheadPaths = visiblePhotos.slice(slice.start, slice.end).map((p) => p.path);
+        } else if ($galleryViewMode === 'list' && visiblePhotos.length > 0) {
+            const slice = computePrefetchSlice(listRange.startIndex, listRange.endIndex, visiblePhotos.length, scrollDirection, 12);
+            lookaheadPaths = visiblePhotos.slice(slice.start, slice.end).map((p) => p.path);
+        } else if ($galleryViewMode === 'mosaic' && visibleMasonryTiles.length > 0 && visiblePhotos.length > 0) {
+            const lastVisibleId = visibleMasonryTiles[visibleMasonryTiles.length - 1]?.photo.id;
+            const anchorIdx = lastVisibleId ? visiblePhotos.findIndex((p) => p.id === lastVisibleId) : -1;
+            if (anchorIdx >= 0) {
+                const slice = computePrefetchSlice(
+                    Math.max(0, anchorIdx - visibleMasonryTiles.length),
+                    anchorIdx + 1,
+                    visiblePhotos.length,
+                    scrollDirection,
+                    12,
+                );
+                lookaheadPaths = visiblePhotos.slice(slice.start, slice.end).map((p) => p.path);
+            }
+        }
+        if (lookaheadPaths.length > 0) {
+            prefetchThumbnails(lookaheadPaths);
+        }
+    }
 
     function asMosaicRow(item: MosaicItem<Photo>): MosaicRow<Photo> {
         return item as MosaicRow<Photo>;
@@ -581,7 +644,7 @@
                     type="button"
                     aria-label="View and filter options"
                     aria-expanded={showPopover}
-                    class="flex h-9 w-9 items-center justify-center rounded-full transition-colors sm:h-10 sm:w-10"
+                    class="press-tactile flex h-9 w-9 items-center justify-center rounded-full sm:h-10 sm:w-10"
                     style="background: {showPopover || hasActiveFilter ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; color: {showPopover || hasActiveFilter ? 'var(--accent-text)' : 'var(--text-primary)'};"
                     title="Layout, Filters & Tools"
                     on:click|stopPropagation={() => (showPopover = !showPopover)}
@@ -593,7 +656,7 @@
                 <button
                     type="button"
                     aria-label="Toggle Light and Dark Theme"
-                    class="flex h-9 w-9 items-center justify-center rounded-full transition-colors sm:h-10 sm:w-10"
+                    class="press-tactile flex h-9 w-9 items-center justify-center rounded-full sm:h-10 sm:w-10"
                     style="background: var(--bg-surface); color: var(--text-primary);"
                     title={$appSettings.theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
                     on:click={toggleTheme}
@@ -609,7 +672,7 @@
                 <button
                     type="button"
                     aria-label="Open Studio Settings"
-                    class="flex h-9 w-9 items-center justify-center rounded-full transition-colors sm:h-10 sm:w-10"
+                    class="press-tactile flex h-9 w-9 items-center justify-center rounded-full sm:h-10 sm:w-10"
                     style="background: var(--bg-surface); color: var(--text-primary);"
                     title="Settings"
                     on:click={() => showSettings.set(true)}
@@ -621,7 +684,7 @@
                 {#if showPopover}
                     <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-noninteractive-element-interactions -->
                     <div
-                        class="absolute right-0 top-12 z-[150] max-h-[76vh] w-[min(20rem,calc(100vw-2rem))] overflow-y-auto rounded-3xl border p-4 shadow-2xl"
+                        class="popover-spring absolute right-0 top-12 z-[150] max-h-[76vh] w-[min(20rem,calc(100vw-2rem))] overflow-y-auto rounded-3xl border p-4 shadow-2xl"
                         style="background: var(--bg-elevated); border-color: var(--border-subtle); box-shadow: var(--shadow-lg);"
                         on:click|stopPropagation
                         role="dialog"
@@ -995,7 +1058,7 @@
                             >
                                 <button
                                     type="button"
-                                    class="block h-full w-full text-left focus-visible:outline-none"
+                                    class="tile-press block h-full w-full text-left focus-visible:outline-none"
                                     on:click={(e) => handleTileClick(e, photo)}
                                 >
                                     <GridImage
@@ -1003,7 +1066,7 @@
                                         overrideSrc={$editedPreviewCache[photo.id] ?? null}
                                         alt={rec?.title || photo.filename}
                                         fallbackLabel={photo.filename}
-                                        imgClass="gallery-tile-img block h-full w-full object-cover transition-transform duration-200 ease-out group-hover:scale-[1.03]"
+                                        imgClass="gallery-tile-img block h-full w-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.032]"
                                     />
                                 </button>
 
@@ -1053,13 +1116,15 @@
                                     {/if}
                                     <button
                                         type="button"
-                                        class="flex h-8 w-8 items-center justify-center rounded-full bg-black/70 transition-transform hover:scale-105 hover:bg-black/85"
+                                        class="press-tactile flex h-8 w-8 items-center justify-center rounded-full bg-black/70 hover:scale-105 hover:bg-black/85"
                                         style="color: {photo.isFavorite ? '#FF5E7E' : '#FFFFFF'};"
                                         title="Favorite"
                                         aria-label="Toggle Favorite"
-                                        on:click|stopPropagation={() => toggleFavorite(photo.id)}
+                                        on:click|stopPropagation={() => triggerTileFavorite(photo.id)}
                                     >
-                                        <Heart size={13} fill={photo.isFavorite ? 'currentColor' : 'none'} />
+                                        <span class={heartPopPhotoId === photo.id ? 'heart-pop inline-flex' : 'inline-flex'}>
+                                            <Heart size={13} fill={photo.isFavorite ? 'currentColor' : 'none'} />
+                                        </span>
                                     </button>
                                 </div>
 
@@ -1098,7 +1163,7 @@
                     >
                         <button
                             type="button"
-                            class="block h-full w-full text-left focus-visible:outline-none"
+                            class="tile-press block h-full w-full text-left focus-visible:outline-none"
                             on:click={(e) => handleTileClick(e, photo)}
                         >
                             <GridImage
@@ -1106,7 +1171,7 @@
                                 overrideSrc={$editedPreviewCache[photo.id] ?? null}
                                 alt={rec?.title || photo.filename}
                                 fallbackLabel={photo.filename}
-                                imgClass="gallery-tile-img block h-full w-full object-cover transition-transform duration-200 ease-out group-hover:scale-[1.025]"
+                                imgClass="gallery-tile-img block h-full w-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.028]"
                             />
                         </button>
 

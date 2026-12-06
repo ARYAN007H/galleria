@@ -309,7 +309,7 @@ async function loadPreviewFile(previewPath: string): Promise<ImageData | null> {
                     const canvas = document.createElement('canvas');
                     canvas.width = img.naturalWidth;
                     canvas.height = img.naturalHeight;
-                    const ctx = canvas.getContext('2d');
+                    const ctx = canvas.getContext('2d', { willReadFrequently: true });
                     if (!ctx) return resolve(null);
                     ctx.drawImage(img, 0, 0);
                     const data = ctx.getImageData(0, 0, canvas.width, canvas.height);

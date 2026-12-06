@@ -69,8 +69,8 @@
 <div class="group flex items-center gap-2.5 py-1">
     <button
         type="button"
-        class="w-[96px] shrink-0 truncate text-left text-[11.5px] transition-colors"
-        style="color: {isModified ? 'var(--text-primary)' : 'var(--text-secondary)'}; font-weight: {isModified ? '500' : '400'};"
+        class="w-[96px] shrink-0 truncate text-left text-[11.5px] transition-colors duration-150"
+        style="color: {isDragging ? 'var(--accent-text)' : isModified ? 'var(--text-primary)' : 'var(--text-secondary)'}; font-weight: {isModified || isDragging ? '500' : '400'};"
         title="Double-click to reset {label}"
         on:dblclick={handleDblClick}
     >
@@ -88,6 +88,7 @@
             on:input={handleInput}
             on:pointerdown={handlePointerDown}
             on:pointerup={handlePointerUp}
+            on:pointercancel={handlePointerUp}
             class="studio-range flex-1"
             style="background: linear-gradient(to right, var(--accent) 0%, var(--accent) {progress}%, var(--border-default) {progress}%, var(--border-default) 100%);"
         />
@@ -95,8 +96,8 @@
         <input
             type="text"
             aria-label={label}
-            class="font-mono-tech w-12 shrink-0 rounded border px-1 py-0.5 text-center text-[10.5px] outline-none transition-colors"
-            style="background: var(--bg-surface); border-color: {isModified ? 'var(--accent)' : 'var(--border-subtle)'}; color: {isModified ? 'var(--text-primary)' : 'var(--text-secondary)'};"
+            class="font-mono-tech w-12 shrink-0 rounded border px-1 py-0.5 text-center text-[10.5px] outline-none transition-[border-color,background-color,color,transform] duration-150"
+            style="background: {isDragging ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; border-color: {isModified || isDragging ? 'var(--accent)' : 'var(--border-subtle)'}; color: {isDragging ? 'var(--accent-text)' : isModified ? 'var(--text-primary)' : 'var(--text-secondary)'}; transform: {isDragging ? 'scale(1.04)' : 'scale(1)'};"
             value={unit ? `${inputValue}${unit}` : inputValue}
             on:input={handleNumberInput}
             on:blur={handleNumberBlur}

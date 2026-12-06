@@ -82,6 +82,10 @@
     let autoAdvanceCulling = false;
     let focusSharpPercent = 0;
     let focusCanvasEl: HTMLCanvasElement;
+    let navDirection: 'next' | 'prev' | null = null;
+    let navDirectionTimer: ReturnType<typeof setTimeout> | null = null;
+    let heartPopTick = 0;
+    let starPopIndex = 0;
 
     async function drawFocusPeakFromElement(img: HTMLImageElement): Promise<boolean> {
         if (!focusCanvasEl || !img.complete || img.naturalWidth === 0) return false;
@@ -90,7 +94,7 @@
         const h = Math.max(8, Math.round(img.naturalHeight * scale));
         focusCanvasEl.width = w;
         focusCanvasEl.height = h;
-        const ctx = focusCanvasEl.getContext('2d');
+        const ctx = focusCanvasEl.getContext('2d', { willReadFrequently: true });
         if (!ctx) return false;
         ctx.drawImage(img, 0, 0, w, h);
         const imgData = ctx.getImageData(0, 0, w, h);
@@ -121,7 +125,7 @@
             try {
                 await drawFocusPeakFromElement(probe);
             } catch {
-                const ctx = focusCanvasEl?.getContext('2d');
+                const ctx = focusCanvasEl?.getContext('2d', { willReadFrequently: true });
                 if (ctx && focusCanvasEl) ctx.clearRect(0, 0, focusCanvasEl.width, focusCanvasEl.height);
                 pushToast('Focus Peaking unavailable for this image source (cross-origin protected)', 'info');
             }
@@ -240,12 +244,25 @@
         }
     }
 
+    function triggerNavDirection(dir: 'next' | 'prev') {
+        navDirection = dir;
+        if (navDirectionTimer) clearTimeout(navDirectionTimer);
+        navDirectionTimer = setTimeout(() => {
+            navDirection = null;
+            navDirectionTimer = null;
+        }, 240);
+    }
+
     function prev() {
-        if (currentIdx > 0) selectedPhoto.set($filteredPhotos[currentIdx - 1]);
+        if (currentIdx > 0) {
+            triggerNavDirection('prev');
+            selectedPhoto.set($filteredPhotos[currentIdx - 1]);
+        }
     }
 
     function next() {
         if (currentIdx >= 0 && currentIdx < $filteredPhotos.length - 1) {
+            triggerNavDirection('next');
             selectedPhoto.set($filteredPhotos[currentIdx + 1]);
         }
     }
@@ -317,6 +334,7 @@
     }
 
     function rateWithHud(photoId: number, stars: number) {
+        starPopIndex = stars;
         setPhotoRating(photoId, stars);
         if (stars === 0) showCullingHud('Rating Cleared', rec?.title || currentPhoto?.filename, 'neutral');
         else showCullingHud('★'.repeat(stars) + '☆'.repeat(5 - stars), `${stars} of 5 Stars`, 'accent');
@@ -421,6 +439,7 @@
     });
 
     onDestroy(() => {
+        if (navDirectionTimer) clearTimeout(navDirectionTimer);
         window.removeEventListener('keydown', handleKeydown);
         window.removeEventListener('pointermove', handleWindowPointerMove);
         window.removeEventListener('pointerup', handleWindowPointerUp);
@@ -430,7 +449,7 @@
 
 {#if currentPhoto}
     <div
-        class="fixed inset-0 z-[900] flex flex-col transition-colors duration-500"
+        class="backdrop-enter fixed inset-0 z-[900] flex flex-col transition-colors duration-500"
         style="background: {dynamicTokens ? `radial-gradient(circle at 42% 48%, ${dynamicTokens.surfaceTint}, transparent 68%), var(--bg-base)` : 'var(--bg-base)'};"
         role="dialog"
         aria-modal="true"
@@ -571,12 +590,19 @@
 
                 <button
                     type="button"
-                    class="flex h-8 w-8 items-center justify-center rounded-full"
+                    class="press-tactile flex h-8 w-8 items-center justify-center rounded-full"
                     style="color: {currentPhoto.isFavorite ? '#E06459' : 'var(--text-secondary)'};"
                     aria-label="Favorite"
-                    on:click={() => toggleFavorite(currentPhoto.id)}
+                    on:click={() => {
+                        heartPopTick += 1;
+                        toggleFavorite(currentPhoto.id);
+                    }}
                 >
-                    <Heart size={15} fill={currentPhoto.isFavorite ? 'currentColor' : 'none'} />
+                    {#key `${currentPhoto.id}-${currentPhoto.isFavorite}-${heartPopTick}`}
+                        <span class={currentPhoto.isFavorite && heartPopTick > 0 ? 'heart-pop inline-flex' : 'inline-flex'}>
+                            <Heart size={15} fill={currentPhoto.isFavorite ? 'currentColor' : 'none'} />
+                        </span>
+                    {/key}
                 </button>
 
                 <button
@@ -607,7 +633,7 @@
                 {#if currentIdx > 0}
                     <button
                         type="button"
-                        class="absolute left-2 z-10 flex h-9 w-9 items-center justify-center rounded-full border transition-opacity hover:opacity-100 sm:left-4 sm:h-10 sm:w-10"
+                        class="press-tactile absolute left-2 z-10 flex h-9 w-9 items-center justify-center rounded-full border opacity-85 hover:opacity-100 sm:left-4 sm:h-10 sm:w-10"
                         style="background: var(--bg-glass-strong); border-color: var(--border-default); color: var(--text-primary);"
                         aria-label="Previous photograph"
                         on:click={prev}
@@ -616,8 +642,9 @@
                     </button>
                 {/if}
 
+                {#key currentPhoto.id}
                 <div
-                    class="relative flex max-h-full max-w-full items-center justify-center overflow-hidden rounded-xl"
+                    class="relative flex max-h-full max-w-full items-center justify-center overflow-hidden rounded-xl {!heroAnimStyle && navDirection === 'next' ? 'photo-slide-next' : !heroAnimStyle && navDirection === 'prev' ? 'photo-slide-prev' : ''}"
                     style={heroAnimStyle}
                 >
                     {#if isVideo}
@@ -681,6 +708,7 @@
                         </div>
                     {/if}
                 </div>
+                {/key}
 
                 {#if !isVideo && loupe.zoom > 1.01}
                     <div
@@ -702,7 +730,7 @@
                 {#if currentIdx >= 0 && currentIdx < $filteredPhotos.length - 1}
                     <button
                         type="button"
-                        class="absolute right-2 z-10 flex h-9 w-9 items-center justify-center rounded-full border transition-opacity hover:opacity-100 sm:right-4 sm:h-10 sm:w-10"
+                        class="press-tactile absolute right-2 z-10 flex h-9 w-9 items-center justify-center rounded-full border opacity-85 hover:opacity-100 sm:right-4 sm:h-10 sm:w-10"
                         style="background: var(--bg-glass-strong); border-color: var(--border-default); color: var(--text-primary);"
                         aria-label="Next photograph"
                         on:click={next}
@@ -734,15 +762,17 @@
                             {#each [1, 2, 3, 4, 5] as s}
                                 <button
                                     type="button"
-                                    class="p-0.5"
+                                    class="press-tactile p-0.5"
                                     aria-label={`Rate ${s} stars`}
                                     on:click={() => rateWithHud(currentPhoto.id, rating === s ? 0 : s)}
                                 >
-                                    <Star
-                                        size={14}
-                                        fill={s <= rating ? 'currentColor' : 'none'}
-                                        style="color: {s <= rating ? 'var(--accent)' : 'var(--text-tertiary)'};"
-                                    />
+                                    <span class={s === starPopIndex && s <= rating ? 'star-pop inline-flex' : 'inline-flex'}>
+                                        <Star
+                                            size={14}
+                                            fill={s <= rating ? 'currentColor' : 'none'}
+                                            style="color: {s <= rating ? 'var(--accent)' : 'var(--text-tertiary)'};"
+                                        />
+                                    </span>
                                 </button>
                             {/each}
                         </div>

@@ -126,7 +126,7 @@ export function sampleDominantRgb(url: string): Promise<AmbientColorState | null
                 const size = 20;
                 canvas.width = size;
                 canvas.height = size;
-                const ctx = canvas.getContext('2d');
+                const ctx = canvas.getContext('2d', { willReadFrequently: true });
                 if (!ctx) return resolve(null);
                 ctx.drawImage(img, 0, 0, size, size);
                 const data = ctx.getImageData(0, 0, size, size).data;

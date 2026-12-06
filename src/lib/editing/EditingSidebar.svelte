@@ -46,6 +46,7 @@
         getCustomCubeLuts,
     } from './cubeLut';
     import { SOFT_PROOF_PROFILES, type SoftProofProfileId } from '../framing/softProof';
+    import { computeSegmentedTabTransform } from '../motion/motionEngine';
 
     import {
         SlidersHorizontal,
@@ -54,7 +55,6 @@
         Layers,
         Bandage,
         History,
-        ChevronDown,
         ChevronRight,
         Copy,
         ClipboardPaste,
@@ -201,7 +201,7 @@
                 const baseCanvas = document.createElement('canvas');
                 baseCanvas.width = baseW;
                 baseCanvas.height = baseH;
-                const bCtx = baseCanvas.getContext('2d');
+                const bCtx = baseCanvas.getContext('2d', { willReadFrequently: true });
                 if (!bCtx) return;
                 bCtx.drawImage(img, 0, 0, baseW, baseH);
 
@@ -327,6 +327,9 @@
         { id: 'history', label: 'History', icon: History },
     ];
 
+    $: activeTabIndex = Math.max(0, TABS.findIndex((t) => t.id === activeTab));
+    $: tabTransform = computeSegmentedTabTransform(activeTabIndex, TABS.length);
+
     const CROP_RATIOS: Array<{ label: string; ratio: number | null }> = [
         { label: 'Free', ratio: null },
         { label: '1:1', ratio: 1 },
@@ -355,11 +358,18 @@
         />
 
         <div
-            class="grid grid-cols-6 gap-0.5 rounded-2xl p-1"
+            class="relative grid grid-cols-6 rounded-2xl p-1"
             style="background: var(--bg-base);"
             role="tablist"
             aria-label="Darkroom Inspector Tabs"
         >
+            <!-- Compositor-only sliding segmented capsule -->
+            <div
+                aria-hidden="true"
+                data-darkroom-tab-indicator
+                class="pointer-events-none absolute bottom-1 left-1 top-1 rounded-xl"
+                style="width: calc((100% - 8px) / 6); transform: translate3d({tabTransform.translatePct}%, 0, 0); background: var(--accent-subtle); transition: transform 230ms var(--ease-spring);"
+            />
             {#each TABS as tab (tab.id)}
                 {@const active = activeTab === tab.id}
                 <button
@@ -367,11 +377,11 @@
                     role="tab"
                     aria-selected={active}
                     data-darkroom-tab={tab.id}
-                    class="flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[10px] font-medium transition-colors"
-                    style="background: {active ? 'var(--accent-subtle)' : 'transparent'}; color: {active ? 'var(--accent-text)' : 'var(--text-tertiary)'};"
+                    class="press-tactile relative z-10 flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[10px] font-medium"
+                    style="color: {active ? 'var(--accent-text)' : 'var(--text-tertiary)'};"
                     on:click={() => selectTab(tab.id)}
                 >
-                    <svelte:component this={tab.icon} size={13} strokeWidth={active ? 2 : 1.7} />
+                    <svelte:component this={tab.icon} size={13} strokeWidth={active ? 2.1 : 1.7} />
                     <span>{tab.label}</span>
                 </button>
             {/each}
@@ -385,15 +395,17 @@
                 <section class="overflow-hidden rounded-2xl" style="background: var(--bg-surface);">
                     <button
                         type="button"
-                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
+                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold transition-colors hover:opacity-90"
                         style="color: var(--text-primary);"
                         on:click={(e) => toggleSection('basic', e)}
                     >
                         <span>Light &amp; Color</span>
-                        {#if openSections.basic}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+                        <span class="inline-flex transition-transform duration-200 {openSections.basic ? 'rotate-90' : ''}">
+                            <ChevronRight size={14} />
+                        </span>
                     </button>
                     {#if openSections.basic}
-                        <div class="border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
+                        <div class="panel-reveal border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
                             <BasicPanel
                                 {adjustments}
                                 {autoEnhancing}
@@ -408,15 +420,17 @@
                 <section class="overflow-hidden rounded-2xl" style="background: var(--bg-surface);">
                     <button
                         type="button"
-                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
+                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold transition-colors hover:opacity-90"
                         style="color: var(--text-primary);"
                         on:click={(e) => toggleSection('curve', e)}
                     >
                         <span>Tone Curve</span>
-                        {#if openSections.curve}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+                        <span class="inline-flex transition-transform duration-200 {openSections.curve ? 'rotate-90' : ''}">
+                            <ChevronRight size={14} />
+                        </span>
                     </button>
                     {#if openSections.curve}
-                        <div class="border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
+                        <div class="panel-reveal border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
                             <ToneCurvePanel {adjustments} histogramData={histogram} on:change on:scrub />
                         </div>
                     {/if}
@@ -425,15 +439,17 @@
                 <section class="overflow-hidden rounded-2xl" style="background: var(--bg-surface);">
                     <button
                         type="button"
-                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
+                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold transition-colors hover:opacity-90"
                         style="color: var(--text-primary);"
                         on:click={(e) => toggleSection('hsl', e)}
                     >
                         <span>Color Mixer · HSL</span>
-                        {#if openSections.hsl}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+                        <span class="inline-flex transition-transform duration-200 {openSections.hsl ? 'rotate-90' : ''}">
+                            <ChevronRight size={14} />
+                        </span>
                     </button>
                     {#if openSections.hsl}
-                        <div class="border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
+                        <div class="panel-reveal border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
                             <HSLPanel {adjustments} on:change on:scrub />
                         </div>
                     {/if}
@@ -442,15 +458,17 @@
                 <section class="overflow-hidden rounded-2xl" style="background: var(--bg-surface);">
                     <button
                         type="button"
-                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
+                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold transition-colors hover:opacity-90"
                         style="color: var(--text-primary);"
                         on:click={(e) => toggleSection('pointColor', e)}
                     >
                         <span>Point Color</span>
-                        {#if openSections.pointColor}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+                        <span class="inline-flex transition-transform duration-200 {openSections.pointColor ? 'rotate-90' : ''}">
+                            <ChevronRight size={14} />
+                        </span>
                     </button>
                     {#if openSections.pointColor}
-                        <div class="border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
+                        <div class="panel-reveal border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
                             <PointColorPanel {adjustments} on:change on:scrub />
                         </div>
                     {/if}
@@ -459,15 +477,17 @@
                 <section class="overflow-hidden rounded-2xl" style="background: var(--bg-surface);">
                     <button
                         type="button"
-                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
+                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold transition-colors hover:opacity-90"
                         style="color: var(--text-primary);"
                         on:click={(e) => toggleSection('grading', e)}
                     >
                         <span>Color Grading</span>
-                        {#if openSections.grading}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+                        <span class="inline-flex transition-transform duration-200 {openSections.grading ? 'rotate-90' : ''}">
+                            <ChevronRight size={14} />
+                        </span>
                     </button>
                     {#if openSections.grading}
-                        <div class="border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
+                        <div class="panel-reveal border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
                             <ColorGradingPanel {adjustments} on:change on:scrub />
                         </div>
                     {/if}
@@ -476,15 +496,17 @@
                 <section class="overflow-hidden rounded-2xl" style="background: var(--bg-surface);">
                     <button
                         type="button"
-                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
+                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold transition-colors hover:opacity-90"
                         style="color: var(--text-primary);"
                         on:click={(e) => toggleSection('lensBlur', e)}
                     >
                         <span>Lens Blur · Bokeh</span>
-                        {#if openSections.lensBlur}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+                        <span class="inline-flex transition-transform duration-200 {openSections.lensBlur ? 'rotate-90' : ''}">
+                            <ChevronRight size={14} />
+                        </span>
                     </button>
                     {#if openSections.lensBlur}
-                        <div class="border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
+                        <div class="panel-reveal border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
                             <LensBlurPanel
                                 {adjustments}
                                 focusPickerActive={activeTool === 'lensblur'}
@@ -501,15 +523,17 @@
                 <section class="overflow-hidden rounded-2xl" style="background: var(--bg-surface);">
                     <button
                         type="button"
-                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
+                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold transition-colors hover:opacity-90"
                         style="color: var(--text-primary);"
                         on:click={(e) => toggleSection('effects', e)}
                     >
                         <span>Vignette &amp; Film Grain</span>
-                        {#if openSections.effects}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+                        <span class="inline-flex transition-transform duration-200 {openSections.effects ? 'rotate-90' : ''}">
+                            <ChevronRight size={14} />
+                        </span>
                     </button>
                     {#if openSections.effects}
-                        <div class="border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
+                        <div class="panel-reveal border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
                             <EffectsPanel {adjustments} on:change on:scrub />
                         </div>
                     {/if}
@@ -518,15 +542,17 @@
                 <section class="overflow-hidden rounded-2xl" style="background: var(--bg-surface);">
                     <button
                         type="button"
-                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
+                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold transition-colors hover:opacity-90"
                         style="color: var(--text-primary);"
                         on:click={(e) => toggleSection('transform', e)}
                     >
                         <span>Upright &amp; Geometry</span>
-                        {#if openSections.transform}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+                        <span class="inline-flex transition-transform duration-200 {openSections.transform ? 'rotate-90' : ''}">
+                            <ChevronRight size={14} />
+                        </span>
                     </button>
                     {#if openSections.transform}
-                        <div class="border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
+                        <div class="panel-reveal border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
                             <TransformPanel {adjustments} on:change on:scrub />
                         </div>
                     {/if}
@@ -535,15 +561,17 @@
                 <section class="overflow-hidden rounded-2xl" style="background: var(--bg-surface);">
                     <button
                         type="button"
-                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
+                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold transition-colors hover:opacity-90"
                         style="color: var(--text-primary);"
                         on:click={(e) => toggleSection('detail', e)}
                     >
                         <span>Detail &amp; Noise</span>
-                        {#if openSections.detail}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+                        <span class="inline-flex transition-transform duration-200 {openSections.detail ? 'rotate-90' : ''}">
+                            <ChevronRight size={14} />
+                        </span>
                     </button>
                     {#if openSections.detail}
-                        <div class="border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
+                        <div class="panel-reveal border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
                             <DetailPanel {adjustments} on:change on:scrub />
                         </div>
                     {/if}
@@ -552,15 +580,17 @@
                 <section class="overflow-hidden rounded-2xl" style="background: var(--bg-surface);">
                     <button
                         type="button"
-                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
+                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold transition-colors hover:opacity-90"
                         style="color: var(--text-primary);"
                         on:click={(e) => toggleSection('optics', e)}
                     >
                         <span>Optics &amp; Defringe</span>
-                        {#if openSections.optics}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+                        <span class="inline-flex transition-transform duration-200 {openSections.optics ? 'rotate-90' : ''}">
+                            <ChevronRight size={14} />
+                        </span>
                     </button>
                     {#if openSections.optics}
-                        <div class="border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
+                        <div class="panel-reveal border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
                             <LensPanel {adjustments} on:change on:scrub />
                         </div>
                     {/if}
@@ -569,15 +599,17 @@
                 <section class="overflow-hidden rounded-2xl" style="background: var(--bg-surface);">
                     <button
                         type="button"
-                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
+                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold transition-colors hover:opacity-90"
                         style="color: var(--text-primary);"
                         on:click={(e) => toggleSection('calibration', e)}
                     >
                         <span>Camera Calibration</span>
-                        {#if openSections.calibration}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+                        <span class="inline-flex transition-transform duration-200 {openSections.calibration ? 'rotate-90' : ''}">
+                            <ChevronRight size={14} />
+                        </span>
                     </button>
                     {#if openSections.calibration}
-                        <div class="border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
+                        <div class="panel-reveal border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
                             <CalibrationPanel {adjustments} on:change on:scrub />
                         </div>
                     {/if}

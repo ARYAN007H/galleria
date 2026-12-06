@@ -30,13 +30,13 @@
 
 {#if $activeModal}
     <div
-        class="fixed inset-0 z-[1200] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+        class="backdrop-enter fixed inset-0 z-[1200] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
         role="dialog"
         aria-modal="true"
         aria-labelledby="studio-modal-title"
     >
         <div
-            class="w-full max-w-md rounded-[28px] border p-6 shadow-2xl"
+            class="modal-spring w-full max-w-md rounded-[28px] border p-6 shadow-2xl"
             style="background: var(--bg-elevated); border-color: var(--border-subtle);"
         >
             <h2
@@ -64,7 +64,7 @@
             <div class="mt-6 flex items-center justify-end gap-2">
                 <button
                     type="button"
-                    class="rounded-full px-4 py-2 text-xs font-medium whitespace-nowrap transition-colors hover:opacity-85"
+                    class="press-tactile rounded-full px-4 py-2 text-xs font-medium whitespace-nowrap hover:opacity-85"
                     style="color: var(--text-secondary); background: var(--bg-surface);"
                     on:click={() => resolveActiveModal($activeModal?.mode === 'confirm' ? false : null)}
                 >
@@ -72,7 +72,7 @@
                 </button>
                 <button
                     type="button"
-                    class="rounded-full px-5 py-2 text-xs font-semibold whitespace-nowrap transition-opacity hover:opacity-90"
+                    class="press-tactile rounded-full px-5 py-2 text-xs font-semibold whitespace-nowrap hover:opacity-90"
                     style="background: {$activeModal.danger ? 'var(--danger)' : 'var(--accent)'}; color: {$activeModal.danger ? '#fff' : 'var(--accent-on)'};"
                     on:click={() =>
                         resolveActiveModal(
@@ -96,7 +96,7 @@
             <div
                 role={toast.tone === 'error' ? 'alert' : 'status'}
                 data-toast-tone={toast.tone}
-                class="pointer-events-auto flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs shadow-2xl backdrop-blur-md"
+                class="toast-spring pointer-events-auto flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs shadow-2xl backdrop-blur-md"
                 style="background: var(--bg-glass-strong); border-color: {toast.tone === 'error' ? 'var(--danger)' : toast.tone === 'warning' ? 'rgba(245,158,11,0.55)' : 'var(--border-default)'}; color: var(--text-primary);"
             >
                 <div class="mt-0.5 shrink-0">

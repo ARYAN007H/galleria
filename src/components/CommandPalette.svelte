@@ -319,7 +319,7 @@
 {#if open}
     <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-noninteractive-element-interactions -->
     <div
-        class="fixed inset-0 z-[1200] flex items-start justify-center bg-black/45 px-4 pt-[12vh] backdrop-blur-md"
+        class="backdrop-enter fixed inset-0 z-[1200] flex items-start justify-center bg-black/45 px-4 pt-[12vh] backdrop-blur-md"
         role="dialog"
         aria-modal="true"
         aria-label="Command Palette"
@@ -329,7 +329,7 @@
         }}
     >
         <div
-            class="w-full max-w-xl overflow-hidden rounded-[28px] border shadow-2xl"
+            class="modal-spring w-full max-w-xl overflow-hidden rounded-[28px] border shadow-2xl"
             style="background: var(--bg-elevated); border-color: var(--border-subtle); box-shadow: var(--shadow-lg);"
         >
             <!-- Search Input Header -->
