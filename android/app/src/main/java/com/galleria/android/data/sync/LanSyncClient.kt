@@ -5,7 +5,7 @@ import com.galleria.android.data.model.DevEffects
 import com.galleria.android.data.model.DevGrain
 import com.galleria.android.data.model.DevLight
 import com.galleria.android.data.model.DevVignette
-import com.galleria.android.data.model.DevWhiteBalance
+import com.galleria.android.data.model.DevWb
 import com.galleria.android.data.model.DevelopSettings
 import com.galleria.android.security.SecuritySanitizer
 import kotlinx.coroutines.Dispatchers
@@ -52,7 +52,7 @@ data class LanSyncAdjustmentsDto(
 ) {
     fun toDevelopSettings(): DevelopSettings = DevelopSettings(
         treatment = if (monochrome) "bw" else "color",
-        wb = DevWhiteBalance(temp = temperature, tint = tint),
+        wb = DevWb(temp = temperature, tint = tint),
         light = DevLight(
             exposure = exposure,
             contrast = contrast,
