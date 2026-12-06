@@ -28,8 +28,11 @@ import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material.icons.rounded.WifiFind
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -57,10 +60,12 @@ import com.galleria.android.engine.ModelCatalogMath
 import com.galleria.android.engine.NativeLightCraftBridge
 import com.galleria.android.engine.OnDeviceModelState
 import com.galleria.android.engine.OnDeviceModelStatus
+import com.galleria.android.data.sync.LanConflictChoice
 import com.galleria.android.ui.theme.LocalGalleriaTokens
 import com.galleria.android.ui.theme.SurfacePalette
 import com.galleria.android.ui.theme.ThemeMode
 import com.galleria.android.viewmodel.LanSyncUiState
+import com.galleria.android.viewmodel.StorageUsageSummary
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -70,6 +75,7 @@ fun SettingsSheet(
     onDeviceModels: List<OnDeviceModelState>,
     appUpdateState: AppUpdateUiState,
     lanSyncState: LanSyncUiState,
+    storageUsage: StorageUsageSummary = StorageUsageSummary(),
     onThemeModeChange: (ThemeMode) -> Unit,
     onPaletteChange: (SurfacePalette) -> Unit,
     onDynamicMonetChange: (Boolean) -> Unit,
@@ -78,12 +84,16 @@ fun SettingsSheet(
     onDialSoundChange: (Boolean) -> Unit,
     onScanQrRecipe: () -> Unit,
     onSyncPairedPeer: () -> Unit,
+    onRediscoverLanPeer: () -> Unit = {},
+    onUploadPhotosOverLan: () -> Unit = {},
+    onResolveLanConflict: (String, LanConflictChoice) -> Unit = { _, _ -> },
     onDisconnectLanPeer: () -> Unit,
     onImportRecipeFile: () -> Unit,
     onExportRecipesBundle: () -> Unit,
     onDownloadModel: (String) -> Unit,
     onCancelModelDownload: (String) -> Unit,
     onDeleteModel: (String) -> Unit,
+    onClearAppCaches: () -> Unit = {},
     onCheckForUpdates: () -> Unit,
     onDownloadUpdate: () -> Unit,
     onCancelUpdateDownload: () -> Unit,
@@ -311,15 +321,94 @@ fun SettingsSheet(
                                 color = MaterialTheme.colorScheme.error,
                             )
                         }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = onSyncPairedPeer,
+                                enabled = !lanSyncState.isSyncing && !lanSyncState.isUploadingPhotos,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (lanSyncState.isSyncing) "Syncing…" else "Sync Now", maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = onRediscoverLanPeer,
+                                enabled = !lanSyncState.isSyncing && !lanSyncState.isUploadingPhotos,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.WifiFind, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Find PC", maxLines = 1)
+                            }
+                        }
                         OutlinedButton(
-                            onClick = onSyncPairedPeer,
-                            enabled = !lanSyncState.isSyncing,
+                            onClick = onUploadPhotosOverLan,
+                            enabled = !lanSyncState.isSyncing && !lanSyncState.isUploadingPhotos,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(if (lanSyncState.isSyncing) "Syncing over Wi-Fi…" else "Sync Now")
+                            Text(
+                                if (lanSyncState.isUploadingPhotos) "Sending originals over Wi-Fi…"
+                                else "Send Recent Photos / RAW to Desktop",
+                                maxLines = 1,
+                            )
+                        }
+
+                        if (lanSyncState.pendingConflicts.isNotEmpty()) {
+                            HorizontalDivider(color = tokens.borderSubtle)
+                            Text(
+                                text = "Sync Conflicts (${lanSyncState.pendingConflicts.size}) — Choose Version",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = tokens.accent,
+                            )
+                            lanSyncState.pendingConflicts.take(5).forEach { conflict ->
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(tokens.bgElevated)
+                                        .border(1.dp, tokens.borderSubtle, RoundedCornerShape(10.dp))
+                                        .padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(conflict.filename, style = MaterialTheme.typography.labelMedium)
+                                    Text(
+                                        text = "Phone: ${conflict.localRecord.rating}★ (${conflict.localRecord.flag})  ·  Desktop: ${conflict.remoteRecord.rating}★ (${conflict.remoteRecord.flag})",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tokens.textSecondary,
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = { onResolveLanConflict(conflict.filename, LanConflictChoice.KEEP_PHONE) },
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Text("Keep Phone", maxLines = 1)
+                                        }
+                                        Button(
+                                            onClick = { onResolveLanConflict(conflict.filename, LanConflictChoice.KEEP_DESKTOP) },
+                                            shape = RoundedCornerShape(10.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = tokens.accent,
+                                                contentColor = tokens.accentOn,
+                                            ),
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Text("Keep Desktop", maxLines = 1)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -460,6 +549,51 @@ fun SettingsSheet(
 
             HorizontalDivider(color = tokens.borderSubtle)
 
+            // Storage & Cache Quota Manager
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(tokens.bgSurface)
+                    .border(1.dp, tokens.borderSubtle, RoundedCornerShape(16.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Rounded.Storage, contentDescription = null, tint = tokens.accent, modifier = Modifier.size(18.dp))
+                        Column {
+                            Text("Storage & Cache Quota", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = "Total local footprint: ${ModelCatalogMath.formatBytes(storageUsage.totalBytes)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.textSecondary,
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onClearAppCaches,
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text("Clear Cache")
+                    }
+                }
+                Text(
+                    text = "Thumbnails & Cache: ${ModelCatalogMath.formatBytes(storageUsage.cacheBytes)}  ·  ONNX Models: ${ModelCatalogMath.formatBytes(storageUsage.modelsBytes)}  ·  Updates: ${ModelCatalogMath.formatBytes(storageUsage.updatesBytes)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.textSecondary,
+                )
+            }
+
+            HorizontalDivider(color = tokens.borderSubtle)
+
             // Software Updates (GitHub Releases Auto-Updater)
             Column(
                 modifier = Modifier
@@ -496,12 +630,16 @@ fun SettingsSheet(
                 }
 
                 val statusText = when (appUpdateState.status) {
-                    AppUpdateStatus.IDLE -> "Checks GitHub Releases automatically for newer APKs."
+                    AppUpdateStatus.IDLE -> "Checks GitHub Releases automatically for newer APKs with SHA-256 checksum verification."
                     AppUpdateStatus.CHECKING -> "Checking GitHub Releases…"
                     AppUpdateStatus.UP_TO_DATE -> "You're up to date on v${BuildConfig.VERSION_NAME}."
                     AppUpdateStatus.AVAILABLE -> "Galleria v${appUpdateState.latestVersion} is ready to download (${ModelCatalogMath.formatBytes(appUpdateState.assetSizeBytes)})."
                     AppUpdateStatus.DOWNLOADING -> "Downloading v${appUpdateState.latestVersion}… ${ModelCatalogMath.formatBytes(appUpdateState.downloadedBytes)} / ${ModelCatalogMath.formatBytes(appUpdateState.totalBytes)} (${appUpdateState.progress}%)"
-                    AppUpdateStatus.READY_TO_INSTALL -> "Galleria v${appUpdateState.latestVersion} downloaded and verified."
+                    AppUpdateStatus.READY_TO_INSTALL -> if (appUpdateState.checksumVerified) {
+                        "Galleria v${appUpdateState.latestVersion} downloaded & SHA-256 checksum verified."
+                    } else {
+                        "Galleria v${appUpdateState.latestVersion} downloaded and verified."
+                    }
                     AppUpdateStatus.NEEDS_INSTALL_PERMISSION -> "Allow \"Install unknown apps\" for Galleria to complete installing v${appUpdateState.latestVersion}."
                     AppUpdateStatus.ERROR -> appUpdateState.errorMessage ?: "Could not check for updates."
                 }
@@ -510,6 +648,19 @@ fun SettingsSheet(
                     style = MaterialTheme.typography.bodySmall,
                     color = if (appUpdateState.status == AppUpdateStatus.ERROR) MaterialTheme.colorScheme.error else tokens.textSecondary,
                 )
+                if (appUpdateState.checksumVerified) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = tokens.accent, modifier = Modifier.size(15.dp))
+                        Text(
+                            text = "SHA-256 release checksum matched",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.accent,
+                        )
+                    }
+                }
 
                 if (appUpdateState.status == AppUpdateStatus.DOWNLOADING) {
                     LinearProgressIndicator(

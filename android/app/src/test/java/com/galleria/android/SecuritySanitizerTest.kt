@@ -4,6 +4,7 @@ import com.galleria.android.data.model.DevLight
 import com.galleria.android.data.model.DevelopSettings
 import com.galleria.android.data.sync.LanSyncAdjustmentsDto
 import com.galleria.android.data.sync.LanSyncMath
+import com.galleria.android.data.sync.LanSyncPhotoRecordDto
 import com.galleria.android.data.sync.RecipeSyncManager
 import com.galleria.android.data.update.ReleaseAssetCandidate
 import com.galleria.android.data.update.UpdateVersionMath
@@ -177,5 +178,25 @@ class SecuritySanitizerTest {
         assertEquals(18f, roundTripped.light.contrast, 0.01f)
         assertEquals(-22f, roundTripped.light.highlights, 0.01f)
         assertEquals(30f, roundTripped.light.shadows, 0.01f)
+
+        val localRecs = mapOf(
+            "DSC01.JPG" to LanSyncPhotoRecordDto("DSC01.JPG", rating = 4, flag = "pick", updatedAt = 1000L),
+            "DSC02.JPG" to LanSyncPhotoRecordDto("DSC02.JPG", rating = 3, flag = "none", updatedAt = 1000L),
+        )
+        val remoteRecs = mapOf(
+            "DSC01.JPG" to LanSyncPhotoRecordDto("DSC01.JPG", rating = 5, flag = "pick", updatedAt = 2000L),
+            "DSC02.JPG" to LanSyncPhotoRecordDto("DSC02.JPG", rating = 3, flag = "none", updatedAt = 1000L),
+        )
+        val conflicts = LanSyncMath.detectConflicts(localRecs, remoteRecs)
+        assertEquals(1, conflicts.size)
+        assertEquals("DSC01.JPG", conflicts.first().filename)
+
+        val expectedSha = "0123456789abcdef".repeat(4)
+        val sums = """
+            # Release SHA256SUMS
+            $expectedSha  Galleria_0.28.0_universal.apk
+        """.trimIndent()
+        assertEquals(expectedSha, UpdateVersionMath.parseSha256Sums(sums, "Galleria_0.28.0_universal.apk"))
+        assertEquals(null, UpdateVersionMath.parseSha256Sums(sums, "other.apk"))
     }
 }

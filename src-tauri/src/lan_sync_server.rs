@@ -4,20 +4,25 @@
 //! 30-minute auto-expiry. No cloud relay, no wildcard CORS.
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, State};
+use std::time::{Duration, Instant, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpStream, UdpSocket as TokioUdpSocket};
 use tokio::sync::Mutex;
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BUNDLE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_MEDIA_UPLOAD_BYTES: usize = 50 * 1024 * 1024; // 50 MiB cap for RAW/photo transfers
 const MAX_FAILED_AUTH_ATTEMPTS: u32 = 5;
 const SESSION_TTL_SECS: u64 = 30 * 60;
-const IO_TIMEOUT_SECS: u64 = 8;
+const IO_TIMEOUT_SECS: u64 = 12;
+const DISCOVERY_UDP_PORT: u16 = 47832;
+const DISCOVERY_PROBE_MAGIC: &[u8] = b"GALLERIA_DISCOVER_V1";
 
 struct LanSessionInner {
     peer_id: String,
@@ -65,6 +70,60 @@ struct LanPeerConnectedEvent {
 struct LanBundleReceivedEvent {
     peer_ip: String,
     bundle_json: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LanMediaReceivedEvent {
+    peer_ip: String,
+    filename: String,
+    saved_path: String,
+    size_bytes: u64,
+    sha256: String,
+}
+
+fn lan_sync_media_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let base = app
+        .path()
+        .picture_dir()
+        .or_else(|_| app.path().app_data_dir())
+        .map_err(|e| format!("Could not resolve media sync directory: {e}"))?;
+    let dir = base.join("Galleria Sync");
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Could not create Galleria Sync directory: {e}"))?;
+    Ok(dir)
+}
+
+fn sanitize_media_filename(raw: &str) -> Option<String> {
+    let base = raw
+        .trim()
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    if base.is_empty() || base == "." || base == ".." {
+        return None;
+    }
+    let clean: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(120)
+        .collect();
+    let lower = clean.to_ascii_lowercase();
+    let allowed_ext = [
+        ".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".avif", ".dng", ".raw", ".cr2",
+        ".cr3", ".nef", ".arw", ".raf", ".orf", ".rw2",
+    ];
+    if !allowed_ext.iter().any(|ext| lower.ends_with(ext)) {
+        return None;
+    }
+    Some(clean)
 }
 
 pub fn is_private_lan_ipv4(ip: Ipv4Addr) -> bool {
@@ -205,6 +264,40 @@ pub async fn start_lan_sync_server(
         }
     });
 
+    // Spawn UDP LAN Auto-Discovery responder (RFC1918 peers only; zero secrets exposed)
+    let udp_stop = stop_flag.clone();
+    let udp_peer_id = peer_id.clone();
+    let udp_device_name = device_name.clone();
+    let udp_host = detected_host.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Ok(sock) = TokioUdpSocket::bind(("0.0.0.0", DISCOVERY_UDP_PORT)).await {
+            let mut pkt = [0u8; 256];
+            while !udp_stop.load(Ordering::SeqCst) {
+                match tokio::time::timeout(Duration::from_millis(400), sock.recv_from(&mut pkt)).await {
+                    Ok(Ok((n, src))) => {
+                        if !is_allowed_peer_ip(src.ip()) {
+                            continue;
+                        }
+                        if n >= DISCOVERY_PROBE_MAGIC.len()
+                            && &pkt[..DISCOVERY_PROBE_MAGIC.len()] == DISCOVERY_PROBE_MAGIC
+                        {
+                            let reply = serde_json::json!({
+                                "protocol": "galleria-lan-sync-v1",
+                                "peerId": udp_peer_id,
+                                "deviceName": udp_device_name,
+                                "host": udp_host,
+                                "port": bound_port,
+                            })
+                            .to_string();
+                            let _ = sock.send_to(reply.as_bytes(), src).await;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    });
+
     {
         let mut guard = state.active.lock().await;
         *guard = Some(ActiveLanServer {
@@ -300,6 +393,8 @@ async fn handle_lan_connection(
     let mut hdr_token = String::new();
     let mut hdr_pin = String::new();
     let mut hdr_device = String::new();
+    let mut hdr_filename = String::new();
+    let mut hdr_sha256 = String::new();
 
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
@@ -312,13 +407,20 @@ async fn handle_lan_connection(
                 "x-galleria-token" => hdr_token = val.to_string(),
                 "x-galleria-pin" => hdr_pin = val.to_string(),
                 "x-galleria-device" => hdr_device = val.chars().take(48).collect(),
+                "x-galleria-filename" => hdr_filename = val.to_string(),
+                "x-galleria-sha256" => hdr_sha256 = val.to_ascii_lowercase(),
                 _ => {}
             }
         }
     }
 
-    if content_length > MAX_BUNDLE_BYTES {
-        write_http_json(&mut stream, 413, "Payload Too Large", r#"{"error":"payload exceeds 2 MiB"}"#).await;
+    let max_allowed_len = if path == "/api/lan-sync/media/upload" {
+        MAX_MEDIA_UPLOAD_BYTES
+    } else {
+        MAX_BUNDLE_BYTES
+    };
+    if content_length > max_allowed_len {
+        write_http_json(&mut stream, 413, "Payload Too Large", r#"{"error":"payload exceeds size limit"}"#).await;
         return Ok(());
     }
 
@@ -441,6 +543,135 @@ async fn handle_lan_connection(
             );
 
             write_http_json(&mut stream, 200, "OK", &outgoing_json).await;
+        }
+        ("GET", "/api/lan-sync/media/list") => {
+            let mut items = Vec::new();
+            if let Ok(dir) = lan_sync_media_dir(&app) {
+                if let Ok(entries) = std::fs::read_dir(&dir) {
+                    for entry in entries.flatten().take(500) {
+                        if let Ok(meta) = entry.metadata() {
+                            if meta.is_file() {
+                                let name = entry.file_name().to_string_lossy().to_string();
+                                let mtime = meta
+                                    .modified()
+                                    .ok()
+                                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                                    .map(|d| d.as_secs())
+                                    .unwrap_or(0);
+                                items.push(serde_json::json!({
+                                    "filename": name,
+                                    "sizeBytes": meta.len(),
+                                    "modifiedAt": mtime,
+                                }));
+                            }
+                        }
+                    }
+                }
+            }
+            let resp = serde_json::json!({ "ok": true, "items": items }).to_string();
+            write_http_json(&mut stream, 200, "OK", &resp).await;
+        }
+        ("POST", "/api/lan-sync/media/upload") => {
+            let Some(safe_name) = sanitize_media_filename(&hdr_filename) else {
+                write_http_json(&mut stream, 400, "Bad Request", r#"{"error":"invalid or unsupported media filename"}"#).await;
+                return Ok(());
+            };
+            if content_length == 0 {
+                write_http_json(&mut stream, 400, "Bad Request", r#"{"error":"empty media upload"}"#).await;
+                return Ok(());
+            }
+            let dir = match lan_sync_media_dir(&app) {
+                Ok(d) => d,
+                Err(e) => {
+                    let msg = serde_json::json!({ "error": e }).to_string();
+                    write_http_json(&mut stream, 500, "Internal Server Error", &msg).await;
+                    return Ok(());
+                }
+            };
+            let target_path = dir.join(&safe_name);
+            let part_path = dir.join(format!("{safe_name}.part"));
+
+            // Stream directly to disk while hashing SHA-256 to avoid RAM spikes on 50MB RAWs
+            let mut out_file = match tokio::fs::File::create(&part_path).await {
+                Ok(f) => f,
+                Err(e) => {
+                    let msg = serde_json::json!({ "error": format!("disk write failed: {e}") }).to_string();
+                    write_http_json(&mut stream, 500, "Internal Server Error", &msg).await;
+                    return Ok(());
+                }
+            };
+            let mut hasher = Sha256::new();
+            let initial = &buf[header_end..];
+            let initial_take = initial.len().min(content_length);
+            if initial_take > 0 {
+                hasher.update(&initial[..initial_take]);
+                if out_file.write_all(&initial[..initial_take]).await.is_err() {
+                    let _ = tokio::fs::remove_file(&part_path).await;
+                    write_http_json(&mut stream, 500, "Internal Server Error", r#"{"error":"disk write interrupted"}"#).await;
+                    return Ok(());
+                }
+            }
+            let mut written = initial_take;
+            while written < content_length {
+                let remain = content_length - written;
+                let to_read = remain.min(chunk.len());
+                let n = match tokio::time::timeout(
+                    Duration::from_secs(IO_TIMEOUT_SECS),
+                    stream.read(&mut chunk[..to_read]),
+                )
+                .await
+                {
+                    Ok(Ok(n)) if n > 0 => n,
+                    _ => {
+                        let _ = tokio::fs::remove_file(&part_path).await;
+                        write_http_json(&mut stream, 408, "Request Timeout", r#"{"error":"incomplete media upload"}"#).await;
+                        return Ok(());
+                    }
+                };
+                hasher.update(&chunk[..n]);
+                if out_file.write_all(&chunk[..n]).await.is_err() {
+                    let _ = tokio::fs::remove_file(&part_path).await;
+                    write_http_json(&mut stream, 500, "Internal Server Error", r#"{"error":"disk write interrupted"}"#).await;
+                    return Ok(());
+                }
+                written += n;
+            }
+            let _ = out_file.flush().await;
+            drop(out_file);
+
+            let actual_sha = hex::encode(hasher.finalize());
+            if !hdr_sha256.is_empty() && !constant_time_eq(actual_sha.as_bytes(), hdr_sha256.as_bytes()) {
+                let _ = tokio::fs::remove_file(&part_path).await;
+                write_http_json(&mut stream, 422, "Unprocessable Entity", r#"{"error":"SHA-256 integrity mismatch"}"#).await;
+                return Ok(());
+            }
+
+            if let Err(e) = tokio::fs::rename(&part_path, &target_path).await {
+                let _ = tokio::fs::remove_file(&part_path).await;
+                let msg = serde_json::json!({ "error": format!("failed finalizing media file: {e}") }).to_string();
+                write_http_json(&mut stream, 500, "Internal Server Error", &msg).await;
+                return Ok(());
+            }
+
+            let saved_str = target_path.to_string_lossy().to_string();
+            let _ = app.emit(
+                "lan-sync-media-received",
+                LanMediaReceivedEvent {
+                    peer_ip: peer_addr.ip().to_string(),
+                    filename: safe_name.clone(),
+                    saved_path: saved_str.clone(),
+                    size_bytes: written as u64,
+                    sha256: actual_sha.clone(),
+                },
+            );
+            let resp = serde_json::json!({
+                "ok": true,
+                "filename": safe_name,
+                "sizeBytes": written,
+                "sha256": actual_sha,
+            })
+            .to_string();
+            write_http_json(&mut stream, 200, "OK", &resp).await;
         }
         _ => {
             write_http_json(&mut stream, 404, "Not Found", r#"{"error":"unknown lan-sync route"}"#).await;

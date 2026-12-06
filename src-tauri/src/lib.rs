@@ -101,6 +101,8 @@ pub fn run() {
             models_and_updater::check_for_app_update,
             models_and_updater::download_app_update,
             models_and_updater::install_app_update,
+            models_and_updater::get_storage_usage,
+            models_and_updater::prune_app_caches,
             // Zero-Cloud Wi-Fi LAN Sync Server
             lan_sync_server::start_lan_sync_server,
             lan_sync_server::update_lan_sync_bundle,

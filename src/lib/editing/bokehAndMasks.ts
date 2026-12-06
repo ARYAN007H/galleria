@@ -266,19 +266,72 @@ export function computeSubjectSaliencyMap(
   }
 
   // 5. Two-pass smooth + adaptive percentile normalization
-  const smoothR = Math.max(2, Math.round(Math.min(gw, gh) * 0.035));
+  const smoothR = Math.max(2, Math.round(Math.min(gw, gh) * 0.032));
   const smoothed = boxBlurGrid(boxBlurGrid(raw, gw, gh, smoothR), gw, gh, smoothR);
 
   const sorted = Float32Array.from(smoothed).sort();
-  const lowP = sorted[Math.floor(n * 0.32)] ?? 0.2;
-  const highP = sorted[Math.floor(n * 0.88)] ?? 0.8;
+  const lowP = sorted[Math.floor(n * 0.34)] ?? 0.2;
+  const highP = sorted[Math.floor(n * 0.87)] ?? 0.8;
   const span = Math.max(0.06, highP - lowP);
 
-  const out = new Float32Array(n);
+  const normalized = new Float32Array(n);
   for (let i = 0; i < n; i++) {
-    out[i] = smoothstep(0, 1, (smoothed[i] - lowP) / span);
+    normalized[i] = smoothstep(0, 1, (smoothed[i] - lowP) / span);
   }
+
+  // 6. Edge-aware Joint Bilateral Refinement guided by image luminance so subject silhouettes
+  // hug crisp foreground boundaries instead of bleeding halos across high-contrast edges.
+  const out = refineMaskJointBilateral(normalized, luma, gw, gh, 2, 0.14);
   return { width: gw, height: gh, data: out };
+}
+
+/**
+ * Joint bilateral filter guided by luminance: smooths the mask across uniform surfaces
+ * while sharply preserving subject silhouettes at luminance/contrast boundaries.
+ */
+export function refineMaskJointBilateral(
+  mask: Float32Array,
+  guideLuma: Float32Array,
+  w: number,
+  h: number,
+  radius: number,
+  rangeSigma: number,
+): Float32Array {
+  const out = new Float32Array(w * h);
+  const invTwoSigmaR2 = 1 / Math.max(1e-4, 2 * rangeSigma * rangeSigma);
+  const invTwoSigmaS2 = 1 / Math.max(1e-4, 2 * radius * radius);
+
+  for (let y = 0; y < h; y++) {
+    const rowOff = y * w;
+    for (let x = 0; x < w; x++) {
+      const ci = rowOff + x;
+      const centerL = guideLuma[ci];
+      let sum = 0;
+      let wSum = 0;
+
+      const yMin = Math.max(0, y - radius);
+      const yMax = Math.min(h - 1, y + radius);
+      const xMin = Math.max(0, x - radius);
+      const xMax = Math.min(w - 1, x + radius);
+
+      for (let ny = yMin; ny <= yMax; ny++) {
+        const dy = ny - y;
+        const nRow = ny * w;
+        for (let nx = xMin; nx <= xMax; nx++) {
+          const dx = nx - x;
+          const ni = nRow + nx;
+          const dl = guideLuma[ni] - centerL;
+          const wSpatial = Math.exp(-(dx * dx + dy * dy) * invTwoSigmaS2);
+          const wRange = Math.exp(-(dl * dl) * invTwoSigmaR2);
+          const wt = wSpatial * wRange;
+          sum += mask[ni] * wt;
+          wSum += wt;
+        }
+      }
+      out[ci] = wSum > 1e-6 ? clamp01(sum / wSum) : mask[ci];
+    }
+  }
+  return out;
 }
 
 /**
@@ -509,8 +562,9 @@ function getCachedKernel(shape: string): TapOffset[] {
 /**
  * Apply genuine shape-aware optical lens blur in-place on an RGBA8 pixel buffer.
  *
- * Uses a fast downsampled working buffer (<= 360px) convolved with the selected aperture
- * kernel + specular bokeh boost, then smoothly blends sharp <-> defocused pixels per depth map.
+ * Uses occlusion-weighted background-only bokeh convolution (sharp foreground taps are
+ * suppressed when blurring background pixels to eliminate foreground color bleed halos),
+ * joint-bilateral edge-refined subject depth masks, and two-tier CoC falloff.
  */
 export function applyShapeBokeh(
   rgba: Uint8ClampedArray,
@@ -527,7 +581,7 @@ export function applyShapeBokeh(
   const bokehBoost = Math.max(0, Math.min(100, options.bokehBoost));
   const shapeKey = (options.bokehShape || 'circle').toLowerCase();
 
-  // Compute subject saliency map only when autoSubjectFocus is active
+  // Compute edge-refined subject saliency map when autoSubjectFocus is active
   const subjectMap = options.autoSubjectFocus
     ? (options.subjectMap ?? computeSubjectSaliencyMap(rgba, width, height))
     : null;
@@ -542,6 +596,7 @@ export function applyShapeBokeh(
   const srcG = new Float32Array(wn);
   const srcB = new Float32Array(wn);
   const srcSpec = new Float32Array(wn);
+  const bgOcclusionWeight = new Float32Array(wn);
 
   const sxStep = width / ww;
   const syStep = height / wh;
@@ -549,10 +604,38 @@ export function applyShapeBokeh(
   const boostGain = 0.65 + (bokehBoost / 100) * 7.5;
   const inv255 = 1 / 255;
 
+  // Focal plane width parameters (computed before bokeh convolution for occlusion weighting)
+  const innerR = 0.08 + (focalRange / 100) * 0.24;
+  const outerR = innerR + 0.16 + (focalRange / 100) * 0.24;
+  const invSpan = 1 / Math.max(0.05, outerR - innerR);
+  const focusSubjectVal = subjectMap ? sampleMaskGrid(subjectMap, focusX, focusY) : 0;
+  const aspect = width / Math.max(1, height);
+  const aspectScale = Math.min(1.5, Math.max(0.67, aspect));
+  const invWw = 1 / Math.max(1, ww - 1);
+  const invWh = 1 / Math.max(1, wh - 1);
+
+  const evalDefocus = (nx: number, ny: number): number => {
+    const dx = (nx - focusX) * aspectScale;
+    const dy = ny - focusY;
+    const dist = Math.hypot(dx, dy);
+    if (subjectMap) {
+      const subj = sampleMaskGrid(subjectMap, nx, ny);
+      const spatialDof = smoothstep(innerR * 0.85, outerR * 1.18, dist);
+      // Keep pixels matching the focused foreground subject crisp; smoothly fall off into background
+      const subjectKeep = focusSubjectVal > 0.24 ? subj : Math.max(subj * 0.72, 1 - spatialDof);
+      const sharpThreshold = 0.56 - (focalRange / 100) * 0.24;
+      const subjectDefocus = 1 - smoothstep(sharpThreshold, sharpThreshold + 0.34, subjectKeep);
+      return clamp01(subjectDefocus * 0.82 + spatialDof * 0.18);
+    }
+    const t = clamp01((dist - innerR) * invSpan);
+    return t * t * (3 - 2 * t);
+  };
+
   for (let y = 0; y < wh; y++) {
     const sy = Math.min(height - 1, Math.floor((y + 0.5) * syStep));
     const sRow = sy * width;
     const dRow = y * ww;
+    const ny = y * invWh;
     for (let x = 0; x < ww; x++) {
       const sx = Math.min(width - 1, Math.floor((x + 0.5) * sxStep));
       const si = (sRow + sx) * 4;
@@ -567,21 +650,29 @@ export function applyShapeBokeh(
       // Smooth specular highlight emphasis
       const hi = smoothstep(0.52, 0.96, luma);
       srcSpec[di] = 1.0 + boostGain * hi * hi * hi;
+
+      // Occlusion weight: sharp foreground pixels contribute near-zero weight into the
+      // background bokeh buffer, preventing foreground color bleed halos around subject edges!
+      const def = evalDefocus(x * invWw, ny);
+      bgOcclusionWeight[di] = 0.04 + 0.96 * def;
     }
   }
 
   // Blur radius in working pixels (scaled proportionally to image size)
-  const blurRadius = Math.max(1.5, (amount / 100) * Math.min(ww, wh) * 0.068);
+  const blurRadius = Math.max(1.5, (amount / 100) * Math.min(ww, wh) * 0.072);
   const taps = getCachedKernel(shapeKey);
   const tapCount = taps.length;
   const isCatseye = shapeKey === 'catseye';
 
+  // Two-tier bokeh buffers: soft near-focus transition (0.45x radius) + deep background bokeh (1.0x radius)
   const outR = new Float32Array(wn);
   const outG = new Float32Array(wn);
   const outB = new Float32Array(wn);
+  const nearR = new Float32Array(wn);
+  const nearG = new Float32Array(wn);
+  const nearB = new Float32Array(wn);
 
   if (amount >= 0.5) {
-    // Pre-scale tap coordinates for non-catseye shapes (catseye rotates tangentially per pixel)
     const tapDx = new Float32Array(tapCount);
     const tapDy = new Float32Array(tapCount);
     const tapW = new Float32Array(tapCount);
@@ -593,6 +684,7 @@ export function applyShapeBokeh(
 
     const halfW = ww * 0.5;
     const halfH = wh * 0.5;
+    const nearScale = 0.42;
 
     for (let y = 0; y < wh; y++) {
       const rowOff = y * ww;
@@ -602,9 +694,12 @@ export function applyShapeBokeh(
         let sumG = 0;
         let sumB = 0;
         let sumW = 0;
+        let nSumR = 0;
+        let nSumG = 0;
+        let nSumB = 0;
+        let nSumW = 0;
 
         if (isCatseye) {
-          // Tangential optical cat's-eye rotation around frame center
           const cx = x - halfW;
           const dist = Math.hypot(cx, cy);
           const cosA = dist > 1e-3 ? -cy / dist : 1;
@@ -615,45 +710,60 @@ export function applyShapeBokeh(
             const tx = Math.max(0, Math.min(ww - 1, Math.round(x + ox)));
             const ty = Math.max(0, Math.min(wh - 1, Math.round(y + oy)));
             const ti = ty * ww + tx;
-            const w = tapW[k] * srcSpec[ti];
+            const w = tapW[k] * srcSpec[ti] * bgOcclusionWeight[ti];
             sumR += srcR[ti] * w;
             sumG += srcG[ti] * w;
             sumB += srcB[ti] * w;
             sumW += w;
+
+            const ntx = Math.max(0, Math.min(ww - 1, Math.round(x + ox * nearScale)));
+            const nty = Math.max(0, Math.min(wh - 1, Math.round(y + oy * nearScale)));
+            const nti = nty * ww + ntx;
+            const nw = tapW[k] * bgOcclusionWeight[nti];
+            nSumR += srcR[nti] * nw;
+            nSumG += srcG[nti] * nw;
+            nSumB += srcB[nti] * nw;
+            nSumW += nw;
           }
         } else {
           for (let k = 0; k < tapCount; k++) {
             const tx = Math.max(0, Math.min(ww - 1, Math.round(x + tapDx[k])));
             const ty = Math.max(0, Math.min(wh - 1, Math.round(y + tapDy[k])));
             const ti = ty * ww + tx;
-            const w = tapW[k] * srcSpec[ti];
+            const w = tapW[k] * srcSpec[ti] * bgOcclusionWeight[ti];
             sumR += srcR[ti] * w;
             sumG += srcG[ti] * w;
             sumB += srcB[ti] * w;
             sumW += w;
+
+            const ntx = Math.max(0, Math.min(ww - 1, Math.round(x + tapDx[k] * nearScale)));
+            const nty = Math.max(0, Math.min(wh - 1, Math.round(y + tapDy[k] * nearScale)));
+            const nti = nty * ww + ntx;
+            const nw = tapW[k] * bgOcclusionWeight[nti];
+            nSumR += srcR[nti] * nw;
+            nSumG += srcG[nti] * nw;
+            nSumB += srcB[nti] * nw;
+            nSumW += nw;
           }
         }
 
-        const invW = sumW > 1e-6 ? 1 / sumW : 1;
         const oi = rowOff + x;
+        const invW = sumW > 1e-6 ? 1 / sumW : 1;
         outR[oi] = Math.min(1, sumR * invW);
         outG[oi] = Math.min(1, sumG * invW);
         outB[oi] = Math.min(1, sumB * invW);
+
+        const invNw = nSumW > 1e-6 ? 1 / nSumW : 1;
+        nearR[oi] = Math.min(1, nSumR * invNw);
+        nearG[oi] = Math.min(1, nSumG * invNw);
+        nearB[oi] = Math.min(1, nSumB * invNw);
       }
     }
   }
 
-  // Focal plane width parameters
-  const innerR = 0.08 + (focalRange / 100) * 0.24;
-  const outerR = innerR + 0.16 + (focalRange / 100) * 0.24;
-  const invSpan = 1 / Math.max(0.05, outerR - innerR);
-  const blurMaxBlend = amount >= 0.5 ? Math.min(1, 0.25 + (amount / 100) * 0.75) : 0;
-
-  // Sample focal saliency reference near the user's focal point when autoSubjectFocus is active
-  const focusSubjectVal = subjectMap ? sampleMaskGrid(subjectMap, focusX, focusY) : 0;
+  const blurMaxBlend = amount >= 0.5 ? Math.min(1, 0.28 + (amount / 100) * 0.72) : 0;
   const invWFull = 1 / Math.max(1, width - 1);
   const invHFull = 1 / Math.max(1, height - 1);
-  const aspect = width / Math.max(1, height);
 
   for (let y = 0; y < height; y++) {
     const ny = y * invHFull;
@@ -667,25 +777,7 @@ export function applyShapeBokeh(
 
     for (let x = 0; x < width; x++) {
       const nx = x * invWFull;
-      // Aspect-corrected distance from focal tap point
-      const dx = (nx - focusX) * Math.min(1.5, Math.max(0.67, aspect));
-      const dy = ny - focusY;
-      const dist = Math.hypot(dx, dy);
-
-      let defocus: number;
-      if (subjectMap) {
-        const subj = sampleMaskGrid(subjectMap, nx, ny);
-        // Pixels sharing high subject saliency with the focus region stay sharp;
-        // non-subject background blurs smoothly while still respecting manual focus tap!
-        const spatialDof = smoothstep(innerR * 0.85, outerR * 1.15, dist);
-        const subjectKeep = focusSubjectVal > 0.28 ? subj : Math.max(subj * 0.65, 1 - spatialDof);
-        const subjectDefocus = clamp01(1 - subjectKeep * (0.72 + 0.28 * (focalRange / 100)));
-        defocus = clamp01(subjectDefocus * 0.72 + spatialDof * 0.28);
-      } else {
-        const t = clamp01((dist - innerR) * invSpan);
-        defocus = t * t * (3 - 2 * t);
-      }
-
+      const defocus = evalDefocus(nx, ny);
       const idx = (rowOff + x) * 4;
 
       if (blurMaxBlend > 0 && defocus > 0.004) {
@@ -699,21 +791,48 @@ export function applyShapeBokeh(
         const i01 = wRow1 + wx0;
         const i11 = wRow1 + wx1;
 
-        const br =
+        const farR =
           (outR[i00] + (outR[i10] - outR[i00]) * fx) * (1 - fy) +
           (outR[i01] + (outR[i11] - outR[i01]) * fx) * fy;
-        const bg =
+        const farG =
           (outG[i00] + (outG[i10] - outG[i00]) * fx) * (1 - fy) +
           (outG[i01] + (outG[i11] - outG[i01]) * fx) * fy;
-        const bb =
+        const farB =
           (outB[i00] + (outB[i10] - outB[i00]) * fx) * (1 - fy) +
           (outB[i01] + (outB[i11] - outB[i01]) * fx) * fy;
 
-        const blend = defocus * blurMaxBlend;
-        const invBlend = 1 - blend;
-        rgba[idx] = Math.round(rgba[idx] * invBlend + br * 255 * blend);
-        rgba[idx + 1] = Math.round(rgba[idx + 1] * invBlend + bg * 255 * blend);
-        rgba[idx + 2] = Math.round(rgba[idx + 2] * invBlend + bb * 255 * blend);
+        const midR =
+          (nearR[i00] + (nearR[i10] - nearR[i00]) * fx) * (1 - fy) +
+          (nearR[i01] + (nearR[i11] - nearR[i01]) * fx) * fy;
+        const midG =
+          (nearG[i00] + (nearG[i10] - nearG[i00]) * fx) * (1 - fy) +
+          (nearG[i01] + (nearG[i11] - nearG[i01]) * fx) * fy;
+        const midB =
+          (nearB[i00] + (nearB[i10] - nearB[i00]) * fx) * (1 - fy) +
+          (nearB[i01] + (nearB[i11] - nearB[i01]) * fx) * fy;
+
+        // Smooth optical CoC ramp: 0..0.45 transitions sharp -> near bokeh, 0.45..1.0 transitions near -> deep bokeh
+        const scaledDefocus = defocus * blurMaxBlend;
+        let outValR: number;
+        let outValG: number;
+        let outValB: number;
+        if (scaledDefocus <= 0.45) {
+          const t = scaledDefocus / 0.45;
+          const invT = 1 - t;
+          outValR = rgba[idx] * invT + midR * 255 * t;
+          outValG = rgba[idx + 1] * invT + midG * 255 * t;
+          outValB = rgba[idx + 2] * invT + midB * 255 * t;
+        } else {
+          const t = (scaledDefocus - 0.45) / 0.55;
+          const invT = 1 - t;
+          outValR = midR * 255 * invT + farR * 255 * t;
+          outValG = midG * 255 * invT + farG * 255 * t;
+          outValB = midB * 255 * invT + farB * 255 * t;
+        }
+
+        rgba[idx] = Math.round(outValR);
+        rgba[idx + 1] = Math.round(outValG);
+        rgba[idx + 2] = Math.round(outValB);
       }
 
       if (options.visualizeDepth) {

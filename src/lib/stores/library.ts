@@ -89,6 +89,69 @@ export const filters = writable<FilterState>({
     selectedMediaTypes: ['photo', 'video']
 })
 
+// ── Last-Folder / Last-View Smart Persistence ──
+// Remembers the exact folder/section/album the user was viewing when closing Galleria
+// and restores it cleanly on next launch (validating that the folder still exists).
+let folderPersistenceReady = false
+
+filters.subscribe(($f) => {
+    if (!folderPersistenceReady) return
+    const cur = get(appSettings)
+    if (cur.lastSelectedFolder !== $f.selectedFolder) {
+        appSettings.update((s) => ({ ...s, lastSelectedFolder: $f.selectedFolder }))
+    }
+})
+
+activeSection.subscribe(($sec) => {
+    if (!folderPersistenceReady) return
+    const cur = get(appSettings)
+    if (cur.lastActiveSection !== $sec) {
+        appSettings.update((s) => ({ ...s, lastActiveSection: $sec }))
+    }
+})
+
+activeAlbumId.subscribe(($albId) => {
+    if (!folderPersistenceReady) return
+    const cur = get(appSettings)
+    if (cur.lastActiveAlbumId !== $albId) {
+        appSettings.update((s) => ({ ...s, lastActiveAlbumId: $albId }))
+    }
+})
+
+/**
+ * Restore the last active folder/section/album if it still exists in the loaded library.
+ */
+export function restoreLastOpenedLocation(): void {
+    const saved = get(appSettings)
+    const validSections: SidebarSection[] = ['all', 'recents', 'favorites', 'videos', 'source', 'trash', 'album', 'albums', 'tag']
+
+    if (saved.lastSelectedFolder) {
+        const allPhotos = get(photos)
+        const dirs = get(sourceDirectories)
+        const folderExists =
+            dirs.some((d) => d.name === saved.lastSelectedFolder || d.rootPath === saved.lastSelectedFolder) ||
+            allPhotos.some((p) => p.folderRel === saved.lastSelectedFolder || p.source === saved.lastSelectedFolder)
+        if (folderExists) {
+            filters.update((f) => ({ ...f, selectedFolder: saved.lastSelectedFolder }))
+        } else {
+            appSettings.update((s) => ({ ...s, lastSelectedFolder: null }))
+        }
+    }
+
+    if (saved.lastActiveSection && validSections.includes(saved.lastActiveSection as SidebarSection)) {
+        const sec = saved.lastActiveSection as SidebarSection
+        if (sec !== 'trash') {
+            activeSection.set(sec)
+        }
+    }
+
+    if (saved.lastActiveAlbumId !== null) {
+        activeAlbumId.set(saved.lastActiveAlbumId)
+    }
+
+    folderPersistenceReady = true
+}
+
 // ── Derived stores ──
 
 // Cache timestamps so sort comparisons don't create Date objects every time.
@@ -347,7 +410,8 @@ export async function selectLibrary() {
         }
     } catch (err) {
         console.error('Failed to select library:', err)
-        await showMessageBox(String(err), { title: 'Import Error', kind: 'error' })
+        const { reportFailure } = await import('./studio')
+        reportFailure('Select photo folder', err)
     }
 }
 
@@ -369,7 +433,7 @@ export async function indexLibrary() {
     try {
         isIndexing.set(true)
         const path = get(libraryPath)
-        if (!path) throw new Error('No library path set')
+        if (!path) throw new Error('No folder path was selected')
 
         await invoke<any>('select_and_index', { path })
 
@@ -386,7 +450,8 @@ export async function indexLibrary() {
         } catch { /* ignore */ }
     } catch (err) {
         console.error('Failed to index library:', err)
-        await showMessageBox(String(err), { title: 'Indexing Error', kind: 'error' })
+        const { reportFailure } = await import('./studio')
+        reportFailure('Scan photo folder', err)
     } finally {
         isIndexing.set(false)
     }
@@ -696,9 +761,13 @@ export async function initAutoScan() {
             libraryPath.set(normalized[0].rootPath)
             await loadAllPhotos()
         }
-        // If no libraries in DB, EmptyState is shown until user imports
+        // Smart reopen: restore the exact folder/album the user was browsing before closing
+        restoreLastOpenedLocation()
     } catch (err) {
         console.error('Failed to initialize:', err)
+        restoreLastOpenedLocation()
+        const { reportFailure } = await import('./studio')
+        reportFailure('Restore photo library', err)
     }
 
     // Auto-detect performance mode (always run, even when libraries were restored!)
@@ -810,6 +879,8 @@ export async function loadAllPhotos() {
         scheduleIdleHydration()
     } catch (err) {
         console.error('Failed to load photos:', err)
+        const { reportFailure } = await import('./studio')
+        reportFailure('Load photos', err)
     }
 }
 
@@ -824,6 +895,8 @@ export async function loadTrashPhotos() {
         scheduleIdleHydration()
     } catch (err) {
         console.error('Failed to load trash:', err)
+        const { reportFailure } = await import('./studio')
+        reportFailure('Load Trash', err)
     }
 }
 

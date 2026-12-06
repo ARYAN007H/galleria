@@ -27,6 +27,7 @@ import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
+import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 
 enum class AppUpdateStatus {
@@ -50,6 +51,8 @@ data class AppUpdateUiState(
     val assetName: String? = null,
     val assetSizeBytes: Long = 0L,
     val downloadUrl: String? = null,
+    val checksumUrl: String? = null,
+    val checksumVerified: Boolean = false,
     val downloadedBytes: Long = 0L,
     val totalBytes: Long = 0L,
     val progress: Int = 0,
@@ -166,6 +169,27 @@ object UpdateVersionMath {
 
         // 3. Fallback to first release APK
         return pool.first()
+    }
+
+    /**
+     * Parses a standard `SHA256SUMS.txt` file and returns the expected lowercase 64-hex SHA-256
+     * digest matching `assetName`, or null if not listed.
+     */
+    fun parseSha256Sums(manifestText: String, assetName: String): String? {
+        val targetLeaf = assetName.substringAfterLast('/').substringAfterLast('\\').lowercase()
+        if (targetLeaf.isBlank()) return null
+        for (rawLine in manifestText.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#")) continue
+            val parts = line.split(Regex("\\s+"), limit = 2)
+            if (parts.size < 2) continue
+            val hash = parts[0].trim().lowercase()
+            val fileToken = parts[1].trim().removePrefix("*").substringAfterLast('/').substringAfterLast('\\').lowercase()
+            if (hash.length == 64 && hash.all { it in '0'..'9' || it in 'a'..'f' } && fileToken == targetLeaf) {
+                return hash
+            }
+        }
+        return null
     }
 }
 
@@ -316,6 +340,11 @@ class AppUpdateManager(
                 )
             }
             val selected = UpdateVersionMath.selectApkAsset(candidates, Build.SUPPORTED_ABIS.toList())
+            val checksumAsset = candidates.firstOrNull { asset ->
+                val lower = asset.name.lowercase()
+                (lower == "sha256sums.txt" || lower == "sha256sums" || lower.endsWith("sha256.txt")) &&
+                    UpdateVersionMath.isTrustedGithubUrl(asset.downloadUrl)
+            }
             val safeReleaseUrl = release.htmlUrl?.takeIf { UpdateVersionMath.isTrustedGithubUrl(it) }
                 ?: UpdateVersionMath.RELEASES_PAGE_URL
 
@@ -353,6 +382,8 @@ class AppUpdateManager(
                     assetName = selected?.name,
                     assetSizeBytes = selected?.size ?: 0L,
                     downloadUrl = selected?.downloadUrl,
+                    checksumUrl = checksumAsset?.downloadUrl,
+                    checksumVerified = false,
                     downloadedBytes = cachedApk?.length() ?: 0L,
                     totalBytes = selected?.size ?: 0L,
                     progress = if (cachedApk != null) 100 else 0,
@@ -461,6 +492,7 @@ class AppUpdateManager(
                 }
                 var downloaded = 0L
                 var lastEmit = 0L
+                val shaDigest = MessageDigest.getInstance("SHA-256")
 
                 if (partFile.exists()) partFile.delete()
 
@@ -474,6 +506,7 @@ class AppUpdateManager(
                             val read = input.read(buffer)
                             if (read <= 0) break
                             output.write(buffer, 0, read)
+                            shaDigest.update(buffer, 0, read)
                             downloaded += read
 
                             val now = System.currentTimeMillis()
@@ -507,6 +540,21 @@ class AppUpdateManager(
                     throw IllegalStateException("Downloaded file is not a valid Android APK package.")
                 }
 
+                // Verify SHA-256 against GitHub Release SHA256SUMS.txt when published
+                var checksumVerified = false
+                val checksumUrl = current.checksumUrl
+                if (!checksumUrl.isNullOrBlank() && UpdateVersionMath.isTrustedGithubUrl(checksumUrl)) {
+                    val actualSha = shaDigest.digest().joinToString("") { "%02x".format(it) }
+                    val expectedSha = fetchExpectedSha256(checksumUrl, assetName)
+                    if (expectedSha != null) {
+                        if (!actualSha.equals(expectedSha, ignoreCase = true)) {
+                            partFile.delete()
+                            throw SecurityException("APK SHA-256 verification failed — update aborted for your safety.")
+                        }
+                        checksumVerified = true
+                    }
+                }
+
                 if (targetFile.exists()) targetFile.delete()
                 if (!partFile.renameTo(targetFile)) {
                     partFile.copyTo(targetFile, overwrite = true)
@@ -522,6 +570,7 @@ class AppUpdateManager(
                 _state.update {
                     it.copy(
                         status = readyStatus,
+                        checksumVerified = checksumVerified,
                         downloadedBytes = targetFile.length(),
                         totalBytes = targetFile.length(),
                         progress = 100,
@@ -622,6 +671,19 @@ class AppUpdateManager(
         if (!file.isFile || file.length() < 1_000_000L) return false
         if (expectedSize > 0L && file.length() != expectedSize) return false
         return hasZipPkHeader(file)
+    }
+
+    private fun fetchExpectedSha256(checksumUrl: String, assetName: String): String? {
+        return runCatching {
+            val conn = openTrustedHttpsConnection(checksumUrl, acceptJson = false)
+            try {
+                if (conn.responseCode !in 200..299) return@runCatching null
+                val body = conn.inputStream.bufferedReader().use { it.readText().take(64 * 1024) }
+                UpdateVersionMath.parseSha256Sums(body, assetName)
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
     }
 
     private fun hasZipPkHeader(file: File): Boolean {

@@ -197,6 +197,104 @@ export function mergeLanSyncBundles(local: LanSyncBundle, incoming: LanSyncBundl
     };
 }
 
+export interface LanMediaItem {
+    filename: string;
+    sizeBytes: number;
+    modifiedAt: number;
+    sha256?: string;
+}
+
+export interface LanSyncConflict {
+    key: string;
+    filename: string;
+    local: SyncedPhotoRecord;
+    remote: SyncedPhotoRecord;
+    diffSummary: string[];
+}
+
+export type ConflictResolutionChoice = 'desktop' | 'phone' | 'both';
+
+function summarizeRecordDiff(local: SyncedPhotoRecord, remote: SyncedPhotoRecord): string[] {
+    const diffs: string[] = [];
+    if (local.rating !== remote.rating) {
+        diffs.push(`Rating: Desktop ${local.rating}★ vs Phone ${remote.rating}★`);
+    }
+    if (local.flag !== remote.flag) {
+        diffs.push(`Flag: Desktop ${local.flag} vs Phone ${remote.flag}`);
+    }
+    const localAdj = JSON.stringify(local.adjustments ?? {});
+    const remoteAdj = JSON.stringify(remote.adjustments ?? {});
+    if (localAdj !== remoteAdj) {
+        diffs.push('Develop adjustments differ');
+    }
+    return diffs;
+}
+
+/**
+ * Detect genuine conflicts where both Desktop and Phone modified the same photograph
+ * with divergent ratings, flags, or develop adjustments.
+ */
+export function detectLanSyncConflicts(
+    local: LanSyncBundle,
+    incoming: LanSyncBundle,
+): LanSyncConflict[] {
+    const conflicts: LanSyncConflict[] = [];
+    for (const [key, remoteRec] of Object.entries(incoming.records)) {
+        const localRec = local.records[key];
+        if (!localRec) continue;
+        const diffSummary = summarizeRecordDiff(localRec, remoteRec);
+        if (diffSummary.length > 0 && localRec.updatedAt > 0 && remoteRec.updatedAt > 0) {
+            conflicts.push({
+                key,
+                filename: localRec.filename || remoteRec.filename || key,
+                local: localRec,
+                remote: remoteRec,
+                diffSummary,
+            });
+        }
+    }
+    return conflicts;
+}
+
+/**
+ * Apply explicit user conflict choices ('desktop', 'phone', or 'both' virtual copy recipe)
+ * on top of a merged LAN sync bundle.
+ */
+export function applyLanSyncConflictResolutions(
+    baseMerged: LanSyncBundle,
+    conflicts: LanSyncConflict[],
+    choices: Record<string, ConflictResolutionChoice>,
+): LanSyncBundle {
+    const records: Record<string, SyncedPhotoRecord> = { ...baseMerged.records };
+    const extraRecipes: SyncedRecipeRecord[] = [...(baseMerged.customRecipes ?? [])];
+
+    for (const c of conflicts) {
+        const choice = choices[c.key] ?? 'desktop';
+        if (choice === 'desktop') {
+            records[c.key] = { ...c.local, updatedAt: Date.now() };
+        } else if (choice === 'phone') {
+            records[c.key] = { ...c.remote, updatedAt: Date.now() };
+        } else if (choice === 'both') {
+            // Keep Desktop primary record and preserve Phone's develop look as a saved recipe
+            records[c.key] = { ...c.local, updatedAt: Date.now() };
+            if (c.remote.adjustments && Object.keys(c.remote.adjustments).length > 0) {
+                extraRecipes.push({
+                    name: `${c.filename.replace(/\.[^.]+$/, '')} (Phone Copy)`,
+                    updatedAt: Date.now(),
+                    adjustments: c.remote.adjustments,
+                });
+            }
+        }
+    }
+
+    return {
+        ...baseMerged,
+        exportedAt: Date.now(),
+        records,
+        customRecipes: extraRecipes,
+    };
+}
+
 export function serializeLanSyncBundle(bundle: LanSyncBundle): string {
     return JSON.stringify(bundle, null, 2);
 }

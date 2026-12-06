@@ -46,14 +46,17 @@
     import ExportQueueDrawer from './components/ExportQueueDrawer.svelte';
     import DemoBanner from './components/DemoBanner.svelte';
     import UpdateBanner from './components/UpdateBanner.svelte';
+    import KeyboardShortcutsModal from './components/KeyboardShortcutsModal.svelte';
     import { initAutoUpdateCheck } from './lib/updater/appUpdater';
     import { syncNeuralPackStatus } from './lib/search/semanticSearch';
+    import { reportFailure } from './lib/stores/studio';
 
     /* Browser demo build only — never set in the desktop or Android shells. */
     const showDemoBanner = import.meta.env.VITE_GALLERIA_DEMO === '1';
 
     let darkroomPhoto: Photo | null = null;
     let showCommandPalette = false;
+    let showShortcutsModal = false;
     let pendingDarkroomRecipeId: string | null = null;
 
     $: activeDarkroomPhoto = darkroomPhoto ?? $selectedPhoto ?? $photos[0] ?? null;
@@ -122,6 +125,13 @@
             return;
         }
         if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+        if (e.key === '?') {
+            e.preventDefault();
+            showShortcutsModal = !showShortcutsModal;
+            return;
+        }
+        if (showShortcutsModal) return;
 
         const lower = e.key.toLowerCase();
 
@@ -195,7 +205,18 @@
             await initAutoScan();
             await Promise.all([loadTags(), loadAlbums()]);
         })();
-        return () => stopUpdateTimer();
+        const onUnhandled = (ev: PromiseRejectionEvent) => {
+            if (!ev.reason) return;
+            const msg = typeof ev.reason === 'string' ? ev.reason : ev.reason?.message ?? '';
+            if (msg && !msg.toLowerCase().includes('abort')) {
+                reportFailure('Background operation', ev.reason);
+            }
+        };
+        window.addEventListener('unhandledrejection', onUnhandled);
+        return () => {
+            stopUpdateTimer();
+            window.removeEventListener('unhandledrejection', onUnhandled);
+        };
     });
 </script>
 
@@ -299,6 +320,7 @@
 
     <BatchSyncModal />
     <ExportQueueDrawer />
+    <KeyboardShortcutsModal open={showShortcutsModal} on:close={() => (showShortcutsModal = false)} />
     <AppModalHost />
 </div>
 

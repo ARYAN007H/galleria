@@ -89,25 +89,36 @@
 
 {#if $toasts.length > 0}
     <div
-        class="pointer-events-none fixed bottom-5 right-5 z-[1150] flex flex-col gap-2"
+        class="pointer-events-none fixed bottom-5 right-5 z-[1150] flex max-w-sm flex-col gap-2"
         aria-live="polite"
     >
         {#each $toasts as toast (toast.id)}
             <div
-                class="pointer-events-auto flex items-center gap-2.5 rounded-lg border px-3.5 py-2.5 text-xs shadow-xl backdrop-blur-md"
-                style="background: var(--bg-glass-strong); border-color: var(--border-default); color: var(--text-primary);"
+                role={toast.tone === 'error' ? 'alert' : 'status'}
+                data-toast-tone={toast.tone}
+                class="pointer-events-auto flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs shadow-2xl backdrop-blur-md"
+                style="background: var(--bg-glass-strong); border-color: {toast.tone === 'error' ? 'var(--danger)' : toast.tone === 'warning' ? 'rgba(245,158,11,0.55)' : 'var(--border-default)'}; color: var(--text-primary);"
             >
-                {#if toast.tone === 'success'}
-                    <CheckCircle2 size={14} style="color: var(--success);" />
-                {:else if toast.tone === 'warning' || toast.tone === 'error'}
-                    <AlertTriangle size={14} style="color: var(--danger);" />
-                {:else}
-                    <Info size={14} style="color: var(--accent);" />
-                {/if}
-                <span class="max-w-xs leading-snug">{toast.message}</span>
+                <div class="mt-0.5 shrink-0">
+                    {#if toast.tone === 'success'}
+                        <CheckCircle2 size={14} style="color: var(--success);" />
+                    {:else if toast.tone === 'warning' || toast.tone === 'error'}
+                        <AlertTriangle size={14} style="color: var(--danger);" />
+                    {:else}
+                        <Info size={14} style="color: var(--accent);" />
+                    {/if}
+                </div>
+                <div class="min-w-0 flex-1 leading-snug">
+                    <p class="font-medium" style="color: var(--text-primary);">{toast.message}</p>
+                    {#if toast.detail}
+                        <p class="mt-0.5 text-[11px] leading-snug break-words" style="color: var(--text-secondary);">
+                            {toast.detail}
+                        </p>
+                    {/if}
+                </div>
                 <button
                     type="button"
-                    class="ml-1 opacity-60 hover:opacity-100"
+                    class="ml-1 shrink-0 opacity-60 hover:opacity-100"
                     aria-label="Dismiss notification"
                     on:click={() => dismissToast(toast.id)}
                 >

@@ -49,6 +49,8 @@ import {
     isTrustedUpdateUrl,
     selectReleaseAsset,
     formatBytes,
+    parseSha256Sums,
+    verifyExpectedSha256,
     type ReleaseAssetInfo,
 } from './updater/updaterMath';
 import {
@@ -59,8 +61,13 @@ import {
     mergeLanSyncBundles,
     serializeLanSyncBundle,
     parseLanSyncBundle,
+    detectLanSyncConflicts,
+    applyLanSyncConflictResolutions,
     type LanSyncBundle,
 } from './sync/lanSync';
+import { buildTripClusters, buildSubjectClusters, haversineKm } from './albums/smartClusters';
+import { refineMaskJointBilateral, applyShapeBokeh } from './editing/bokehAndMasks';
+import { hasSubstantiveDraftDiff } from './editor/draftRecovery';
 import { generateStaticMonographHtml } from './exhibition/monographExporter';
 import { shouldShowWindowControls } from './windowChrome';
 import type { Photo } from './stores/library';
@@ -518,3 +525,139 @@ test('Auto-updater SemVer comparison, HTTPS allowlist, and platform binary selec
     assert.equal(selectReleaseAsset(releaseAssets, 'android')?.name, 'Galleria.Expressive_0.28.0_universal.apk');
     assert.equal(formatBytes(11_846_843), '11.3 MB');
 });
+
+test('SHA-256 release checksum manifest parser & verifier enforce exact digests', () => {
+    const hashA = 'a'.repeat(64);
+    const hashB = '0123456789abcdef'.repeat(4);
+    const manifest = [
+        '# Galleria Release Checksums',
+        `${hashA}  Galleria.Expressive_0.28.0_amd64.AppImage`,
+        `${hashB} *dist/Galleria_0.28.0_universal.apk`,
+    ].join('\n');
+
+    const table = parseSha256Sums(manifest);
+    assert.equal(table['galleria.expressive_0.28.0_amd64.appimage'], hashA);
+    assert.equal(table['galleria_0.28.0_universal.apk'], hashB);
+    assert.equal(table['nonexistent.dmg'], undefined);
+
+    assert.equal(verifyExpectedSha256(manifest, 'Galleria_0.28.0_universal.apk', hashB.toUpperCase()).status, 'verified');
+    assert.equal(verifyExpectedSha256(manifest, 'Galleria_0.28.0_universal.apk', hashA).status, 'mismatch');
+    assert.equal(verifyExpectedSha256(manifest, 'missing.dmg', hashB).status, 'missing');
+});
+
+test('Offline Trips & Subjects smart clustering groups GPS trips and subject scenes', () => {
+    assert.ok(haversineKm(35.6762, 139.6503, 35.6895, 139.6917) < 10);
+    assert.ok(haversineKm(35.6762, 139.6503, 48.8566, 2.3522) > 9000);
+
+    const photos: Photo[] = [
+        makePhoto(1, { filename: 'kyoto_portrait_01.jpg', folderRel: 'Japan Trip', takenAt: '2025-10-01T09:00:00Z', gpsLat: 35.0116, gpsLon: 135.7681 }),
+        makePhoto(2, { filename: 'kyoto_portrait_02.jpg', folderRel: 'Japan Trip', takenAt: '2025-10-02T11:00:00Z', gpsLat: 35.0210, gpsLon: 135.7550 }),
+        makePhoto(3, { filename: 'kyoto_temple_03.jpg', folderRel: 'Japan Trip', takenAt: '2025-10-03T15:00:00Z', gpsLat: 35.0040, gpsLon: 135.7780 }),
+        makePhoto(4, { filename: 'paris_fox_01.jpg', folderRel: 'Europe', takenAt: '2025-11-15T14:00:00Z', gpsLat: 48.8566, gpsLon: 2.3522 }),
+        makePhoto(5, { filename: 'paris_deer_02.jpg', folderRel: 'Europe', takenAt: '2025-11-16T16:00:00Z', gpsLat: 48.8606, gpsLon: 2.3376 }),
+    ];
+
+    const trips = buildTripClusters(photos);
+    assert.equal(trips.length, 2);
+    assert.equal(trips[0].photoIds.length + trips[1].photoIds.length, 5);
+
+    const subjects = buildSubjectClusters(photos);
+    const people = subjects.find((s) => s.id === 'subject-people');
+    const pets = subjects.find((s) => s.id === 'subject-pets');
+    assert.ok(people && people.photoIds.length >= 2);
+    assert.ok(pets && pets.photoIds.length >= 2);
+});
+
+test('Interactive LAN Sync conflict detection & per-photo resolution choices work accurately', () => {
+    const local: LanSyncBundle = {
+        schema: 'galleria-lan-sync-v1',
+        peerId: 'desk',
+        deviceName: 'Desktop',
+        exportedAt: 2000,
+        records: {
+            'shot.jpg': { filename: 'shot.jpg', rating: 4, flag: 'pick', updatedAt: 1500, adjustments: { exposure: 0.5 } },
+            'clean.jpg': { filename: 'clean.jpg', rating: 3, flag: 'none', updatedAt: 1200 },
+        },
+        smartAlbums: [],
+        customRecipes: [],
+    };
+    const remote: LanSyncBundle = {
+        schema: 'galleria-lan-sync-v1',
+        peerId: 'phone',
+        deviceName: 'Pixel',
+        exportedAt: 2500,
+        records: {
+            'shot.jpg': { filename: 'shot.jpg', rating: 5, flag: 'pick', updatedAt: 2200, adjustments: { exposure: -0.3 } },
+            'clean.jpg': { filename: 'clean.jpg', rating: 3, flag: 'none', updatedAt: 1200 },
+        },
+        smartAlbums: [],
+        customRecipes: [],
+    };
+
+    const conflicts = detectLanSyncConflicts(local, remote);
+    assert.equal(conflicts.length, 1);
+    assert.equal(conflicts[0].filename, 'shot.jpg');
+
+    const baseMerged = mergeLanSyncBundles(local, remote).merged;
+    const keptDesktop = applyLanSyncConflictResolutions(baseMerged, conflicts, { 'shot.jpg': 'desktop' });
+    assert.equal(keptDesktop.records['shot.jpg'].rating, 4);
+    assert.equal(keptDesktop.records['shot.jpg'].adjustments?.exposure, 0.5);
+
+    const keptBoth = applyLanSyncConflictResolutions(baseMerged, conflicts, { 'shot.jpg': 'both' });
+    assert.equal(keptBoth.records['shot.jpg'].rating, 4);
+    assert.ok(keptBoth.customRecipes?.some((r) => r.name === 'shot (Phone Copy)'));
+});
+
+test('Occlusion-weighted halo-free bokeh suppresses foreground color bleed into background', () => {
+    const w = 16;
+    const h = 16;
+    const data = new Uint8ClampedArray(w * h * 4);
+    const luma = new Float32Array(w * h);
+    const mask = new Float32Array(w * h);
+    // Left half = bright red foreground subject (mask=1), Right half = dark blue background (mask=0)
+    for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+            const idx = (y * w + x) * 4;
+            const isSubject = x < 8;
+            data[idx] = isSubject ? 250 : 10;
+            data[idx + 1] = isSubject ? 20 : 20;
+            data[idx + 2] = isSubject ? 20 : 210;
+            data[idx + 3] = 255;
+            luma[y * w + x] = (0.2126 * data[idx] + 0.7152 * data[idx + 1] + 0.0722 * data[idx + 2]) / 255;
+            mask[y * w + x] = isSubject ? 1 : 0;
+        }
+    }
+
+    const refined = refineMaskJointBilateral(mask, luma, w, h, 2, 0.14);
+    assert.ok(refined[8 * w + 3] > 0.9, 'interior subject mask stays sharp');
+    assert.ok(refined[8 * w + 12] < 0.1, 'interior background mask stays low');
+
+    applyShapeBokeh(data, w, h, {
+        amount: 85,
+        focalRange: 25,
+        bokehBoost: 20,
+        bokehShape: 'circle',
+        focusX: 0.25,
+        focusY: 0.5,
+        autoSubjectFocus: true,
+        visualizeDepth: false,
+        subjectMap: { width: w, height: h, data: refined },
+    });
+
+    // Pixel just across the boundary into the background (x=9, y=8) should NOT get heavy red subject bleed
+    const boundaryIdx = (8 * w + 9) * 4;
+    assert.ok(data[boundaryIdx] < 95, `Expected halo-free low red bleed on background boundary, got R=${data[boundaryIdx]}`);
+    assert.ok(data[boundaryIdx + 2] > 130, `Expected background blue preserved at boundary, got B=${data[boundaryIdx + 2]}`);
+    // Subject interior (x=3, y=8) must remain crisp red
+    const subjectIdx = (8 * w + 3) * 4;
+    assert.ok(data[subjectIdx] >= 240, `Expected foreground subject crisp red, got R=${data[subjectIdx]}`);
+});
+
+test('Darkroom draft recovery detects substantive adjustment diffs cleanly', () => {
+    assert.equal(hasSubstantiveDraftDiff(defaultAdjustments, { ...defaultAdjustments }), false);
+    assert.equal(
+        hasSubstantiveDraftDiff({ ...defaultAdjustments, exposure: 0.65 }, defaultAdjustments),
+        true,
+    );
+});
+

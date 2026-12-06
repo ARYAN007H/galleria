@@ -716,4 +716,5 @@ private fun filterDisplayName(filter: LibraryFilter): String = when (filter) {
     LibraryFilter.Edited -> "Edited"
     is LibraryFilter.Bucket -> filter.name
     is LibraryFilter.CustomAlbum -> filter.name
+    is LibraryFilter.SmartCluster -> filter.name
 }

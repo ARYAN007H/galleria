@@ -73,10 +73,11 @@
     let imgFailed = false;
     let fullImgLoaded = false;
 
-    // 100%/200% Loupe Zoom & Pan + Focus-Peaking + Auto-Advance Culling
+    // 100%/200% Loupe Zoom & Pan + Touch/Trackpad Gestures + Focus-Peaking + Auto-Advance Culling
     let loupe: LoupeState = { zoom: 1, panX: 0, panY: 0 };
     let panning = false;
     let panStart = { x: 0, y: 0, panX: 0, panY: 0 };
+    let gestureSwipeStart: { x: number; y: number; time: number } | null = null;
     let focusPeakingEnabled = false;
     let autoAdvanceCulling = false;
     let focusSharpPercent = 0;
@@ -215,8 +216,21 @@
         toggleDetailLoupe(cx, cy);
     }
 
+    function handleStageWheel(e: WheelEvent) {
+        if (!e.ctrlKey && !e.metaKey) return;
+        e.preventDefault();
+        const factor = e.deltaY < 0 ? 1.15 : 0.87;
+        const nextZoom = Math.max(1, Math.min(4, Number((loupe.zoom * factor).toFixed(2))));
+        loupe = computeLoupeZoom(loupe, nextZoom < 1.05 ? 1 : nextZoom, 0.5, 0.5);
+    }
+
     function handleStagePointerDown(e: PointerEvent) {
-        if (loupe.zoom <= 1.01) return;
+        if (loupe.zoom <= 1.01) {
+            if (e.button === 0) {
+                gestureSwipeStart = { x: e.clientX, y: e.clientY, time: Date.now() };
+            }
+            return;
+        }
         panning = true;
         panStart = { x: e.clientX, y: e.clientY, panX: loupe.panX, panY: loupe.panY };
     }
@@ -229,7 +243,21 @@
         loupe = { ...loupe, ...clampLoupePan(loupe.zoom, panStart.panX + dx, panStart.panY + dy) };
     }
 
-    function handleWindowPointerUp() {
+    function handleWindowPointerUp(e?: PointerEvent) {
+        if (gestureSwipeStart && e && loupe.zoom <= 1.01) {
+            const dx = e.clientX - gestureSwipeStart.x;
+            const dy = e.clientY - gestureSwipeStart.y;
+            const dt = Date.now() - gestureSwipeStart.time;
+            if (dt < 450) {
+                if (dy > 95 && Math.abs(dy) > Math.abs(dx) * 1.5) {
+                    dispatch('close');
+                } else if (Math.abs(dx) > 72 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+                    if (dx < 0) next();
+                    else prev();
+                }
+            }
+        }
+        gestureSwipeStart = null;
         panning = false;
     }
 
@@ -541,6 +569,7 @@
                                 }}
                                 on:dblclick={handleStageDblClick}
                                 on:pointerdown={handleStagePointerDown}
+                                on:wheel={handleStageWheel}
                                 class="max-h-[calc(100vh-110px)] max-w-full select-none rounded-xl object-contain shadow-2xl transition-[transform,opacity] duration-150 ease-out"
                                 style="opacity: {fullImgLoaded || !thumbFallbackSrc ? 1 : 0.01}; transform: scale({loupe.zoom}) translate({loupe.panX * 100}%, {loupe.panY * 100}%); cursor: {loupe.zoom > 1.01 ? (panning ? 'grabbing' : 'grab') : 'zoom-in'};"
                             />
