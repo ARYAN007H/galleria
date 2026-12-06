@@ -7,6 +7,7 @@
         albums,
         activeAlbumId,
         clearActiveAlbum,
+        activeClusterFilter,
         isIndexing,
         searchQuery,
         appSettings,
@@ -284,17 +285,39 @@
                   );
               });
 
-    $: burstStacks = stackBursts ? buildBurstStacks(baseVisiblePhotos, 8, expandedBurstIds) : [];
+    $: burstStacks = stackBursts
+        ? buildBurstStacks(baseVisiblePhotos, 8, expandedBurstIds, {
+              ratings: $photoRatings,
+              flags: $photoFlags,
+          })
+        : [];
     $: visiblePhotos = stackBursts ? burstStacks.map((s) => s.cover) : baseVisiblePhotos;
+    $: burstInfoByPhotoId = stackBursts
+        ? new Map(
+              burstStacks
+                  .filter((s) => s.members.length > 1)
+                  .map((s) => [s.cover.id, { stackId: s.stackId, count: s.members.length, expanded: expandedBurstIds.has(s.stackId) }]),
+          )
+        : new Map<number, { stackId: string; count: number; expanded: boolean }>();
     $: collapsedBurstCount = stackBursts ? Math.max(0, baseVisiblePhotos.length - visiblePhotos.length) : 0;
+
+    function toggleBurstStack(stackId: string) {
+        const next = new Set(expandedBurstIds);
+        if (next.has(stackId)) next.delete(stackId);
+        else next.add(stackId);
+        expandedBurstIds = next;
+    }
 
     $: activeAlbumObj = $activeAlbumId !== null ? $albums.find((a) => a.id === $activeAlbumId) ?? null : null;
     $: selectedCount = $selectedPhotoIds.size;
     $: hasActiveFilter =
         activeAlbumObj !== null ||
         activeSmartAlbum !== null ||
+        $activeClusterFilter !== null ||
         selectedCategory !== null ||
         $filters.selectedFolder !== null ||
+        $filters.selectedYear !== null ||
+        $filters.selectedMonth !== null ||
         $cullFilter !== 'all' ||
         $searchQuery.trim().length > 0 ||
         exifActive ||
@@ -519,7 +542,8 @@
         stackBursts = false;
         expandedBurstIds = new Set();
         clearActiveAlbum();
-        filters.update((f) => ({ ...f, selectedFolder: null }));
+        activeClusterFilter.set(null);
+        filters.update((f) => ({ ...f, selectedFolder: null, selectedYear: null, selectedMonth: null }));
         exifFilter = { ...defaultExifFilter };
         cullFilter.set('all');
         searchQuery.set('');
@@ -543,7 +567,6 @@
         <!-- Minimal, Quiet Top Title Row -->
         <!-- svelte-ignore a11y-no-static-element-interactions -->
         <header
-            data-tauri-drag-region
             on:mousedown={startDragAppWindow}
             class="mb-5 flex flex-wrap items-center justify-between gap-3 sm:mb-6"
         >
@@ -552,7 +575,7 @@
                     class="truncate text-[24px] font-semibold tracking-[-0.03em] leading-none sm:text-[28px]"
                     style="color: var(--text-primary);"
                 >
-                    {activeSmartAlbum?.name || activeAlbumObj?.name || selectedCategory || $filters.selectedFolder || 'Photos'}
+                    {$activeClusterFilter?.title || activeSmartAlbum?.name || activeAlbumObj?.name || selectedCategory || $filters.selectedFolder || ($filters.selectedYear !== null ? ($filters.selectedMonth !== null ? `${new Date($filters.selectedYear, $filters.selectedMonth, 1).toLocaleString('en-US', { month: 'long' })} ${$filters.selectedYear}` : String($filters.selectedYear)) : 'Photos')}
                 </h1>
                     <span class="shrink-0 text-sm font-medium tabular-nums" style="color: var(--text-tertiary);">
                         {visiblePhotos.length}{#if collapsedBurstCount > 0} · {collapsedBurstCount} stacked{/if}
@@ -1078,6 +1101,21 @@
                                     </span>
                                 {/if}
 
+                                {#if stackBursts}
+                                    {@const bInfo = burstInfoByPhotoId.get(photo.id)}
+                                    {#if bInfo}
+                                        <button
+                                            type="button"
+                                            data-burst-stack-toggle={bInfo.stackId}
+                                            class="absolute left-3 bottom-3 z-10 flex items-center gap-1 rounded-full bg-black/80 px-2.5 py-1 font-mono-tech text-[10px] font-semibold text-white shadow hover:bg-black"
+                                            title={bInfo.expanded ? 'Collapse burst stack' : 'Expand burst stack'}
+                                            on:click|stopPropagation={() => toggleBurstStack(bInfo.stackId)}
+                                        >
+                                            <span>{bInfo.count} shots · {bInfo.expanded ? 'Collapse' : 'Expand'}</span>
+                                        </button>
+                                    {/if}
+                                {/if}
+
                                 <!-- Top-left Select Circle (zero backdrop-blur for 120fps WebKitGTK) -->
                                 <button
                                     type="button"
@@ -1179,6 +1217,21 @@
                             <span class="pointer-events-none absolute left-3 bottom-3 flex items-center gap-1 rounded-full bg-black/75 px-2.5 py-1 text-[10px] font-semibold text-white">
                                 <Play size={10} fill="currentColor" /> Video
                             </span>
+                        {/if}
+
+                        {#if stackBursts}
+                            {@const bInfo = burstInfoByPhotoId.get(photo.id)}
+                            {#if bInfo}
+                                <button
+                                    type="button"
+                                    data-burst-stack-toggle={bInfo.stackId}
+                                    class="absolute left-3 bottom-3 z-10 flex items-center gap-1 rounded-full bg-black/80 px-2.5 py-1 font-mono-tech text-[10px] font-semibold text-white shadow hover:bg-black"
+                                    title={bInfo.expanded ? 'Collapse burst stack' : 'Expand burst stack'}
+                                    on:click|stopPropagation={() => toggleBurstStack(bInfo.stackId)}
+                                >
+                                    <span>{bInfo.count} shots · {bInfo.expanded ? 'Collapse' : 'Expand'}</span>
+                                </button>
+                            {/if}
                         {/if}
 
                         <!-- Top-left Select Circle -->

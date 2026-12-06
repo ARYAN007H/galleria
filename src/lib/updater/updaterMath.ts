@@ -58,12 +58,17 @@ export function isTrustedUpdateUrl(rawUrl: string): boolean {
         const u = new URL(rawUrl);
         if (u.protocol !== 'https:') return false;
         const h = u.hostname.toLowerCase();
+        const path = u.pathname.toLowerCase();
+        if (h === 'github.com') {
+            return path.startsWith('/aryan007h/galleria/');
+        }
+        if (h === 'api.github.com') {
+            return path.startsWith('/repos/aryan007h/galleria/');
+        }
         return (
-            h === 'github.com' ||
-            h === 'api.github.com' ||
             h === 'objects.githubusercontent.com' ||
             h === 'release-assets.githubusercontent.com' ||
-            h.endsWith('.githubusercontent.com')
+            h === 'github-releases.githubusercontent.com'
         );
     } catch {
         return false;

@@ -23,7 +23,6 @@
     <!-- Seamless, borderless top horizontal drag strip using the existing upper breathing space -->
     <!-- svelte-ignore a11y-no-static-element-interactions -->
     <div
-        data-tauri-drag-region
         data-frameless-drag-bar
         on:mousedown={startDragAppWindow}
         class="flex h-[26px] w-full shrink-0 select-none items-center pt-1 {paddingClass}"
@@ -31,7 +30,6 @@
     >
         <WindowControls {tone} showDivider={false} />
         <div
-            data-tauri-drag-region
             class="h-full flex-1"
             aria-hidden="true"
         />

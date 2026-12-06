@@ -2,7 +2,7 @@
 // Pure TypeScript sRGB -> Display P3 / Adobe RGB conversion + uncompressed 16-bit RGB TIFF encoder.
 
 export type ExportColorSpace = 'srgb' | 'display-p3' | 'adobe-rgb';
-export type ExportFileFormat = 'jpeg' | 'png' | 'tiff16';
+export type ExportFileFormat = 'jpeg' | 'png' | 'webp' | 'avif' | 'tiff16';
 
 export interface ExportSpec {
     format: ExportFileFormat;
@@ -102,6 +102,34 @@ export function rgba8ToRgb16(
 }
 
 /**
+ * Convert an 8-bit sRGB RGBA buffer into target color space RGB (in a fresh Uint8ClampedArray).
+ */
+export function convertRgba8ToColorSpace(
+    rgba: Uint8ClampedArray,
+    space: ExportColorSpace
+): Uint8ClampedArray<ArrayBuffer> {
+    const out = new Uint8ClampedArray(new ArrayBuffer(rgba.length));
+    if (space === 'srgb') {
+        out.set(rgba);
+        return out;
+    }
+    const inv255 = 1 / 255;
+    for (let i = 0; i < rgba.length; i += 4) {
+        const [r, g, b] = convertSrgbTripletToColorSpace(
+            rgba[i] * inv255,
+            rgba[i + 1] * inv255,
+            rgba[i + 2] * inv255,
+            space
+        );
+        out[i] = Math.round(r * 255);
+        out[i + 1] = Math.round(g * 255);
+        out[i + 2] = Math.round(b * 255);
+        out[i + 3] = rgba[i + 3];
+    }
+    return out;
+}
+
+/**
  * Encode an uncompressed baseline 16-bit-per-channel RGB TIFF (Little Endian `II*`)
  * with embedded Software & ColorSpace description tags. Readable by Photoshop, Lightroom,
  * Preview, GIMP, and darktable with zero external dependencies.
@@ -122,8 +150,8 @@ export function encodeTiff16(
     const softwareStr = `Galleria Expressive (${COLOR_SPACE_LABELS[colorSpace].label})\0`;
     const softwareBytes = new TextEncoder().encode(softwareStr);
 
-    // 11 IFD entries
-    const entryCount = 11;
+    // 12 IFD entries (including Tag 305 Software)
+    const entryCount = 12;
     const headerSize = 8;
     const ifdOffset = headerSize;
     const ifdSize = 2 + entryCount * 12 + 4;
@@ -177,6 +205,7 @@ export function encodeTiff16(
     writeEntry(279, 4, 1, pixelByteLength);             // StripByteCounts
     writeEntry(282, 5, 1, xResOffset);                  // XResolution (RATIONAL)
     writeEntry(283, 5, 1, yResOffset);                  // YResolution (RATIONAL)
+    writeEntry(305, 2, softwareBytes.length, softwareOffset); // Software (ASCII, NUL-terminated)
 
     // Next IFD offset = 0
     view.setUint32(pos, 0, true);

@@ -28,15 +28,25 @@ function escapeHtml(text: string): string {
         .replace(/'/g, '&#39;');
 }
 
-function sanitizeImageSrc(src: string): string {
+export function sanitizeImageSrc(src: string): string {
+    const trimmed = src.trim();
+    const lower = trimmed.toLowerCase();
+    // Explicitly block SVG data URIs (script-capable) and protocol-relative URLs
+    if (lower.startsWith('data:image/svg') || trimmed.startsWith('//')) {
+        return '';
+    }
     if (
-        src.startsWith('data:image/') ||
-        src.startsWith('https://') ||
-        src.startsWith('http://') ||
-        src.startsWith('./') ||
-        src.startsWith('/')
+        lower.startsWith('data:image/jpeg;') ||
+        lower.startsWith('data:image/png;') ||
+        lower.startsWith('data:image/webp;') ||
+        lower.startsWith('data:image/avif;') ||
+        lower.startsWith('data:image/gif;') ||
+        lower.startsWith('https://') ||
+        lower.startsWith('http://') ||
+        trimmed.startsWith('./') ||
+        (trimmed.startsWith('/') && !trimmed.startsWith('//'))
     ) {
-        return escapeHtml(src);
+        return escapeHtml(trimmed);
     }
     return '';
 }
@@ -135,7 +145,10 @@ ${platesHtml}
       document.getElementById('prevBtn').addEventListener('click', function () { show(idx - 1); });
       document.getElementById('nextBtn').addEventListener('click', function () { show(idx + 1); });
       window.addEventListener('keydown', function (e) {
-        if (e.key === 'ArrowRight' || e.key === ' ') show(idx + 1);
+        if (e.key === 'ArrowRight' || e.key === ' ') {
+          if (e.key === ' ') e.preventDefault();
+          show(idx + 1);
+        }
         if (e.key === 'ArrowLeft') show(idx - 1);
       });
     })();

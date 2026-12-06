@@ -3,7 +3,8 @@
 // paged loader with idle-time hydration and the in-memory cap.
 
 import { writable, derived, get } from 'svelte/store'
-import { invokeCommand as invoke, pickDirectory, showMessageBox } from './ipc'
+import { invokeCommand as invoke, pickDirectory, pickMediaFiles, showMessageBox } from './ipc'
+import { isTauri } from '../tauriMock'
 import { appSettings, type ExpressiveTier } from './settings'
 import { scoreSemanticPhotoMatch } from '../search/semanticSearch'
 
@@ -77,6 +78,7 @@ export const sourceDirectories = writable<SourceDirectory[]>([])
 export const activeSource = writable<string | null>(null) // null = all sources
 export const activeAlbumId = writable<number | null>(null)
 export const albumPhotoMap = writable<Record<number, number[]>>({})
+export const activeClusterFilter = writable<{ title: string; photoIds: number[] } | null>(null)
 export const totalPhotoCount = writable<number>(0)
 
 export const sortBy = writable<SortBy>('date-desc')
@@ -167,9 +169,15 @@ function getTimestamp(photo: Photo): number {
 }
 
 export const filteredPhotos = derived(
-    [photos, filters, searchQuery, sortBy, activeSection, activeSource, activeAlbumId, albumPhotoMap, sourceDirectories],
-    ([$photos, $filters, $searchQuery, $sortBy, $activeSection, $activeSource, $activeAlbumId, $albumPhotoMap, $sourceDirectories]) => {
+    [photos, filters, searchQuery, sortBy, activeSection, activeSource, activeAlbumId, albumPhotoMap, sourceDirectories, activeClusterFilter],
+    ([$photos, $filters, $searchQuery, $sortBy, $activeSection, $activeSource, $activeAlbumId, $albumPhotoMap, $sourceDirectories, $activeClusterFilter]) => {
         let filtered = $photos
+
+        // Smart Cluster filter (exact photoIds membership)
+        if ($activeClusterFilter && $activeClusterFilter.photoIds.length > 0) {
+            const clusterIds = new Set($activeClusterFilter.photoIds)
+            filtered = filtered.filter(p => clusterIds.has(p.id))
+        }
 
         // Non-destructive album filter (preserves local & cloud imported photos in store)
         if ($activeAlbumId !== null) {
@@ -412,6 +420,51 @@ export async function selectLibrary() {
         console.error('Failed to select library:', err)
         const { reportFailure } = await import('./studio')
         reportFailure('Select photo folder', err)
+    }
+}
+
+/**
+ * Native desktop multi-file picker that indexes the parent folder(s) of picked photos
+ * directly into SQLite so imports survive restarts (instead of ephemeral blob: URLs).
+ */
+export async function importNativePhotoFiles(): Promise<{ importedCount: number; folderCount: number }> {
+    try {
+        const selectedPaths = await pickMediaFiles('Select Photos or Videos to Add')
+        if (!selectedPaths || selectedPaths.length === 0) {
+            return { importedCount: 0, folderCount: 0 }
+        }
+        const parentDirs = new Set<string>()
+        for (const p of selectedPaths) {
+            const normalized = p.replace(/[\\/]+$/, '')
+            const lastSep = Math.max(normalized.lastIndexOf('/'), normalized.lastIndexOf('\\'))
+            if (lastSep > 0) {
+                parentDirs.add(normalized.slice(0, lastSep))
+            }
+        }
+        if (parentDirs.size === 0) {
+            return { importedCount: 0, folderCount: 0 }
+        }
+        isIndexing.set(true)
+        for (const dir of parentDirs) {
+            libraryPath.set(dir)
+            await invoke<any>('select_and_index', { path: dir })
+        }
+        await loadAllPhotos()
+        try {
+            const libs = await invoke<any[]>('get_libraries')
+            if (libs) {
+                const localDirs = get(sourceDirectories).filter((d) => d.rootPath.startsWith('local://'))
+                sourceDirectories.set([...localDirs, ...normalizeLibraries(libs)])
+            }
+        } catch { /* ignore */ }
+        return { importedCount: selectedPaths.length, folderCount: parentDirs.size }
+    } catch (err) {
+        console.error('Failed to import native photo files:', err)
+        const { reportFailure } = await import('./studio')
+        reportFailure('Add photos to library', err)
+        return { importedCount: 0, folderCount: 0 }
+    } finally {
+        isIndexing.set(false)
     }
 }
 
@@ -753,7 +806,20 @@ export async function initAutoScan() {
     try {
         // Restore session from persisted DB — initializes Rust AppState.db + library_roots
         // This is instant: no filesystem scanning, just opens the SQLite file
-        const libraries = await invoke<any[]>('restore_session').catch(() => [])
+        let libraries = await invoke<any[]>('restore_session').catch(() => [])
+
+        // Fresh desktop install: auto-scan standard Pictures/Photos folders so users don't land on an empty grid
+        if (isTauri && (!libraries || libraries.length === 0)) {
+            try {
+                isIndexing.set(true)
+                await invoke<any>('scan_default_directories')
+                libraries = await invoke<any[]>('get_libraries').catch(() => [])
+            } catch (scanErr) {
+                console.warn('Default directory auto-scan skipped:', scanErr)
+            } finally {
+                isIndexing.set(false)
+            }
+        }
 
         if (libraries && libraries.length > 0) {
             const normalized = normalizeLibraries(libraries)

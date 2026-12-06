@@ -13,6 +13,7 @@
         type Photo,
     } from '../lib/store';
     import { getCuratedRecord } from '../lib/tauriMock';
+    import { formatPhotoExif } from '../lib/virtualGrid';
     import { X, Star, Flag, Slash, SlidersHorizontal, Frame, ZoomIn, ZoomOut } from 'lucide-svelte';
 
     const dispatch = createEventDispatcher<{
@@ -49,7 +50,7 @@
 
     function moveSyncedPan(e: PointerEvent) {
         if (!draggingPan) return;
-        const limit = 28;
+        const limit = Math.max(0, ((syncedZoom - 1) / (2 * syncedZoom)) * 100);
         panX = Math.max(-limit, Math.min(limit, panStart.px + (e.clientX - panStart.x) * 0.14));
         panY = Math.max(-limit, Math.min(limit, panStart.py + (e.clientY - panStart.y) * 0.14));
     }
@@ -65,6 +66,13 @@
         showSurveyCompare.set(false);
     }
 
+    function handleKeydown(e: KeyboardEvent) {
+        if ($showSurveyCompare && e.key === 'Escape') {
+            e.preventDefault();
+            close();
+        }
+    }
+
     function removeFromSurvey(id: number) {
         surveyPhotoIds.update((ids) => ids.filter((x) => x !== id));
     }
@@ -74,7 +82,7 @@
     }
 </script>
 
-<svelte:window on:pointermove={moveSyncedPan} on:pointerup={endSyncedPan} />
+<svelte:window on:pointermove={moveSyncedPan} on:pointerup={endSyncedPan} on:keydown={handleKeydown} />
 
 {#if $showSurveyCompare}
     <div
@@ -127,6 +135,7 @@
         >
             {#each comparedPhotos as photo (photo.id)}
                 {@const rec = getCuratedRecord(photo.id)}
+                {@const exif = formatPhotoExif(photo, rec)}
                 {@const rating = $photoRatings[photo.id] ?? 0}
                 {@const flag = $photoFlags[photo.id] ?? 'none'}
                 <div
@@ -168,7 +177,7 @@
                                 {rec?.title || photo.filename}
                             </p>
                             <p class="font-mono-tech mt-0.5 truncate text-[11px]" style="color: var(--text-secondary);">
-                                {rec ? `${rec.camera} · ${rec.focalLength} · ${rec.aperture} · ${rec.shutterSpeed} · ISO ${rec.iso}` : `${photo.width}×${photo.height}`}
+                                {exif.subtitle || (photo.width && photo.height ? `${photo.width}×${photo.height}` : photo.filename)}
                             </p>
                         </div>
 

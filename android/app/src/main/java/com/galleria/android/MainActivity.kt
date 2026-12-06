@@ -858,6 +858,8 @@ private fun GalleriaRoot(
             },
             onSyncPairedPeer = viewModel::syncWithPairedPeer,
             onRediscoverLanPeer = viewModel::rediscoverPairedPeer,
+            onConfirmDiscoveredPeer = viewModel::confirmDiscoveredLanPeer,
+            onDismissDiscoveredPeer = viewModel::dismissDiscoveredLanPeer,
             onUploadPhotosOverLan = { viewModel.uploadRecentPhotosOverLan(10) },
             onResolveLanConflict = viewModel::resolveLanConflict,
             onDisconnectLanPeer = viewModel::disconnectLanPeer,

@@ -36,6 +36,7 @@ export interface ThumbQueueOptions {
     maxConcurrency?: number;
     cache: LRUCache<string, string>;
     fetcher: (photoPath: string) => Promise<string>;
+    onCancel?: (photoPath: string) => void;
 }
 
 interface PendingJob {
@@ -172,6 +173,7 @@ export function createThumbQueue(opts: ThumbQueueOptions) {
                     queuedByPath.delete(photoPath);
                     const idx = stack.indexOf(trackedJob);
                     if (idx >= 0) stack.splice(idx, 1);
+                    opts.onCancel?.(photoPath);
                 }
             },
         };
@@ -272,6 +274,16 @@ function enqueueBatchedFetch(sourcePath: string): Promise<string> {
     });
 }
 
+function cancelBatchedFetch(sourcePath: string) {
+    if (pendingBatch.length === 0) return;
+    for (let i = pendingBatch.length - 1; i >= 0; i--) {
+        if (pendingBatch[i].sourcePath === sourcePath) {
+            const [removed] = pendingBatch.splice(i, 1);
+            removed.resolve('');
+        }
+    }
+}
+
 /**
  * Synchronously return a cached thumbnail URL (or direct browser URL) without triggering IPC.
  * Used for instant frame-0 placeholders in DetailView, Darkroom, Atelier, Boards, and Exhibition.
@@ -297,6 +309,7 @@ export function requestThumbnail(photoPath: string): ThumbHandle {
             maxConcurrency: 16,
             cache: thumbnailLRU,
             fetcher: (sourcePath: string) => enqueueBatchedFetch(sourcePath),
+            onCancel: (sourcePath: string) => cancelBatchedFetch(sourcePath),
         });
     }
 

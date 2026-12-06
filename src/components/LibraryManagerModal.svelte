@@ -11,6 +11,7 @@
         selectedPhotoIds,
         isIndexing,
         selectLibrary,
+        importNativePhotoFiles,
         importLocalFiles,
         importArchiveZip,
         removeLocalSourceFolder,
@@ -24,6 +25,7 @@
         removeFromAlbum,
         selectAlbum,
         clearActiveAlbum,
+        activeClusterFilter,
         convertFileSource,
         searchPhotos,
         pushToast,
@@ -129,14 +131,14 @@
           })
         : $photos;
     $: visibleManagePhotos = filteredManagePhotos.slice(0, albumPickerLimit);
-    $: tripClusters = buildTripClusters($photos);
-    $: subjectClusters = buildSubjectClusters($photos);
+    $: tripClusters = $showLibraryManager ? buildTripClusters($photos) : [];
+    $: subjectClusters = $showLibraryManager ? buildSubjectClusters($photos) : [];
 
     function openSmartCluster(cluster: SmartCluster) {
         clearActiveAlbum();
-        if (cluster.queryHint) {
-            searchPhotos(cluster.queryHint);
-        }
+        searchPhotos('');
+        filters.update((f) => ({ ...f, selectedFolder: null, selectedYear: null, selectedMonth: null }));
+        activeClusterFilter.set({ title: cluster.title, photoIds: cluster.photoIds });
         pushToast(`Opened "${cluster.title}" (${cluster.count} frames)`, 'info');
         close();
     }
@@ -176,7 +178,17 @@
         folderInputEl?.click();
     }
 
-    function triggerFilePicker() {
+    async function triggerFilePicker() {
+        if (isTauri) {
+            const res = await importNativePhotoFiles();
+            if (res.importedCount > 0) {
+                pushToast(
+                    `Indexed ${res.folderCount} folder${res.folderCount === 1 ? '' : 's'} containing your selected photos`,
+                    'success',
+                );
+            }
+            return;
+        }
         fileInputEl?.click();
     }
 
@@ -649,6 +661,11 @@
                     <p class="mx-auto mt-1 max-w-md text-xs" style="color: var(--text-secondary);">
                         Files stay private on your device. Every import is verified by magic bytes before entering your library.
                     </p>
+                    {#if isTauri}
+                        <p class="mx-auto mt-1 max-w-md text-[11px]" style="color: var(--text-tertiary);">
+                            Tip: Native folder dialogs hide individual images — select a folder and click Open, or use Add Photos to pick files directly.
+                        </p>
+                    {/if}
 
                     <div class="mt-4 flex flex-wrap items-center justify-center gap-2">
                         <button

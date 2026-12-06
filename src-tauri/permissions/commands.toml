@@ -29,6 +29,11 @@ description = "Get thumbnail path"
 commands.allow = ["get_thumbnail_path"]
 
 [[permission]]
+identifier = "get-thumbnail-paths-batch"
+description = "Get batched thumbnail paths for virtualized grids"
+commands.allow = ["get_thumbnail_paths_batch"]
+
+[[permission]]
 identifier = "get-index-progress"
 description = "Get index progress"
 commands.allow = ["get_index_progress"]
@@ -40,17 +45,17 @@ commands.allow = ["get_current_library_path"]
 
 [[permission]]
 identifier = "scan-default-directories"
-description = "Scan default directories"
+description = "Scan default picture directories"
 commands.allow = ["scan_default_directories"]
 
 [[permission]]
 identifier = "get-all-photos"
-description = "Get all photos"
+description = "Get all photos (paged)"
 commands.allow = ["get_all_photos"]
 
 [[permission]]
 identifier = "get-libraries"
-description = "Get libraries"
+description = "List libraries"
 commands.allow = ["get_libraries"]
 
 [[permission]]
@@ -150,22 +155,22 @@ commands.allow = ["get_album_photos"]
 
 [[permission]]
 identifier = "add-library-path"
-description = "Add library path"
+description = "Add a library root"
 commands.allow = ["add_library_path"]
 
 [[permission]]
 identifier = "remove-library-path"
-description = "Remove library path"
+description = "Remove a library root"
 commands.allow = ["remove_library_path"]
 
 [[permission]]
 identifier = "get-library-paths"
-description = "Get library paths"
+description = "List library roots"
 commands.allow = ["get_library_paths"]
 
 [[permission]]
 identifier = "restore-session"
-description = "Restore session"
+description = "Restore the last library session"
 commands.allow = ["restore_session"]
 
 [[permission]]
@@ -286,41 +291,6 @@ description = "Delete an edit variant"
 commands.allow = ["delete_photo_variant"]
 
 [[permission]]
-identifier = "restore-session"
-description = "Restore the last library session"
-commands.allow = ["restore_session"]
-
-[[permission]]
-identifier = "add-library-path"
-description = "Add a library root"
-commands.allow = ["add_library_path"]
-
-[[permission]]
-identifier = "remove-library-path"
-description = "Remove a library root"
-commands.allow = ["remove_library_path"]
-
-[[permission]]
-identifier = "get-library-paths"
-description = "List library roots"
-commands.allow = ["get_library_paths"]
-
-[[permission]]
-identifier = "get-all-photos"
-description = "Get all photos (paged)"
-commands.allow = ["get_all_photos"]
-
-[[permission]]
-identifier = "get-libraries"
-description = "List libraries"
-commands.allow = ["get_libraries"]
-
-[[permission]]
-identifier = "scan-default-directories"
-description = "Scan default picture directories"
-commands.allow = ["scan_default_directories"]
-
-[[permission]]
 identifier = "write-xmp-sidecar"
 description = "Write the photo's develop settings to an XMP sidecar"
 commands.allow = ["write_xmp_sidecar"]
@@ -347,7 +317,7 @@ commands.allow = ["get_window_chrome_info"]
 
 [[permission]]
 identifier = "model-manager"
-description = "List, download, cancel, and remove on-device ONNX models"
+description = "List, download, cancel, and remove on-device model packs"
 commands.allow = ["get_model_catalog_status", "download_neural_model", "cancel_model_download", "delete_neural_model"]
 
 [[permission]]
@@ -359,5 +329,3 @@ commands.allow = ["check_for_app_update", "download_app_update", "install_app_up
 identifier = "lan-sync-server"
 description = "Start, update, and stop the local Wi-Fi Zero-Cloud LAN Sync server"
 commands.allow = ["start_lan_sync_server", "update_lan_sync_bundle", "stop_lan_sync_server"]
-
-

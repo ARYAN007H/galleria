@@ -127,6 +127,14 @@ export interface DevelopSettings {
     orientation?: string;
     masks?: DevMask[];
     spots?: DevSpot[];
+    lut?: {
+        id: string;
+        strength?: number;
+        size?: number;
+        domain_min?: [number, number, number];
+        domain_max?: [number, number, number];
+        data?: number[];
+    };
     [key: string]: unknown;
 }
 
@@ -459,6 +467,12 @@ export function toDevelopSettings(adj: AdjustmentState): DevelopSettings {
             feather: s.feather,
             opacity: s.opacity,
         })),
+        lut: adj.lutId
+            ? {
+                  id: adj.lutId,
+                  strength: adj.lutStrength ?? 100,
+              }
+            : undefined,
     };
 }
 
@@ -636,6 +650,9 @@ export function applyDevelopSettings(dev: DevelopSettings): AdjustmentState {
         feather: s.feather,
         opacity: s.opacity,
     }));
+
+    out.lutId = dev.lut?.id ?? null;
+    out.lutStrength = typeof dev.lut?.strength === 'number' ? dev.lut.strength : 100;
 
     return out;
 }
@@ -828,6 +845,8 @@ export function mergeDevelopCategories(
         out.cgGlobal = { ...source.cgGlobal };
         out.cgBlending = source.cgBlending;
         out.cgBalance = source.cgBalance;
+        out.lutId = source.lutId ?? null;
+        out.lutStrength = source.lutStrength ?? 100;
     }
     if (set.has('detail')) {
         out.sharpenAmount = source.sharpenAmount;

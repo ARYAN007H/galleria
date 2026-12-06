@@ -53,6 +53,8 @@ pub struct ExportRequest {
     pub max_edge: Option<u32>,
     pub bit_depth: Option<u8>,
     pub hdr: Option<bool>,
+    #[serde(default)]
+    pub color_space: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -238,6 +240,7 @@ pub async fn export_image(
         max_long_edge: req.max_edge.unwrap_or(0),
         bit_depth: req.bit_depth,
         hdr_output: req.hdr,
+        color_space: req.color_space,
     };
 
     let session = Arc::clone(&state.session);

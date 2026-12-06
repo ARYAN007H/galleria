@@ -107,3 +107,34 @@ export async function pickFile(
     if (!selected) return null
     return typeof selected === 'string' ? selected : selected[0]
 }
+
+export async function pickMediaFiles(title = 'Select photos or videos to import'): Promise<string[]> {
+    const selected = await open({
+        directory: false,
+        multiple: true,
+        title,
+        filters: [
+            {
+                name: 'Photos & Videos',
+                extensions: [
+                    'jpg', 'jpeg', 'png', 'webp', 'avif', 'heic', 'heif', 'tif', 'tiff', 'bmp', 'gif',
+                    'dng', 'cr2', 'cr3', 'nef', 'arw', 'raf', 'orf', 'rw2',
+                    'mp4', 'mov', 'webm', 'mkv',
+                ],
+            },
+        ],
+    })
+    if (!selected) return []
+    return Array.isArray(selected) ? selected : [selected]
+}
+
+export async function pickSaveFile(
+    title: string,
+    defaultPath: string,
+    filters?: Array<{ name: string; extensions: string[] }>,
+): Promise<string | null> {
+    if (!isTauri) return null
+    const { save } = await import('@tauri-apps/plugin-dialog')
+    const chosen = await save({ title, defaultPath, filters })
+    return typeof chosen === 'string' && chosen.trim() ? chosen : null
+}

@@ -134,6 +134,9 @@ pub struct ExportFormatOptions {
     /// Optional HDR transfer output when exporting AVIF
     #[serde(default)]
     pub hdr_output: Option<bool>,
+    /// Target export color space: "srgb" | "display-p3" | "adobe-rgb"
+    #[serde(default)]
+    pub color_space: Option<String>,
 }
 
 fn native_long_edge(bytes: &[u8], proxy: &Rgb32f) -> usize {
@@ -161,7 +164,342 @@ fn load_photo(path: &str, max_edge: usize) -> Result<(Arc<Rgb32f>, SourceInfo), 
 }
 
 fn parse_settings(value: &serde_json::Value) -> Result<DevelopSettings, String> {
-    serde_json::from_value(value.clone()).map_err(|e| format!("Invalid LightCraft v0.21 settings: {e}"))
+    let mut cleaned = value.clone();
+    if let Some(obj) = cleaned.as_object_mut() {
+        obj.remove("lut");
+        obj.remove("color_space");
+    }
+    serde_json::from_value(cleaned).map_err(|e| format!("Invalid LightCraft v0.21 settings: {e}"))
+}
+
+fn s_curve_f32(v: f32, amount: f32) -> f32 {
+    let centered = v - 0.5;
+    (v + centered * (1.0 - 4.0 * centered * centered) * amount).clamp(0.0, 1.0)
+}
+
+fn apply_builtin_lut_rgb(id: &str, r: f32, g: f32, b: f32) -> Option<(f32, f32, f32)> {
+    match id {
+        "kodak-2383" => {
+            let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            let sh = (1.0 - lum * 2.2).max(0.0);
+            let hi = ((lum - 0.48) * 1.9).max(0.0);
+            Some((
+                (s_curve_f32(r, 0.32) + hi * 0.045 - sh * 0.025).clamp(0.0, 1.0),
+                (s_curve_f32(g, 0.28) + hi * 0.018 + sh * 0.008).clamp(0.0, 1.0),
+                (s_curve_f32(b, 0.26) - hi * 0.042 + sh * 0.032).clamp(0.0, 1.0),
+            ))
+        }
+        "fuji-3513" => {
+            let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            let sh = (1.0 - lum * 2.0).max(0.0);
+            let hi = ((lum - 0.55) * 2.0).max(0.0);
+            let rr = s_curve_f32(r, 0.20) + hi * 0.028 - sh * 0.018;
+            let gg = s_curve_f32(g, 0.22) + sh * 0.024 + hi * 0.014;
+            let bb = s_curve_f32(b, 0.18) + sh * 0.015 - hi * 0.025;
+            Some((
+                (rr * 0.98 + 0.01).clamp(0.0, 1.0),
+                (gg * 0.99 + 0.008).clamp(0.0, 1.0),
+                (bb * 0.97 + 0.012).clamp(0.0, 1.0),
+            ))
+        }
+        "nocturne-teal" => {
+            let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            let sh = (1.0 - lum * 1.8).max(0.0);
+            let hi = ((lum - 0.50) * 2.0).max(0.0);
+            Some((
+                (s_curve_f32(r, 0.36) - sh * 0.04 + hi * 0.06).clamp(0.0, 1.0),
+                (s_curve_f32(g, 0.30) + sh * 0.012 + hi * 0.02).clamp(0.0, 1.0),
+                (s_curve_f32(b, 0.25) + sh * 0.075 - hi * 0.05).clamp(0.0, 1.0),
+            ))
+        }
+        "silver-gelatin" => {
+            let mono = (0.28 * r + 0.62 * g + 0.10 * b).clamp(0.0, 1.0);
+            let toned = s_curve_f32(mono, 0.45);
+            let mid = 4.0 * toned * (1.0 - toned);
+            Some((
+                (toned + mid * 0.018).clamp(0.0, 1.0),
+                (toned + mid * 0.008).clamp(0.0, 1.0),
+                (toned - mid * 0.014).clamp(0.0, 1.0),
+            ))
+        }
+        _ => None,
+    }
+}
+
+fn sample_custom_lut_rgb(
+    size: usize,
+    domain_min: [f32; 3],
+    domain_max: [f32; 3],
+    table: &[f32],
+    r_in: f32,
+    g_in: f32,
+    b_in: f32,
+) -> (f32, f32, f32) {
+    let max_idx = (size - 1) as f32;
+    let rn = ((r_in - domain_min[0]) / (domain_max[0] - domain_min[0]).max(1e-6)).clamp(0.0, 1.0) * max_idx;
+    let gn = ((g_in - domain_min[1]) / (domain_max[1] - domain_min[1]).max(1e-6)).clamp(0.0, 1.0) * max_idx;
+    let bn = ((b_in - domain_min[2]) / (domain_max[2] - domain_min[2]).max(1e-6)).clamp(0.0, 1.0) * max_idx;
+
+    let r0 = (rn.floor() as usize).min(size - 1);
+    let g0 = (gn.floor() as usize).min(size - 1);
+    let b0 = (bn.floor() as usize).min(size - 1);
+    let r1 = (r0 + 1).min(size - 1);
+    let g1 = (g0 + 1).min(size - 1);
+    let b1 = (b0 + 1).min(size - 1);
+
+    let fr = rn - r0 as f32;
+    let fg = gn - g0 as f32;
+    let fb = bn - b0 as f32;
+
+    let idx = |ri: usize, gi: usize, bi: usize| ((bi * size + gi) * size + ri) * 3;
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+
+    let i000 = idx(r0, g0, b0);
+    let i100 = idx(r1, g0, b0);
+    let i010 = idx(r0, g1, b0);
+    let i110 = idx(r1, g1, b0);
+    let i001 = idx(r0, g0, b1);
+    let i101 = idx(r1, g0, b1);
+    let i011 = idx(r0, g1, b1);
+    let i111 = idx(r1, g1, b1);
+
+    let mut out = [0.0f32; 3];
+    for c in 0..3 {
+        let c00 = lerp(table[i000 + c], table[i100 + c], fr);
+        let c10 = lerp(table[i010 + c], table[i110 + c], fr);
+        let c01 = lerp(table[i001 + c], table[i101 + c], fr);
+        let c11 = lerp(table[i011 + c], table[i111 + c], fr);
+        let c0 = lerp(c00, c10, fg);
+        let c1 = lerp(c01, c11, fg);
+        out[c] = lerp(c0, c1, fb).clamp(0.0, 1.0);
+    }
+    (out[0], out[1], out[2])
+}
+
+fn apply_export_lut_rgba(pixels: &mut [u8], settings: &serde_json::Value) {
+    let Some(lut_obj) = settings.get("lut").and_then(|v| v.as_object()) else {
+        return;
+    };
+    let Some(lut_id) = lut_obj.get("id").and_then(|v| v.as_str()) else {
+        return;
+    };
+    let strength = (lut_obj
+        .get("strength")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(100.0) as f32
+        / 100.0)
+        .clamp(0.0, 1.0);
+    if strength <= 0.0001 {
+        return;
+    }
+
+    // Check for custom 3D .cube table payload first
+    if let (Some(size_u64), Some(data_arr)) = (
+        lut_obj.get("size").and_then(|v| v.as_u64()),
+        lut_obj.get("data").and_then(|v| v.as_array()),
+    ) {
+        let size = size_u64 as usize;
+        let expected = size.saturating_mul(size).saturating_mul(size).saturating_mul(3);
+        if (2..=65).contains(&size) && data_arr.len() >= expected {
+            let table: Vec<f32> = data_arr
+                .iter()
+                .take(expected)
+                .map(|v| v.as_f64().unwrap_or(0.0) as f32)
+                .collect();
+            let parse_vec3 = |key: &str, def: [f32; 3]| -> [f32; 3] {
+                lut_obj
+                    .get(key)
+                    .and_then(|v| v.as_array())
+                    .filter(|a| a.len() == 3)
+                    .map(|a| {
+                        [
+                            a[0].as_f64().unwrap_or(def[0] as f64) as f32,
+                            a[1].as_f64().unwrap_or(def[1] as f64) as f32,
+                            a[2].as_f64().unwrap_or(def[2] as f64) as f32,
+                        ]
+                    })
+                    .unwrap_or(def)
+            };
+            let dmin = parse_vec3("domain_min", [0.0, 0.0, 0.0]);
+            let dmax = parse_vec3("domain_max", [1.0, 1.0, 1.0]);
+            for px in pixels.chunks_exact_mut(4) {
+                let r = px[0] as f32 / 255.0;
+                let g = px[1] as f32 / 255.0;
+                let b = px[2] as f32 / 255.0;
+                let (lr, lg, lb) = sample_custom_lut_rgb(size, dmin, dmax, &table, r, g, b);
+                px[0] = ((r + (lr - r) * strength) * 255.0).round().clamp(0.0, 255.0) as u8;
+                px[1] = ((g + (lg - g) * strength) * 255.0).round().clamp(0.0, 255.0) as u8;
+                px[2] = ((b + (lb - b) * strength) * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+            return;
+        }
+    }
+
+    // Built-in cinema LUTs
+    for px in pixels.chunks_exact_mut(4) {
+        let r = px[0] as f32 / 255.0;
+        let g = px[1] as f32 / 255.0;
+        let b = px[2] as f32 / 255.0;
+        if let Some((lr, lg, lb)) = apply_builtin_lut_rgb(lut_id, r, g, b) {
+            px[0] = ((r + (lr - r) * strength) * 255.0).round().clamp(0.0, 255.0) as u8;
+            px[1] = ((g + (lg - g) * strength) * 255.0).round().clamp(0.0, 255.0) as u8;
+            px[2] = ((b + (lb - b) * strength) * 255.0).round().clamp(0.0, 255.0) as u8;
+        } else {
+            break;
+        }
+    }
+}
+
+fn srgb_to_linear(c: f32) -> f32 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb(c: f32) -> f32 {
+    let v = c.clamp(0.0, 1.0);
+    if v <= 0.0031308 {
+        12.92 * v
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+fn convert_srgb_triplet(r: f32, g: f32, b: f32, color_space: &str) -> (f32, f32, f32) {
+    match color_space {
+        "display-p3" => {
+            let (lr, lg, lb) = (srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b));
+            let tr = 0.8224621 * lr + 0.177538 * lg;
+            let tg = 0.0331942 * lr + 0.9668058 * lg;
+            let tb = 0.0170826 * lr + 0.0723974 * lg + 0.91052 * lb;
+            (linear_to_srgb(tr), linear_to_srgb(tg), linear_to_srgb(tb))
+        }
+        "adobe-rgb" => {
+            let (lr, lg, lb) = (srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b));
+            let tr = (0.715146 * lr + 0.284856 * lg).clamp(0.0, 1.0);
+            let tg = lg.clamp(0.0, 1.0);
+            let tb = (0.041166 * lg + 0.958839 * lb).clamp(0.0, 1.0);
+            let inv_g = 1.0 / 2.19921875;
+            (tr.powf(inv_g), tg.powf(inv_g), tb.powf(inv_g))
+        }
+        _ => (r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0)),
+    }
+}
+
+fn apply_color_space_rgba8(pixels: &mut [u8], color_space: &str) {
+    if color_space != "display-p3" && color_space != "adobe-rgb" {
+        return;
+    }
+    for px in pixels.chunks_exact_mut(4) {
+        let (r, g, b) = convert_srgb_triplet(
+            px[0] as f32 / 255.0,
+            px[1] as f32 / 255.0,
+            px[2] as f32 / 255.0,
+            color_space,
+        );
+        px[0] = (r * 255.0).round().clamp(0.0, 255.0) as u8;
+        px[1] = (g * 255.0).round().clamp(0.0, 255.0) as u8;
+        px[2] = (b * 255.0).round().clamp(0.0, 255.0) as u8;
+    }
+}
+
+/// Encode uncompressed baseline 16-bit RGB TIFF (Little Endian `II*`) with Software tag.
+fn encode_tiff_16_rgb(width: usize, height: usize, rgba8: &[u8], color_space: &str) -> Result<Vec<u8>, String> {
+    if width == 0 || height == 0 {
+        return Err("Invalid TIFF dimensions".to_string());
+    }
+    let pixel_count = width.checked_mul(height).ok_or("Image dimensions overflow")?;
+    let pixel_byte_len = pixel_count.checked_mul(6).ok_or("TIFF buffer size overflow")?;
+    let cs_label = match color_space {
+        "display-p3" => "Display P3",
+        "adobe-rgb" => "Adobe RGB (1998)",
+        _ => "sRGB IEC61966-2.1",
+    };
+    let software_str = format!("Galleria Expressive ({cs_label})\0");
+    let software_bytes = software_str.as_bytes();
+
+    let entry_count: u16 = 12;
+    let ifd_offset: u32 = 8;
+    let ifd_size: u32 = 2 + (entry_count as u32) * 12 + 4;
+    let bps_offset = ifd_offset + ifd_size;
+    let xres_offset = bps_offset + 6;
+    let yres_offset = xres_offset + 8;
+    let software_offset = yres_offset + 8;
+    let raw_strip_offset = software_offset + software_bytes.len() as u32;
+    let strip_offset = raw_strip_offset + (raw_strip_offset % 2);
+    let total_bytes = strip_offset as usize + pixel_byte_len;
+
+    let mut out = vec![0u8; total_bytes];
+    out[0] = 0x49;
+    out[1] = 0x49;
+    out[2..4].copy_from_slice(&42u16.to_le_bytes());
+    out[4..8].copy_from_slice(&ifd_offset.to_le_bytes());
+
+    let mut pos = ifd_offset as usize;
+    out[pos..pos + 2].copy_from_slice(&entry_count.to_le_bytes());
+    pos += 2;
+
+    let mut write_entry = |tag: u16, ty: u16, count: u32, val: u32| {
+        out[pos..pos + 2].copy_from_slice(&tag.to_le_bytes());
+        out[pos + 2..pos + 4].copy_from_slice(&ty.to_le_bytes());
+        out[pos + 4..pos + 8].copy_from_slice(&count.to_le_bytes());
+        if ty == 3 && count == 1 {
+            out[pos + 8..pos + 10].copy_from_slice(&(val as u16).to_le_bytes());
+            out[pos + 10..pos + 12].copy_from_slice(&0u16.to_le_bytes());
+        } else {
+            out[pos + 8..pos + 12].copy_from_slice(&val.to_le_bytes());
+        }
+        pos += 12;
+    };
+
+    write_entry(256, 4, 1, width as u32);
+    write_entry(257, 4, 1, height as u32);
+    write_entry(258, 3, 3, bps_offset);
+    write_entry(259, 3, 1, 1);
+    write_entry(262, 3, 1, 2);
+    write_entry(273, 4, 1, strip_offset);
+    write_entry(277, 3, 1, 3);
+    write_entry(278, 4, 1, height as u32);
+    write_entry(279, 4, 1, pixel_byte_len as u32);
+    write_entry(282, 5, 1, xres_offset);
+    write_entry(283, 5, 1, yres_offset);
+    write_entry(305, 2, software_bytes.len() as u32, software_offset);
+    out[pos..pos + 4].copy_from_slice(&0u32.to_le_bytes());
+
+    let bo = bps_offset as usize;
+    out[bo..bo + 2].copy_from_slice(&16u16.to_le_bytes());
+    out[bo + 2..bo + 4].copy_from_slice(&16u16.to_le_bytes());
+    out[bo + 4..bo + 6].copy_from_slice(&16u16.to_le_bytes());
+
+    let xo = xres_offset as usize;
+    out[xo..xo + 4].copy_from_slice(&300u32.to_le_bytes());
+    out[xo + 4..xo + 8].copy_from_slice(&1u32.to_le_bytes());
+    let yo = yres_offset as usize;
+    out[yo..yo + 4].copy_from_slice(&300u32.to_le_bytes());
+    out[yo + 4..yo + 8].copy_from_slice(&1u32.to_le_bytes());
+    let so = software_offset as usize;
+    out[so..so + software_bytes.len()].copy_from_slice(software_bytes);
+
+    let mut dst = strip_offset as usize;
+    for px in rgba8.chunks_exact(4).take(pixel_count) {
+        let (r, g, b) = convert_srgb_triplet(
+            px[0] as f32 / 255.0,
+            px[1] as f32 / 255.0,
+            px[2] as f32 / 255.0,
+            color_space,
+        );
+        let r16 = (r * 65535.0).round().clamp(0.0, 65535.0) as u16;
+        let g16 = (g * 65535.0).round().clamp(0.0, 65535.0) as u16;
+        let b16 = (b * 65535.0).round().clamp(0.0, 65535.0) as u16;
+        out[dst..dst + 2].copy_from_slice(&r16.to_le_bytes());
+        out[dst + 2..dst + 4].copy_from_slice(&g16.to_le_bytes());
+        out[dst + 4..dst + 6].copy_from_slice(&b16.to_le_bytes());
+        dst += 6;
+    }
+
+    Ok(out)
 }
 
 #[derive(Debug, Clone)]
@@ -999,11 +1337,34 @@ impl DevelopSession {
             RenderRequest::fit(nw.round().max(1.0) as usize, nh.round().max(1.0) as usize)
         };
         let mut img = render(&src, &info, &s, &req).image;
-        if let Some(ref bp) = bokeh_params {
+        {
             let (w, h) = (img.width, img.height);
             let pixels_mut: &mut [u8] = bytemuck::cast_slice_mut(&mut img.data);
-            apply_shape_bokeh_rgba(pixels_mut, w, h, bp);
+            if let Some(ref bp) = bokeh_params {
+                apply_shape_bokeh_rgba(pixels_mut, w, h, bp);
+            }
+            apply_export_lut_rgba(pixels_mut, settings);
         }
+
+        let color_space = options
+            .color_space
+            .as_deref()
+            .unwrap_or("srgb")
+            .to_ascii_lowercase();
+
+        // 16-bit TIFF handles color space conversion at full 16-bit precision directly
+        if (fmt == "tiff" || fmt == "tif") && options.bit_depth == Some(16) {
+            let pixels: &[u8] = bytemuck::cast_slice(&img.data);
+            let bytes = encode_tiff_16_rgb(img.width, img.height, pixels, &color_space)?;
+            std::fs::write(output_path, bytes).map_err(|e| format!("Export write error: {e}"))?;
+            return Ok(());
+        }
+
+        {
+            let pixels_mut: &mut [u8] = bytemuck::cast_slice_mut(&mut img.data);
+            apply_color_space_rgba8(pixels_mut, &color_space);
+        }
+
         let enc = EncodeImage::rgba8(&img);
         let meta = EncodeMeta::default();
         let subsampling = if options.quality >= 90 {

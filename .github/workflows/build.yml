@@ -11,6 +11,9 @@ on:
     branches:
       - 'feat/**'
 
+permissions:
+  contents: read
+
 concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
@@ -53,7 +56,7 @@ jobs:
           workspaces: src-tauri
 
       - name: install frontend dependencies
-        run: npm install
+        run: npm ci
 
       - name: build Tauri bundles
         run: npm run tauri:build
@@ -73,9 +76,13 @@ jobs:
           # --appimage-extract leaves 0700 dirs; appimagetool refuses to package
           # an AppDir that other users cannot read/execute.
           chmod -R a+rX squashfs-root
-          curl -sL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
-          chmod +x appimagetool
-          ARCH=x86_64 ./appimagetool --appimage-extract-and-run squashfs-root repacked.AppImage
+          TOOL=$(find "$HOME/.cache/tauri" -maxdepth 3 -type f -name 'appimagetool*.AppImage' 2>/dev/null | head -1 || true)
+          if [ -z "$TOOL" ]; then
+            curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-x86_64.AppImage
+            chmod +x appimagetool
+            TOOL="./appimagetool"
+          fi
+          ARCH=x86_64 "$TOOL" --appimage-extract-and-run squashfs-root repacked.AppImage
           mv -f repacked.AppImage "$f"
 
       - name: upload Linux bundles
@@ -117,7 +124,7 @@ jobs:
           workspaces: src-tauri
 
       - name: install frontend dependencies
-        run: npm install
+        run: npm ci
 
       - name: build Tauri bundles
         run: npm run tauri:build

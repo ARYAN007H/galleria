@@ -5,24 +5,30 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket as TokioUdpSocket};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Semaphore};
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BUNDLE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_MEDIA_UPLOAD_BYTES: usize = 50 * 1024 * 1024; // 50 MiB cap for RAW/photo transfers
 const MAX_FAILED_AUTH_ATTEMPTS: u32 = 5;
+const AUTH_LOCKOUT_WINDOW_SECS: u64 = 10 * 60;
+const AUTH_TRACKER_CAP: usize = 256;
+const MAX_CONCURRENT_CONNECTIONS: usize = 32;
 const SESSION_TTL_SECS: u64 = 30 * 60;
 const IO_TIMEOUT_SECS: u64 = 12;
 const DISCOVERY_UDP_PORT: u16 = 47832;
 const DISCOVERY_PROBE_MAGIC: &[u8] = b"GALLERIA_DISCOVER_V1";
+
+static UPLOAD_NONCE: AtomicU64 = AtomicU64::new(1);
 
 struct LanSessionInner {
     peer_id: String,
@@ -30,7 +36,7 @@ struct LanSessionInner {
     pin: String,
     token: String,
     local_bundle_json: String,
-    failed_attempts: u32,
+    failed_attempts_by_ip: HashMap<IpAddr, (u32, Instant)>,
     expires_at: Instant,
     connected_peer: Option<String>,
 }
@@ -78,8 +84,32 @@ struct LanMediaReceivedEvent {
     peer_ip: String,
     filename: String,
     saved_path: String,
+    sync_dir: String,
     size_bytes: u64,
     sha256: String,
+}
+
+fn resolve_unique_media_path(dir: &Path, safe_name: &str) -> (PathBuf, String) {
+    let direct = dir.join(safe_name);
+    if !direct.exists() {
+        return (direct, safe_name.to_string());
+    }
+    let path_obj = Path::new(safe_name);
+    let stem = path_obj
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("photo");
+    let ext = path_obj.extension().and_then(|e| e.to_str()).unwrap_or("jpg");
+    for idx in 1..=9999 {
+        let candidate_name = format!("{stem}_{idx}.{ext}");
+        let candidate_path = dir.join(&candidate_name);
+        if !candidate_path.exists() {
+            return (candidate_path, candidate_name);
+        }
+    }
+    let fallback_name = format!("{stem}_{}.{ext}", UPLOAD_NONCE.fetch_add(1, Ordering::Relaxed));
+    (dir.join(&fallback_name), fallback_name)
 }
 
 fn lan_sync_media_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -224,15 +254,17 @@ pub async fn start_lan_sync_server(
         pin,
         token,
         local_bundle_json,
-        failed_attempts: 0,
+        failed_attempts_by_ip: HashMap::new(),
         expires_at: Instant::now() + Duration::from_secs(SESSION_TTL_SECS),
         connected_peer: None,
     }));
     let stop_flag = Arc::new(AtomicBool::new(false));
+    let conn_semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNECTIONS));
 
     let loop_stop = stop_flag.clone();
     let loop_session = session.clone();
     let loop_app = app.clone();
+    let loop_sem = conn_semaphore.clone();
 
     tauri::async_runtime::spawn(async move {
         loop {
@@ -248,9 +280,14 @@ pub async fn start_lan_sync_server(
                         drop(stream);
                         continue;
                     }
+                    let Ok(permit) = loop_sem.clone().try_acquire_owned() else {
+                        drop(stream);
+                        continue;
+                    };
                     let conn_session = loop_session.clone();
                     let conn_app = loop_app.clone();
                     tauri::async_runtime::spawn(async move {
+                        let _permit = permit;
                         let _ = handle_lan_connection(stream, peer_addr, conn_session, conn_app).await;
                     });
                 }
@@ -424,25 +461,36 @@ async fn handle_lan_connection(
         return Ok(());
     }
 
-    // 2. Authenticate session (expiry + lockout + constant-time token & PIN check)
+    // 2. Authenticate session (expiry + per-IP lockout + constant-time token & PIN check)
     {
         let mut sess = session.lock().await;
-        if Instant::now() > sess.expires_at {
+        let now = Instant::now();
+        if now > sess.expires_at {
             write_http_json(&mut stream, 410, "Gone", r#"{"error":"pairing session expired; refresh QR on desktop"}"#).await;
             return Ok(());
         }
-        if sess.failed_attempts >= MAX_FAILED_AUTH_ATTEMPTS {
-            write_http_json(&mut stream, 429, "Too Many Requests", r#"{"error":"too many failed PIN attempts; refresh QR on desktop"}"#).await;
+        // Prune stale per-IP failure trackers and bound map size against memory exhaustion
+        sess.failed_attempts_by_ip
+            .retain(|_, (_, last_ts)| now.duration_since(*last_ts).as_secs() < AUTH_LOCKOUT_WINDOW_SECS);
+        let peer_ip = peer_addr.ip();
+        let peer_failures = sess.failed_attempts_by_ip.get(&peer_ip).map(|(c, _)| *c).unwrap_or(0);
+        if peer_failures >= MAX_FAILED_AUTH_ATTEMPTS {
+            write_http_json(&mut stream, 429, "Too Many Requests", r#"{"error":"too many failed PIN attempts from this device; refresh QR on desktop"}"#).await;
             return Ok(());
         }
         let ok_token = constant_time_eq(hdr_token.as_bytes(), sess.token.as_bytes());
         let ok_pin = constant_time_eq(hdr_pin.as_bytes(), sess.pin.as_bytes());
         if !ok_token || !ok_pin {
-            sess.failed_attempts += 1;
+            if sess.failed_attempts_by_ip.len() >= AUTH_TRACKER_CAP && !sess.failed_attempts_by_ip.contains_key(&peer_ip) {
+                sess.failed_attempts_by_ip.clear();
+            }
+            let entry = sess.failed_attempts_by_ip.entry(peer_ip).or_insert((0, now));
+            entry.0 = entry.0.saturating_add(1);
+            entry.1 = now;
             write_http_json(&mut stream, 401, "Unauthorized", r#"{"error":"invalid pairing token or PIN"}"#).await;
             return Ok(());
         }
-        sess.failed_attempts = 0;
+        sess.failed_attempts_by_ip.remove(&peer_ip);
         if !hdr_device.is_empty() {
             sess.connected_peer = Some(hdr_device.clone());
         }
@@ -588,8 +636,8 @@ async fn handle_lan_connection(
                     return Ok(());
                 }
             };
-            let target_path = dir.join(&safe_name);
-            let part_path = dir.join(format!("{safe_name}.part"));
+            let upload_nonce = UPLOAD_NONCE.fetch_add(1, Ordering::Relaxed);
+            let part_path = dir.join(format!(".{safe_name}.{upload_nonce}.part"));
 
             // Stream directly to disk while hashing SHA-256 to avoid RAM spikes on 50MB RAWs
             let mut out_file = match tokio::fs::File::create(&part_path).await {
@@ -646,6 +694,7 @@ async fn handle_lan_connection(
                 return Ok(());
             }
 
+            let (target_path, final_name) = resolve_unique_media_path(&dir, &safe_name);
             if let Err(e) = tokio::fs::rename(&part_path, &target_path).await {
                 let _ = tokio::fs::remove_file(&part_path).await;
                 let msg = serde_json::json!({ "error": format!("failed finalizing media file: {e}") }).to_string();
@@ -654,19 +703,21 @@ async fn handle_lan_connection(
             }
 
             let saved_str = target_path.to_string_lossy().to_string();
+            let sync_dir_str = dir.to_string_lossy().to_string();
             let _ = app.emit(
                 "lan-sync-media-received",
                 LanMediaReceivedEvent {
                     peer_ip: peer_addr.ip().to_string(),
-                    filename: safe_name.clone(),
-                    saved_path: saved_str.clone(),
+                    filename: final_name.clone(),
+                    saved_path: saved_str,
+                    sync_dir: sync_dir_str,
                     size_bytes: written as u64,
                     sha256: actual_sha.clone(),
                 },
             );
             let resp = serde_json::json!({
                 "ok": true,
-                "filename": safe_name,
+                "filename": final_name,
                 "sizeBytes": written,
                 "sha256": actual_sha,
             })
