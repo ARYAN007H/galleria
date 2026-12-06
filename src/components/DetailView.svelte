@@ -33,8 +33,8 @@
     import { formatPhotoExif } from '../lib/virtualGrid';
     import { getCachedThumb } from '../lib/thumbLoader';
     import { computeFocusPeakingOverlay } from '../lib/culling/burstStack';
-    import { startDragAppWindow } from '../lib/windowChrome';
-    import WindowControls from './WindowControls.svelte';
+    import { startDragAppWindow, windowControlsVisible } from '../lib/windowChrome';
+    import FramelessDragBar from './FramelessDragBar.svelte';
     import {
         X,
         ChevronLeft,
@@ -436,16 +436,18 @@
         aria-modal="true"
         aria-label="Photograph Inspection"
     >
+        <!-- Seamless Top Frameless Drag Bar -->
+        <FramelessDragBar bg="var(--bg-elevated)" paddingClass="px-3 sm:px-5" />
+
         <!-- Top Inspection Bar -->
         <!-- svelte-ignore a11y-no-static-element-interactions -->
         <header
             data-tauri-drag-region
             on:mousedown={startDragAppWindow}
-            class="flex h-13 shrink-0 items-center justify-between gap-2 border-b px-3 sm:gap-4 sm:px-5"
+            class="flex shrink-0 items-center justify-between gap-2 border-b px-3 sm:gap-4 sm:px-5 {$windowControlsVisible ? 'h-11' : 'h-13'}"
             style="border-color: var(--border-subtle); background: var(--bg-elevated);"
         >
             <div class="flex min-w-0 items-center gap-2 sm:gap-3">
-                <WindowControls />
                 <button
                     type="button"
                     class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors hover:opacity-80"

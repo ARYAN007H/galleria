@@ -16,8 +16,8 @@
     import { getCuratedRecord } from '../lib/tauriMock';
     import { getCenteredWindow, formatPhotoExif } from '../lib/virtualGrid';
     import { getCachedThumb } from '../lib/thumbLoader';
-    import WindowControls from './WindowControls.svelte';
-    import { startDragAppWindow } from '../lib/windowChrome';
+    import FramelessDragBar from './FramelessDragBar.svelte';
+    import { startDragAppWindow, windowControlsVisible } from '../lib/windowChrome';
     import { generateStaticMonographHtml, type MonographPlate } from '../lib/exhibition/monographExporter';
     import {
         ChevronLeft,
@@ -303,16 +303,15 @@
 </script>
 
 <div class="relative flex h-full flex-col overflow-hidden transition-colors duration-500" style={roomStyle}>
+    <FramelessDragBar tone={isDaylight ? 'auto' : 'dark'} paddingClass="px-3 sm:px-6" />
     <!-- Quiet Exhibition Lighting Controls -->
     <!-- svelte-ignore a11y-no-static-element-interactions -->
     <div
         data-tauri-drag-region
         on:mousedown={startDragAppWindow}
-        class="z-10 flex shrink-0 flex-wrap items-center justify-between gap-2 px-3 py-3 sm:px-6 sm:py-4"
+        class="z-10 flex shrink-0 flex-wrap items-center justify-between gap-2 px-3 sm:px-6 {$windowControlsVisible ? 'pt-0.5 pb-2.5 sm:pb-3' : 'py-3 sm:py-4'}"
     >
-        <div class="flex flex-wrap items-center gap-2">
-            <WindowControls tone={isDaylight ? 'auto' : 'dark'} />
-            <div class="flex flex-wrap items-center gap-1.5">
+        <div class="flex flex-wrap items-center gap-1.5">
                 {#each MOODS as m (m.id)}
                     <button
                         type="button"
@@ -325,7 +324,6 @@
                         <span>{m.label.replace('Museum ', '').replace('Warm Gallery ', 'Warm ').replace('Midnight ', '')}</span>
                     </button>
                 {/each}
-            </div>
         </div>
 
         <div class="flex items-center gap-1.5 sm:gap-2">

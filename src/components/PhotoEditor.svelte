@@ -74,9 +74,9 @@
     import MaskingOverlay from '../lib/editing/MaskingOverlay.svelte';
     import ExportDialog from '../lib/editing/ExportDialog.svelte';
     import RecipeCardModal from '../lib/editing/RecipeCardModal.svelte';
-    import WindowControls from './WindowControls.svelte';
+    import FramelessDragBar from './FramelessDragBar.svelte';
     import GridImage from './GridImage.svelte';
-    import { startDragAppWindow } from '../lib/windowChrome';
+    import { startDragAppWindow, windowControlsVisible } from '../lib/windowChrome';
     import { encodeTiff16 } from '../lib/editing/exportFormats';
     import { enqueueExportJobs } from '../lib/stores/exportQueue';
     import { applyCubeLutRgba, resolveCubeLutById } from '../lib/editing/cubeLut';
@@ -1453,16 +1453,16 @@
 
 <!-- Dedicated Neutral Darkroom Surface (Apple Photos Edit aesthetic — single ultra-clean header) -->
 <div class="darkroom-surface flex h-full flex-col overflow-hidden" style="background: var(--bg-base); color: var(--text-primary);">
+    <FramelessDragBar tone="dark" paddingClass="px-3 sm:px-5" />
     <!-- Single Minimalist Top Bar (Zero Duplicate Tools!) -->
     <!-- svelte-ignore a11y-no-static-element-interactions -->
     <header
         data-tauri-drag-region
         on:mousedown={startDragAppWindow}
-        class="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-2 px-3 py-2 sm:px-5 sm:gap-3"
+        class="flex shrink-0 flex-wrap items-center justify-between gap-2 px-3 sm:px-5 sm:gap-3 {$windowControlsVisible ? 'min-h-11 pt-0.5 pb-1.5' : 'min-h-14 py-2'}"
     >
-        <!-- Left: Integrated Frameless Window Controls + Circular Back + Quiet Title -->
+        <!-- Left: Circular Back + Quiet Title -->
         <div class="flex min-w-0 items-center gap-2.5 sm:gap-3">
-            <WindowControls />
             <button
                 type="button"
                 class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors hover:opacity-90"
