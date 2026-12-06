@@ -80,6 +80,7 @@
     "core:window:allow-start-dragging",
     "core:window:allow-is-maximized",
     "model-manager",
-    "app-auto-updater"
+    "app-auto-updater",
+    "lan-sync-server"
   ]
 }

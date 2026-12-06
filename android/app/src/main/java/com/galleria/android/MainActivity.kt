@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import com.galleria.android.data.model.PhotoItem
 import com.galleria.android.security.SecuritySanitizer
 import com.galleria.android.ui.components.FloatingBottomPill
@@ -161,6 +162,24 @@ class MainActivity : ComponentActivity() {
             }
             return
         }
+        if (intent.action == Intent.ACTION_VIEW &&
+            dataUri != null &&
+            dataUri.scheme.equals("galleria-sync", ignoreCase = true)
+        ) {
+            val lan = com.galleria.android.data.sync.LanSyncMath.parseLanPairingUri(dataUri.toString())
+            if (lan != null) {
+                viewModel.showBanner("Connecting to ${lan.deviceName}…")
+                lifecycleScope.launch {
+                    val res = viewModel.connectAndSyncLanPeer(lan, lan.host)
+                    res.onFailure { err ->
+                        viewModel.showBanner(err.message ?: "LAN sync failed")
+                    }
+                }
+            } else {
+                viewModel.showBanner("Invalid LAN Sync pairing link")
+            }
+            return
+        }
         val incomingUri: Uri? = when (intent.action) {
             Intent.ACTION_VIEW, Intent.ACTION_EDIT -> dataUri
             Intent.ACTION_SEND -> {
@@ -242,6 +261,7 @@ private fun GalleriaRoot(
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
     val onDeviceModels by viewModel.onDeviceModels.collectAsStateWithLifecycle()
     val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
+    val lanSyncState by viewModel.lanSyncState.collectAsStateWithLifecycle()
 
     val view = LocalView.current
     var showAlbumsSheet by remember { mutableStateOf(false) }
@@ -510,6 +530,7 @@ private fun GalleriaRoot(
                     viewModel.copySettings(item.settings)
                     viewModel.showBanner("Saved QR recipe \"${item.name}\"")
                 },
+                onConnectLanSync = viewModel::connectAndSyncLanPeer,
                 onDismiss = { showQrScanner = false },
             )
         }
@@ -775,6 +796,7 @@ private fun GalleriaRoot(
             customRecipesCount = customPresets.size,
             onDeviceModels = onDeviceModels,
             appUpdateState = appUpdateState,
+            lanSyncState = lanSyncState,
             onThemeModeChange = viewModel::setThemeMode,
             onPaletteChange = viewModel::setPalette,
             onDynamicMonetChange = viewModel::setDynamicMonet,
@@ -785,6 +807,8 @@ private fun GalleriaRoot(
                 showSettingsSheet = false
                 showQrScanner = true
             },
+            onSyncPairedPeer = viewModel::syncWithPairedPeer,
+            onDisconnectLanPeer = viewModel::disconnectLanPeer,
             onImportRecipeFile = {
                 importRecipeLauncher.launch(arrayOf("application/json", "application/rdf+xml", "text/xml", "application/octet-stream", "*/*"))
             },

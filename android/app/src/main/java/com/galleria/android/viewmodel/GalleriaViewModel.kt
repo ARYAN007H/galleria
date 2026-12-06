@@ -19,12 +19,20 @@ import com.galleria.android.data.model.PhotoMeta
 import com.galleria.android.data.model.SyncCategory
 import com.galleria.android.data.prefs.AppearancePreferences
 import com.galleria.android.data.prefs.AppearanceState
+import com.galleria.android.data.sync.LanPairingPayload
+import com.galleria.android.data.sync.LanSyncAdjustmentsDto
+import com.galleria.android.data.sync.LanSyncBundleDto
+import com.galleria.android.data.sync.LanSyncClient
+import com.galleria.android.data.sync.LanSyncOutcome
+import com.galleria.android.data.sync.LanSyncPhotoRecordDto
+import com.galleria.android.data.sync.LanSyncRecipeRecordDto
 import com.galleria.android.data.update.AppUpdateManager
 import com.galleria.android.data.update.AppUpdateUiState
 import com.galleria.android.engine.OnDeviceModelManager
 import com.galleria.android.engine.OnDeviceModelState
 import com.galleria.android.ui.theme.SurfacePalette
 import com.galleria.android.ui.theme.ThemeMode
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -55,6 +63,14 @@ sealed interface LibraryFilter {
     data class CustomAlbum(val albumId: Long, val name: String) : LibraryFilter
 }
 
+data class LanSyncUiState(
+    val pairedPeer: LanPairingPayload? = null,
+    val pairedHost: String? = null,
+    val isSyncing: Boolean = false,
+    val lastSummary: String? = null,
+    val errorMessage: String? = null,
+)
+
 class GalleriaViewModel(application: Application) : AndroidViewModel(application) {
     val mediaRepo = MediaStoreRepository(application)
     val db = GalleriaDatabase.getInstance(application)
@@ -64,6 +80,9 @@ class GalleriaViewModel(application: Application) : AndroidViewModel(application
 
     val onDeviceModels: StateFlow<List<OnDeviceModelState>> = modelManager.models
     val appUpdateState: StateFlow<AppUpdateUiState> = updateManager.state
+
+    private val _lanSyncState = MutableStateFlow(LanSyncUiState())
+    val lanSyncState: StateFlow<LanSyncUiState> = _lanSyncState.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -465,6 +484,161 @@ class GalleriaViewModel(application: Application) : AndroidViewModel(application
     fun createInstallApkIntent(): Intent? = updateManager.createInstallApkIntent()
 
     fun createUnknownSourcesSettingsIntent(): Intent = updateManager.createUnknownSourcesSettingsIntent()
+
+    // ── Zero-Cloud Wi-Fi LAN Sync (Desktop <-> Android) ──
+    suspend fun connectAndSyncLanPeer(
+        pairing: LanPairingPayload,
+        hostOverride: String? = null,
+    ): Result<LanSyncOutcome> = withContext(Dispatchers.IO) {
+        val effectiveHost = hostOverride?.trim()?.takeIf { it.isNotEmpty() } ?: pairing.host
+        _lanSyncState.update {
+            it.copy(
+                isSyncing = true,
+                errorMessage = null,
+            )
+        }
+
+        val photos = allPhotos.value
+        val metaMap = photoMetaMap.value
+        val uriByFilename = photos.associateBy { it.displayName }
+
+        val outgoingRecords = mutableMapOf<String, LanSyncPhotoRecordDto>()
+        for (photo in photos) {
+            val meta = metaMap[photo.uriString] ?: continue
+            if (meta.rating > 0 || meta.flag != PhotoFlag.NONE || meta.isFavorite || meta.hasEdits) {
+                val adj = meta.developSettingsJson?.let { DevelopSettings.fromJson(it) }
+                    ?.let { LanSyncAdjustmentsDto.fromDevelopSettings(it) }
+                outgoingRecords[photo.displayName] = LanSyncPhotoRecordDto(
+                    filename = photo.displayName,
+                    rating = meta.rating,
+                    flag = if (meta.flag != PhotoFlag.NONE) meta.flag.raw else if (meta.isFavorite) "pick" else "none",
+                    updatedAt = meta.updatedAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                    adjustments = adj,
+                )
+            }
+        }
+
+        val outgoingRecipes = customPresets.value.mapNotNull { entity ->
+            DevelopSettings.fromJson(entity.settingsJson)?.let { settings ->
+                LanSyncRecipeRecordDto(
+                    name = entity.name,
+                    updatedAt = entity.createdAt,
+                    adjustments = LanSyncAdjustmentsDto.fromDevelopSettings(settings),
+                )
+            }
+        }
+
+        val deviceLabel = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim()
+            .ifBlank { "Galleria Android" }
+            .take(36)
+
+        val outgoingBundle = LanSyncBundleDto(
+            schema = "galleria-lan-sync-v1",
+            peerId = "android-${android.os.Build.MODEL.hashCode().toUInt().toString(16)}",
+            deviceName = deviceLabel,
+            exportedAt = System.currentTimeMillis(),
+            records = outgoingRecords,
+            customRecipes = outgoingRecipes,
+        )
+
+        val exchangeResult = LanSyncClient.exchangeBundle(
+            pairing = pairing,
+            outgoing = outgoingBundle,
+            hostOverride = effectiveHost,
+        )
+
+        exchangeResult.fold(
+            onSuccess = { incoming ->
+                var updatedPhotos = 0
+                val updatesToPersist = mutableListOf<PhotoMetaEntity>()
+
+                for ((filename, remoteRec) in incoming.records) {
+                    val localPhoto = uriByFilename[filename] ?: continue
+                    val existing = db.photoMetaDao().getByUri(localPhoto.uriString)
+                        ?: PhotoMetaEntity(uri = localPhoto.uriString)
+                    if (remoteRec.updatedAt >= existing.updatedAt || existing.updatedAt == 0L) {
+                        val mergedRating = remoteRec.rating.coerceIn(0, 5)
+                        val mergedFlag = PhotoFlag.fromRaw(remoteRec.flag)
+                        val mergedFav = existing.isFavorite || mergedFlag == PhotoFlag.PICK
+                        val mergedDevJson = remoteRec.adjustments?.toDevelopSettings()?.toJson()
+                            ?: existing.developSettingsJson
+                        updatesToPersist += existing.copy(
+                            rating = if (mergedRating > 0) mergedRating else existing.rating,
+                            flag = if (mergedFlag != PhotoFlag.NONE) mergedFlag.raw else existing.flag,
+                            isFavorite = mergedFav,
+                            developSettingsJson = mergedDevJson,
+                            updatedAt = maxOf(remoteRec.updatedAt, System.currentTimeMillis()),
+                        )
+                        updatedPhotos++
+                    }
+                }
+                if (updatesToPersist.isNotEmpty()) {
+                    db.photoMetaDao().upsertAll(updatesToPersist)
+                }
+
+                val existingRecipeNames = customPresets.value.map { it.name.lowercase() }.toMutableSet()
+                var importedRecipes = 0
+                for (recipe in incoming.customRecipes) {
+                    val cleanName = com.galleria.android.security.SecuritySanitizer.sanitizeDisplayLabel(recipe.name, 48, "")
+                    if (cleanName.isBlank() || !existingRecipeNames.add(cleanName.lowercase())) continue
+                    db.customPresetDao().upsert(
+                        CustomPresetEntity(
+                            id = "custom_${UUID.randomUUID()}",
+                            name = cleanName,
+                            settingsJson = recipe.adjustments.toDevelopSettings().toJson(),
+                        ),
+                    )
+                    importedRecipes++
+                }
+
+                val resolvedHost = effectiveHost ?: pairing.host.orEmpty()
+                val outcome = LanSyncOutcome(
+                    peerName = incoming.deviceName.ifBlank { pairing.deviceName },
+                    host = resolvedHost,
+                    port = pairing.port,
+                    updatedPhotos = updatedPhotos,
+                    importedRecipes = importedRecipes,
+                    pushedPhotos = outgoingRecords.size,
+                    pushedRecipes = outgoingRecipes.size,
+                )
+
+                val summary = "Synced with ${outcome.peerName} (+${outcome.updatedPhotos} photos, +${outcome.importedRecipes} recipes)"
+                _lanSyncState.value = LanSyncUiState(
+                    pairedPeer = pairing,
+                    pairedHost = resolvedHost,
+                    isSyncing = false,
+                    lastSummary = summary,
+                    errorMessage = null,
+                )
+                showBanner(summary)
+                Result.success(outcome)
+            },
+            onFailure = { err ->
+                val msg = err.message ?: "Could not connect to Desktop over local Wi-Fi."
+                _lanSyncState.update {
+                    it.copy(
+                        isSyncing = false,
+                        errorMessage = msg,
+                    )
+                }
+                Result.failure(err)
+            },
+        )
+    }
+
+    fun syncWithPairedPeer() {
+        val state = _lanSyncState.value
+        val peer = state.pairedPeer ?: return
+        if (state.isSyncing) return
+        viewModelScope.launch {
+            connectAndSyncLanPeer(peer, state.pairedHost)
+        }
+    }
+
+    fun disconnectLanPeer() {
+        _lanSyncState.value = LanSyncUiState()
+        showBanner("Disconnected LAN sync peer")
+    }
 
     override fun onCleared() {
         super.onCleared()

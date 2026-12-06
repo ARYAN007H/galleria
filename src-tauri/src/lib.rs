@@ -1,5 +1,6 @@
 pub mod commands;
 pub mod develop;
+pub mod lan_sync_server;
 pub mod models_and_updater;
 mod curation;
 mod db;
@@ -21,6 +22,7 @@ pub fn run() {
             commands::setup_state(app.handle());
             app.handle().manage(develop::EditorState::default());
             app.handle().manage(models_and_updater::TransferCancelState::default());
+            app.handle().manage(lan_sync_server::LanSyncServerState::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -99,6 +101,10 @@ pub fn run() {
             models_and_updater::check_for_app_update,
             models_and_updater::download_app_update,
             models_and_updater::install_app_update,
+            // Zero-Cloud Wi-Fi LAN Sync Server
+            lan_sync_server::start_lan_sync_server,
+            lan_sync_server::update_lan_sync_bundle,
+            lan_sync_server::stop_lan_sync_server,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

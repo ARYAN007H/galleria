@@ -53,9 +53,11 @@ import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -93,6 +95,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.galleria.android.data.model.DevelopSettings
+import com.galleria.android.data.sync.LanPairingPayload
+import com.galleria.android.data.sync.LanSyncMath
+import com.galleria.android.data.sync.LanSyncOutcome
 import com.galleria.android.data.sync.RecipeBundleItem
 import com.galleria.android.data.sync.RecipeSyncManager
 import com.galleria.android.ui.theme.GalleriaMonoFont
@@ -115,6 +120,7 @@ import kotlin.math.roundToInt
 fun QrRecipeScannerScreen(
     applyActionLabel: String = "Save Recipe",
     onImportRecipe: (RecipeBundleItem) -> Unit,
+    onConnectLanSync: (suspend (LanPairingPayload, String?) -> Result<LanSyncOutcome>)? = null,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -134,9 +140,51 @@ fun QrRecipeScannerScreen(
     var hasFlashUnit by remember { mutableStateOf(false) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
     var scannedRecipe by remember { mutableStateOf<RecipeBundleItem?>(null) }
+    var scannedLanPairing by remember { mutableStateOf<LanPairingPayload?>(null) }
+    var lanHostInput by remember { mutableStateOf("") }
+    var lanSyncBusy by remember { mutableStateOf(false) }
+    var lanSyncError by remember { mutableStateOf<String?>(null) }
+    var lanSyncOutcome by remember { mutableStateOf<LanSyncOutcome?>(null) }
     var statusNotice by remember { mutableStateOf<String?>(null) }
     var showPasteDialog by remember { mutableStateOf(false) }
     var pasteInput by remember { mutableStateOf("") }
+
+    val hasActiveScan = scannedRecipe != null || scannedLanPairing != null
+
+    val processDecodedText: (String) -> Unit = remember(haptic, onConnectLanSync) {
+        { rawText ->
+            if (scannedRecipe == null && scannedLanPairing == null) {
+                val recipe = RecipeSyncManager.parseRecipeQrUri(rawText)
+                val lan = if (recipe == null && onConnectLanSync != null) {
+                    LanSyncMath.parseLanPairingUri(rawText)
+                } else {
+                    null
+                }
+                when {
+                    recipe != null -> {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        scannedRecipe = recipe
+                        statusNotice = null
+                    }
+                    lan != null -> {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        scannedLanPairing = lan
+                        lanHostInput = lan.host.orEmpty()
+                        lanSyncError = null
+                        lanSyncOutcome = null
+                        statusNotice = null
+                    }
+                    else -> {
+                        statusNotice = if (onConnectLanSync != null) {
+                            "Not a Galleria Recipe or LAN Sync QR"
+                        } else {
+                            "Not a Galleria recipe QR"
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     BackHandler(onBack = onDismiss)
 
@@ -155,14 +203,7 @@ fun QrRecipeScannerScreen(
                 if (decoded == null) {
                     statusNotice = "No QR code found in selected image"
                 } else {
-                    val recipe = RecipeSyncManager.parseRecipeQrUri(decoded)
-                    if (recipe != null) {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        scannedRecipe = recipe
-                        statusNotice = null
-                    } else {
-                        statusNotice = "QR code is not a Galleria recipe"
-                    }
+                    processDecodedText(decoded)
                 }
             }
         }
@@ -192,20 +233,7 @@ fun QrRecipeScannerScreen(
         }
     }
 
-    val handleDecodedPayload: (String) -> Unit = remember(haptic) {
-        { rawText ->
-            if (scannedRecipe == null) {
-                val parsed = RecipeSyncManager.parseRecipeQrUri(rawText)
-                if (parsed != null) {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    scannedRecipe = parsed
-                    statusNotice = null
-                } else {
-                    statusNotice = "Not a Galleria recipe QR"
-                }
-            }
-        }
-    }
+    val handleDecodedPayload: (String) -> Unit = processDecodedText
 
     Box(
         modifier = Modifier
@@ -239,7 +267,7 @@ fun QrRecipeScannerScreen(
                                         try {
                                             val now = System.currentTimeMillis()
                                             val prev = lastAnalyzeMs.get()
-                                            if (scannedRecipe == null && now - prev >= 140L) {
+                                            if (scannedRecipe == null && scannedLanPairing == null && now - prev >= 140L) {
                                                 if (lastAnalyzeMs.compareAndSet(prev, now)) {
                                                     val text = QrRecipeDecoder.decodeFromImageProxy(imageProxy)
                                                     if (!text.isNullOrBlank()) {
@@ -273,7 +301,7 @@ fun QrRecipeScannerScreen(
             // Studio reticle scrim with animated scan beam
             ScannerReticleOverlay(
                 accentColor = tokens.accent,
-                paused = scannedRecipe != null,
+                paused = hasActiveScan,
             )
         } else {
             // Graceful fallback if camera permission was denied or device has no camera
@@ -368,7 +396,7 @@ fun QrRecipeScannerScreen(
                     modifier = Modifier.size(16.dp),
                 )
                 Text(
-                    text = "Scan Recipe QR",
+                    text = if (onConnectLanSync != null) "Scan Galleria QR" else "Scan Recipe QR",
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = Color.White,
                 )
@@ -429,7 +457,7 @@ fun QrRecipeScannerScreen(
 
         // Bottom Controls (hidden while confirmation card is visible)
         AnimatedVisibility(
-            visible = scannedRecipe == null,
+            visible = !hasActiveScan,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -442,7 +470,11 @@ fun QrRecipeScannerScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Text(
-                    text = "Point at a Galleria Desktop QR Recipe Card",
+                    text = if (onConnectLanSync != null) {
+                        "Point at a Desktop Recipe Card or Zero-Cloud LAN Sync QR"
+                    } else {
+                        "Point at a Galleria Desktop QR Recipe Card"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = Color.White.copy(alpha = 0.78f),
                     textAlign = TextAlign.Center,
@@ -612,24 +644,239 @@ fun QrRecipeScannerScreen(
                 }
             }
         }
+        // Decoded Zero-Cloud LAN Sync Confirmation Sheet
+        AnimatedVisibility(
+            visible = scannedLanPairing != null,
+            enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 2 },
+            exit = fadeOut(tween(150)) + slideOutVertically(tween(180)) { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(16.dp),
+        ) {
+            val lan = scannedLanPairing
+            if (lan != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(tokens.bgElevated)
+                        .border(1.dp, tokens.borderDefault, RoundedCornerShape(22.dp))
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "ZERO-CLOUD LAN SYNC DETECTED",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = GalleriaMonoFont),
+                                color = tokens.accent,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = lan.deviceName,
+                                style = MaterialTheme.typography.titleLarge,
+                                color = tokens.textPrimary,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(tokens.accentSubtle)
+                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(Icons.Rounded.Wifi, contentDescription = null, tint = tokens.accent, modifier = Modifier.size(13.dp))
+                                Text(
+                                    text = "WI-FI",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = GalleriaMonoFont),
+                                    color = tokens.accent,
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(tokens.bgSurface)
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column {
+                            Text(
+                                text = "PAIRING PIN",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = GalleriaMonoFont),
+                                color = tokens.textSecondary,
+                            )
+                            Text(
+                                text = LanSyncMath.formatPin(lan.pin),
+                                style = MaterialTheme.typography.titleMedium.copy(fontFamily = GalleriaMonoFont, fontWeight = FontWeight.Bold),
+                                color = tokens.textPrimary,
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = lan.host?.let { "$it:${lan.port}" } ?: "Port ${lan.port}",
+                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = GalleriaMonoFont),
+                                color = tokens.textPrimary,
+                            )
+                            Text(
+                                text = lan.peerId,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = GalleriaMonoFont),
+                                color = tokens.textSecondary,
+                            )
+                        }
+                    }
+
+                    if (lan.host == null) {
+                        OutlinedTextField(
+                            value = lanHostInput,
+                            onValueChange = {
+                                lanHostInput = it
+                                lanSyncError = null
+                            },
+                            label = { Text("Desktop Wi-Fi IP") },
+                            placeholder = { Text("192.168.1.42") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+
+                    val outcome = lanSyncOutcome
+                    if (outcome != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(tokens.accentSubtle)
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                        ) {
+                            Text(
+                                text = "Synced with ${outcome.peerName} (${outcome.host}) — updated ${outcome.updatedPhotos} photo(s), imported ${outcome.importedRecipes} recipe(s), sent ${outcome.pushedPhotos} photo(s).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.textPrimary,
+                            )
+                        }
+                    } else if (!lanSyncError.isNullOrBlank()) {
+                        Text(
+                            text = lanSyncError.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    } else {
+                        Text(
+                            text = "Transfers ratings, picks, and custom Darkroom recipes directly over local Wi-Fi. Keep Settings open on your PC.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.textSecondary,
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                scannedLanPairing = null
+                                lanSyncError = null
+                                lanSyncOutcome = null
+                            },
+                            enabled = !lanSyncBusy,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(if (outcome != null) "Scan Another" else "Cancel")
+                        }
+                        if (outcome != null) {
+                            Button(
+                                onClick = onDismiss,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = tokens.accent,
+                                    contentColor = tokens.accentOn,
+                                ),
+                                modifier = Modifier.weight(1.3f),
+                            ) {
+                                Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Done")
+                            }
+                        } else {
+                            Button(
+                                onClick = {
+                                    val handler = onConnectLanSync ?: return@Button
+                                    lanSyncBusy = true
+                                    lanSyncError = null
+                                    scope.launch {
+                                        val res = handler(lan, lanHostInput.trim().takeIf { it.isNotEmpty() })
+                                        lanSyncBusy = false
+                                        res.onSuccess { synced ->
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            lanSyncOutcome = synced
+                                        }.onFailure { err ->
+                                            lanSyncError = err.message ?: "Could not reach Desktop on local Wi-Fi."
+                                        }
+                                    }
+                                },
+                                enabled = !lanSyncBusy && onConnectLanSync != null,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = tokens.accent,
+                                    contentColor = tokens.accentOn,
+                                ),
+                                modifier = Modifier.weight(1.3f),
+                            ) {
+                                if (lanSyncBusy) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = tokens.accentOn,
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Syncing…")
+                                } else {
+                                    Icon(Icons.Rounded.Wifi, contentDescription = null, modifier = Modifier.size(17.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Connect & Sync")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if (showPasteDialog) {
         AlertDialog(
             onDismissRequest = { showPasteDialog = false },
             containerColor = tokens.bgElevated,
-            title = { Text("Paste Recipe Link", color = tokens.textPrimary) },
+            title = { Text("Paste Galleria Link", color = tokens.textPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Paste a galleria://recipe/v1?... URI copied from Galleria Desktop.",
+                        text = if (onConnectLanSync != null) {
+                            "Paste a galleria://recipe/v1?... or galleria-sync://v1?... link copied from Galleria Desktop."
+                        } else {
+                            "Paste a galleria://recipe/v1?... URI copied from Galleria Desktop."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = tokens.textSecondary,
                     )
                     OutlinedTextField(
                         value = pasteInput,
                         onValueChange = { pasteInput = it },
-                        placeholder = { Text("galleria://recipe/v1?n=...") },
+                        placeholder = { Text("galleria://recipe/v1?... or galleria-sync://v1?...") },
                         singleLine = false,
                         maxLines = 3,
                         modifier = Modifier.fillMaxWidth(),
@@ -639,13 +886,9 @@ fun QrRecipeScannerScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val parsed = RecipeSyncManager.parseRecipeQrUri(pasteInput)
+                        val raw = pasteInput
                         showPasteDialog = false
-                        if (parsed != null) {
-                            scannedRecipe = parsed
-                        } else {
-                            statusNotice = "Invalid galleria://recipe link"
-                        }
+                        processDecodedText(raw)
                     },
                 ) {
                     Text("Decode", color = tokens.accent)

@@ -355,4 +355,9 @@ identifier = "app-auto-updater"
 description = "Check GitHub Releases, download matching platform installer, and launch update"
 commands.allow = ["check_for_app_update", "download_app_update", "install_app_update"]
 
+[[permission]]
+identifier = "lan-sync-server"
+description = "Start, update, and stop the local Wi-Fi Zero-Cloud LAN Sync server"
+commands.allow = ["start_lan_sync_server", "update_lan_sync_bundle", "stop_lan_sync_server"]
+
 

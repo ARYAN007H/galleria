@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { onDestroy } from 'svelte';
     import {
         appSettings,
         updateSettings,
@@ -8,6 +9,7 @@
         invokeCommand,
         isTauri,
         pickFile,
+        customPresets,
         saveCustomPreset,
         sourceDirectories,
         albums,
@@ -27,6 +29,7 @@
     import { windowChromeInfo } from '../lib/windowChrome';
     import {
         createLanPairingSession,
+        buildLanPairingUri,
         mergeLanSyncBundles,
         serializeLanSyncBundle,
         parseLanSyncBundle,
@@ -100,10 +103,141 @@
     let fileInputEl: HTMLInputElement;
     let syncInputEl: HTMLInputElement;
     let pairingSession = createLanPairingSession('Galleria Studio');
-    $: pairingQrSvg = renderQrSvg(pairingSession.qrUri, { sizePx: 80, quietZone: 2 });
+    let lanServerRunning = false;
+    let lanConnectedPeer: string | null = null;
+    let lanServerError: string | null = null;
+    let lanUnlistenPeer: (() => void) | null = null;
+    let lanUnlistenBundle: (() => void) | null = null;
+
+    $: pairingQrSvg = renderQrSvg(pairingSession.qrUri, { sizePx: 88, quietZone: 2 });
+
+    function applyIncomingLanBundle(incoming: LanSyncBundle) {
+        const local = buildLocalSyncBundle();
+        const res = mergeLanSyncBundles(local, incoming);
+        const byFilename = new Map($photos.map((p) => [p.filename, p]));
+        for (const rec of Object.values(res.merged.records)) {
+            const target = byFilename.get(rec.filename);
+            if (!target) continue;
+            if (rec.rating > 0) setPhotoRating(target.id, rec.rating);
+            if (rec.flag !== 'none' && ($photoFlags[target.id] ?? 'none') !== rec.flag) {
+                togglePhotoFlag(target.id, rec.flag);
+            }
+        }
+        const existingIds = new Set($customSmartAlbums.map((a) => a.id));
+        for (const sa of res.merged.smartAlbums) {
+            if (!existingIds.has(sa.id)) {
+                addCustomSmartAlbum(sa.name, sa.rule, sa.description);
+            }
+        }
+        const existingPresetNames = new Set($customPresets.map((p) => p.name.toLowerCase()));
+        for (const recipe of incoming.customRecipes ?? []) {
+            if (!recipe.name || existingPresetNames.has(recipe.name.toLowerCase())) continue;
+            saveCustomPreset(recipe.name, { ...defaultAdjustments, ...recipe.adjustments });
+            existingPresetNames.add(recipe.name.toLowerCase());
+        }
+        pushToast(
+            `Synced with ${incoming.deviceName}: +${res.addedRecords} new, ${res.updatedRecords} updated, +${res.mergedRecipes} recipes`,
+            'success',
+        );
+    }
+
+    async function startDesktopLanServer(session = pairingSession) {
+        if (!isTauri) return;
+        lanServerError = null;
+        try {
+            const bundleJson = serializeLanSyncBundle(buildLocalSyncBundle());
+            const info = await invokeCommand<{
+                running: boolean;
+                host: string | null;
+                port: number;
+                peerId: string;
+                deviceName: string;
+                connectedPeer: string | null;
+            }>('start_lan_sync_server', {
+                peerId: session.peerId,
+                deviceName: session.deviceName,
+                pin: session.pin,
+                token: session.token,
+                port: session.port,
+                localBundleJson: bundleJson,
+            });
+            lanServerRunning = info.running;
+            const nextBase = {
+                peerId: session.peerId,
+                deviceName: session.deviceName,
+                host: info.host ?? undefined,
+                port: info.port,
+                pin: session.pin,
+                token: session.token,
+            };
+            pairingSession = {
+                ...nextBase,
+                qrUri: buildLanPairingUri(nextBase),
+                createdAt: session.createdAt,
+            };
+            if (!lanUnlistenPeer) {
+                const { listen } = await import('@tauri-apps/api/event');
+                lanUnlistenPeer = await listen<{ peerName: string; peerIp: string }>(
+                    'lan-sync-peer-connected',
+                    (ev) => {
+                        lanConnectedPeer = `${ev.payload.peerName} (${ev.payload.peerIp})`;
+                    },
+                );
+                lanUnlistenBundle = await listen<{ peerIp: string; bundleJson: string }>(
+                    'lan-sync-bundle-received',
+                    (ev) => {
+                        const incoming = parseLanSyncBundle(ev.payload.bundleJson);
+                        if (incoming) {
+                            applyIncomingLanBundle(incoming);
+                            // Keep desktop's outgoing bundle refreshed after merging
+                            invokeCommand('update_lan_sync_bundle', {
+                                localBundleJson: serializeLanSyncBundle(buildLocalSyncBundle()),
+                            }).catch(() => {});
+                        }
+                    },
+                );
+            }
+        } catch (err) {
+            lanServerRunning = false;
+            lanServerError = typeof err === 'string' ? err : err instanceof Error ? err.message : 'LAN server unavailable';
+        }
+    }
+
+    async function stopDesktopLanServer() {
+        if (lanUnlistenPeer) {
+            lanUnlistenPeer();
+            lanUnlistenPeer = null;
+        }
+        if (lanUnlistenBundle) {
+            lanUnlistenBundle();
+            lanUnlistenBundle = null;
+        }
+        if (isTauri && lanServerRunning) {
+            await invokeCommand('stop_lan_sync_server').catch(() => {});
+        }
+        lanServerRunning = false;
+        lanConnectedPeer = null;
+    }
+
+    $: if (isTauri && $showSettings && !lanServerRunning && !lanServerError) {
+        void startDesktopLanServer(pairingSession);
+    }
+
+    $: if (!$showSettings && lanServerRunning) {
+        void stopDesktopLanServer();
+    }
+
+    onDestroy(() => {
+        void stopDesktopLanServer();
+    });
 
     function refreshLanPairing() {
+        lanConnectedPeer = null;
+        lanServerError = null;
         pairingSession = createLanPairingSession('Galleria Studio');
+        if (isTauri) {
+            void startDesktopLanServer(pairingSession);
+        }
     }
 
     function buildLocalSyncBundle(): LanSyncBundle {
@@ -127,6 +261,11 @@
             exportedAt: Date.now(),
             records,
             smartAlbums: $customSmartAlbums,
+            customRecipes: $customPresets.map((p) => ({
+                name: p.name,
+                updatedAt: Date.now(),
+                adjustments: p.adjustments,
+            })),
         };
     }
 
@@ -157,27 +296,7 @@
                 pushToast('Selected file is not a valid Galleria LAN Sync bundle.', 'warning');
                 return;
             }
-            const local = buildLocalSyncBundle();
-            const res = mergeLanSyncBundles(local, incoming);
-            const byFilename = new Map($photos.map((p) => [p.filename, p]));
-            for (const rec of Object.values(res.merged.records)) {
-                const target = byFilename.get(rec.filename);
-                if (!target) continue;
-                if (rec.rating > 0) setPhotoRating(target.id, rec.rating);
-                if (rec.flag !== 'none' && ($photoFlags[target.id] ?? 'none') !== rec.flag) {
-                    togglePhotoFlag(target.id, rec.flag);
-                }
-            }
-            const existingIds = new Set($customSmartAlbums.map((a) => a.id));
-            for (const sa of res.merged.smartAlbums) {
-                if (!existingIds.has(sa.id)) {
-                    addCustomSmartAlbum(sa.name, sa.rule, sa.description);
-                }
-            }
-            pushToast(
-                `Merged from ${incoming.deviceName}: +${res.addedRecords} new, ${res.updatedRecords} updated, +${res.mergedSmartAlbums} smart albums`,
-                'success',
-            );
+            applyIncomingLanBundle(incoming);
         } catch {
             pushToast('Could not read LAN Sync bundle.', 'error');
         }
@@ -497,19 +616,46 @@
                     </div>
 
                     <div class="flex items-center gap-3 rounded-xl p-2.5" style="background: var(--bg-elevated);">
-                        <div class="h-20 w-20 shrink-0 overflow-hidden rounded-lg bg-white p-1">
+                        <div class="h-[88px] w-[88px] shrink-0 overflow-hidden rounded-lg bg-white p-1">
                             {@html pairingQrSvg}
                         </div>
                         <div class="min-w-0 flex-1 space-y-1">
-                            <div class="text-[10.5px] font-semibold uppercase tracking-wider" style="color: var(--text-tertiary);">
-                                Pairing PIN
+                            <div class="flex items-center justify-between gap-2">
+                                <div class="text-[10.5px] font-semibold uppercase tracking-wider" style="color: var(--text-tertiary);">
+                                    Pairing PIN
+                                </div>
+                                {#if lanServerRunning}
+                                    <span
+                                        class="rounded-full px-2 py-0.5 text-[9.5px] font-semibold"
+                                        style="background: var(--accent-subtle); color: var(--accent-text);"
+                                    >
+                                        {lanConnectedPeer ? 'Paired' : 'Wi-Fi Ready'}
+                                    </span>
+                                {/if}
                             </div>
                             <div class="font-mono-tech text-base font-bold tracking-[0.18em] tabular-nums" style="color: var(--text-primary);">
                                 {pairingSession.pin}
                             </div>
                             <div class="font-mono-tech truncate text-[10px]" style="color: var(--text-tertiary);">
-                                {pairingSession.peerId} · Port {pairingSession.port}
+                                {#if pairingSession.host}
+                                    {pairingSession.host}:{pairingSession.port} · {pairingSession.peerId}
+                                {:else}
+                                    {pairingSession.peerId} · Port {pairingSession.port}
+                                {/if}
                             </div>
+                            {#if lanConnectedPeer}
+                                <div class="truncate text-[10px] font-medium" style="color: var(--accent-text);">
+                                    Connected: {lanConnectedPeer}
+                                </div>
+                            {:else if lanServerError}
+                                <div class="truncate text-[10px]" style="color: #ef4444;">
+                                    {lanServerError}
+                                </div>
+                            {:else}
+                                <div class="truncate text-[10px]" style="color: var(--text-tertiary);">
+                                    Scan with Galleria Android QR Scanner
+                                </div>
+                            {/if}
                         </div>
                     </div>
 

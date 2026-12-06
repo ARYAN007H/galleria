@@ -1,0 +1,375 @@
+package com.galleria.android.data.sync
+
+import com.galleria.android.data.model.DevColor
+import com.galleria.android.data.model.DevEffects
+import com.galleria.android.data.model.DevGrain
+import com.galleria.android.data.model.DevLight
+import com.galleria.android.data.model.DevVignette
+import com.galleria.android.data.model.DevWhiteBalance
+import com.galleria.android.data.model.DevelopSettings
+import com.galleria.android.security.SecuritySanitizer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+
+data class LanPairingPayload(
+    val peerId: String,
+    val deviceName: String,
+    val host: String?,
+    val port: Int,
+    val pin: String,
+    val token: String,
+    val rawUri: String,
+)
+
+@Serializable
+data class LanSyncAdjustmentsDto(
+    val exposure: Float = 0f,
+    val contrast: Float = 0f,
+    val highlights: Float = 0f,
+    val shadows: Float = 0f,
+    val temperature: Float = 6500f,
+    val tint: Float = 0f,
+    val vibrance: Float = 0f,
+    val saturation: Float = 0f,
+    val clarity: Float = 0f,
+    val grainAmount: Float = 0f,
+    val vignetteAmount: Float = 0f,
+    val monochrome: Boolean = false,
+) {
+    fun toDevelopSettings(): DevelopSettings = DevelopSettings(
+        treatment = if (monochrome) "bw" else "color",
+        wb = DevWhiteBalance(temp = temperature, tint = tint),
+        light = DevLight(
+            exposure = exposure,
+            contrast = contrast,
+            highlights = highlights,
+            shadows = shadows,
+        ),
+        color = DevColor(vibrance = vibrance, saturation = saturation),
+        effects = DevEffects(clarity = clarity),
+        grain = DevGrain(amount = grainAmount),
+        vignette = DevVignette(amount = vignetteAmount),
+    ).sanitized()
+
+    companion object {
+        fun fromDevelopSettings(s: DevelopSettings): LanSyncAdjustmentsDto = LanSyncAdjustmentsDto(
+            exposure = s.light.exposure,
+            contrast = s.light.contrast,
+            highlights = s.light.highlights,
+            shadows = s.light.shadows,
+            temperature = s.wb.temp,
+            tint = s.wb.tint,
+            vibrance = s.color.vibrance,
+            saturation = s.color.saturation,
+            clarity = s.effects.clarity,
+            grainAmount = s.grain.amount,
+            vignetteAmount = s.vignette.amount,
+            monochrome = s.treatment == "bw",
+        )
+    }
+}
+
+@Serializable
+data class LanSyncPhotoRecordDto(
+    val filename: String,
+    val rating: Int = 0,
+    val flag: String = "none",
+    val updatedAt: Long = 0L,
+    val adjustments: LanSyncAdjustmentsDto? = null,
+)
+
+@Serializable
+data class LanSyncRecipeRecordDto(
+    val name: String,
+    val updatedAt: Long = 0L,
+    val adjustments: LanSyncAdjustmentsDto = LanSyncAdjustmentsDto(),
+)
+
+@Serializable
+data class LanSyncBundleDto(
+    val schema: String = "galleria-lan-sync-v1",
+    val peerId: String = "android",
+    val deviceName: String = "Galleria Android",
+    val exportedAt: Long = 0L,
+    val records: Map<String, LanSyncPhotoRecordDto> = emptyMap(),
+    val customRecipes: List<LanSyncRecipeRecordDto> = emptyList(),
+)
+
+@Serializable
+data class LanPeerPingDto(
+    val ok: Boolean = false,
+    val protocol: String = "",
+    val peerId: String = "",
+    val deviceName: String = "",
+    val recordCount: Int = 0,
+)
+
+data class LanSyncOutcome(
+    val peerName: String,
+    val host: String,
+    val port: Int,
+    val updatedPhotos: Int,
+    val importedRecipes: Int,
+    val pushedPhotos: Int,
+    val pushedRecipes: Int,
+)
+
+/**
+ * Pure JVM-testable parser & strict RFC1918 LAN IPv4 validator for `galleria-sync://v1?...` QR codes.
+ */
+object LanSyncMath {
+    private const val PREFIX = "galleria-sync://v1?"
+
+    /**
+     * Strictly allows private RFC 1918 IPv4 addresses only (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16).
+     * Rejects public IPs, loopback, link-local metadata (169.254.169.254), and arbitrary hostnames.
+     */
+    fun isPrivateLanIpv4(raw: String): Boolean {
+        val trimmed = raw.trim()
+        val parts = trimmed.split('.')
+        if (parts.size != 4) return false
+        val octets = parts.map { part ->
+            if (part.isEmpty() || part.length > 3 || !part.all { it.isDigit() }) return false
+            val v = part.toIntOrNull() ?: return false
+            if (v !in 0..255) return false
+            v
+        }
+        val a = octets[0]
+        val b = octets[1]
+        return a == 10 || (a == 172 && b in 16..31) || (a == 192 && b == 168)
+    }
+
+    fun parseLanPairingUri(raw: String): LanPairingPayload? {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith(PREFIX, ignoreCase = true) || trimmed.length > 1024) return null
+        val query = trimmed.substring(PREFIX.length)
+        if (query.isBlank()) return null
+
+        val params = mutableMapOf<String, String>()
+        for (pair in query.split('&')) {
+            val idx = pair.indexOf('=')
+            if (idx <= 0) continue
+            val key = decodeParam(pair.substring(0, idx))
+            val value = decodeParam(pair.substring(idx + 1))
+            if (key.isNotEmpty()) params[key] = value
+        }
+
+        val peerId = SecuritySanitizer.sanitizeDisplayLabel(params["peer"].orEmpty(), 32, "")
+        val token = params["tok"].orEmpty().trim()
+        val pin = params["pin"].orEmpty().trim()
+        if (peerId.isBlank() || token.length < 12 || token.length > 96 || !token.all { it.isLetterOrDigit() || it == '-' || it == '_' }) {
+            return null
+        }
+        if (pin.length != 6 || !pin.all { it.isDigit() }) {
+            return null
+        }
+        val port = params["port"]?.toIntOrNull()?.takeIf { it in 1024..65535 } ?: 47831
+        val rawHost = params["host"]?.trim().orEmpty()
+        val validHost = if (rawHost.isNotEmpty()) {
+            if (!isPrivateLanIpv4(rawHost)) return null else rawHost
+        } else {
+            null
+        }
+        val deviceName = SecuritySanitizer.sanitizeDisplayLabel(
+            params["name"].orEmpty(),
+            40,
+            "Galleria Desktop",
+        )
+
+        return LanPairingPayload(
+            peerId = peerId,
+            deviceName = deviceName,
+            host = validHost,
+            port = port,
+            pin = pin,
+            token = token,
+            rawUri = trimmed,
+        )
+    }
+
+    fun formatPin(pin: String): String {
+        val digits = pin.filter { it.isDigit() }
+        return if (digits.length == 6) "${digits.substring(0, 3)} ${digits.substring(3)}" else pin
+    }
+
+    fun sanitizeHeaderValue(raw: String): String =
+        raw.filter { it.code in 32..126 && it != '\r' && it != '\n' }.take(96)
+
+    private fun decodeParam(s: String): String =
+        runCatching { URLDecoder.decode(s, StandardCharsets.UTF_8.name()) }.getOrDefault(s)
+}
+
+/**
+ * Direct local-Wi-Fi HTTP/1.1 peer client over TCP sockets restricted strictly to validated
+ * RFC 1918 LAN IPv4 addresses. Keeps AndroidManifest `usesCleartextTraffic="false"` intact
+ * for all internet requests while allowing instant zero-cloud LAN sync with Desktop.
+ */
+object LanSyncClient {
+    private const val CONNECT_TIMEOUT_MS = 5_000
+    private const val READ_TIMEOUT_MS = 12_000
+    private const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    suspend fun pingPeer(
+        pairing: LanPairingPayload,
+        hostOverride: String? = null,
+        localDeviceName: String = "Galleria Android",
+    ): Result<LanPeerPingDto> = withContext(Dispatchers.IO) {
+        runCatching {
+            val host = resolveValidHost(pairing, hostOverride)
+            val resp = executeLanHttp(
+                host = host,
+                port = pairing.port,
+                method = "GET",
+                path = "/api/lan-sync/ping",
+                token = pairing.token,
+                pin = pairing.pin,
+                deviceName = localDeviceName,
+                bodyBytes = null,
+            )
+            ensureSuccessStatus(resp.statusCode, resp.body)
+            json.decodeFromString<LanPeerPingDto>(resp.body)
+        }
+    }
+
+    suspend fun exchangeBundle(
+        pairing: LanPairingPayload,
+        outgoing: LanSyncBundleDto,
+        hostOverride: String? = null,
+    ): Result<LanSyncBundleDto> = withContext(Dispatchers.IO) {
+        runCatching {
+            val host = resolveValidHost(pairing, hostOverride)
+            val payloadBytes = json.encodeToString(outgoing).toByteArray(StandardCharsets.UTF_8)
+            if (payloadBytes.size > MAX_RESPONSE_BYTES) {
+                throw IllegalStateException("Sync bundle is too large to transfer.")
+            }
+            val resp = executeLanHttp(
+                host = host,
+                port = pairing.port,
+                method = "POST",
+                path = "/api/lan-sync/exchange",
+                token = pairing.token,
+                pin = pairing.pin,
+                deviceName = outgoing.deviceName,
+                bodyBytes = payloadBytes,
+            )
+            ensureSuccessStatus(resp.statusCode, resp.body)
+            val parsed = json.decodeFromString<LanSyncBundleDto>(resp.body)
+            if (parsed.schema != "galleria-lan-sync-v1") {
+                throw IllegalStateException("Unexpected sync bundle schema from Desktop.")
+            }
+            parsed
+        }
+    }
+
+    private fun resolveValidHost(pairing: LanPairingPayload, hostOverride: String?): String {
+        val chosen = hostOverride?.trim()?.takeIf { it.isNotEmpty() } ?: pairing.host
+            ?: throw IllegalArgumentException("Enter your Desktop's local Wi-Fi IP (e.g. 192.168.1.42).")
+        if (!LanSyncMath.isPrivateLanIpv4(chosen)) {
+            throw SecurityException("Only private local Wi-Fi IPv4 addresses (192.168.x.x / 10.x.x.x / 172.16–31.x.x) are allowed.")
+        }
+        return chosen
+    }
+
+    private fun ensureSuccessStatus(statusCode: Int, body: String) {
+        when (statusCode) {
+            in 200..299 -> return
+            401 -> throw IllegalStateException("Pairing PIN or token rejected — refresh the QR code on Desktop.")
+            410 -> throw IllegalStateException("Pairing session expired — refresh the QR code on Desktop.")
+            429 -> throw IllegalStateException("Too many failed attempts — refresh the QR code on Desktop.")
+            else -> throw IllegalStateException("Desktop LAN Sync returned HTTP $statusCode${if (body.isNotBlank()) "." else ""}")
+        }
+    }
+
+    private data class RawHttpResponse(val statusCode: Int, val body: String)
+
+    private fun executeLanHttp(
+        host: String,
+        port: Int,
+        method: String,
+        path: String,
+        token: String,
+        pin: String,
+        deviceName: String,
+        bodyBytes: ByteArray?,
+    ): RawHttpResponse {
+        val safeToken = LanSyncMath.sanitizeHeaderValue(token)
+        val safePin = LanSyncMath.sanitizeHeaderValue(pin)
+        val safeDevice = LanSyncMath.sanitizeHeaderValue(deviceName)
+
+        Socket().use { socket ->
+            socket.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+            socket.soTimeout = READ_TIMEOUT_MS
+
+            val reqHeaders = buildString {
+                append("$method $path HTTP/1.1\r\n")
+                append("Host: $host:$port\r\n")
+                append("X-Galleria-Token: $safeToken\r\n")
+                append("X-Galleria-Pin: $safePin\r\n")
+                append("X-Galleria-Device: $safeDevice\r\n")
+                if (bodyBytes != null) {
+                    append("Content-Type: application/json; charset=utf-8\r\n")
+                    append("Content-Length: ${bodyBytes.size}\r\n")
+                }
+                append("Connection: close\r\n\r\n")
+            }
+
+            val out = socket.getOutputStream()
+            out.write(reqHeaders.toByteArray(StandardCharsets.UTF_8))
+            if (bodyBytes != null) {
+                out.write(bodyBytes)
+            }
+            out.flush()
+
+            val input = BufferedInputStream(socket.getInputStream())
+            val rawOut = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                if (rawOut.size() + n > MAX_RESPONSE_BYTES + 16_384) {
+                    throw IllegalStateException("Response exceeded 2 MiB safety cap.")
+                }
+                rawOut.write(buf, 0, n)
+            }
+
+            val bytes = rawOut.toByteArray()
+            val sepIdx = findHeaderEnd(bytes)
+            if (sepIdx < 0) {
+                throw IllegalStateException("Malformed response from Desktop LAN Sync.")
+            }
+            val headerStr = String(bytes, 0, sepIdx, StandardCharsets.UTF_8)
+            val statusLine = headerStr.lineSequence().firstOrNull().orEmpty()
+            val statusCode = statusLine.split(' ').getOrNull(1)?.toIntOrNull()
+                ?: throw IllegalStateException("Invalid HTTP status from Desktop.")
+            val bodyStr = String(bytes, sepIdx + 4, bytes.size - (sepIdx + 4), StandardCharsets.UTF_8)
+            return RawHttpResponse(statusCode, bodyStr)
+        }
+    }
+
+    private fun findHeaderEnd(bytes: ByteArray): Int {
+        for (i in 0..bytes.size - 4) {
+            if (bytes[i] == '\r'.code.toByte() &&
+                bytes[i + 1] == '\n'.code.toByte() &&
+                bytes[i + 2] == '\r'.code.toByte() &&
+                bytes[i + 3] == '\n'.code.toByte()
+            ) {
+                return i
+            }
+        }
+        return -1
+    }
+}

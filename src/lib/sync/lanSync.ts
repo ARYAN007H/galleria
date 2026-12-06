@@ -8,6 +8,7 @@ import type { SmartAlbum } from '../albums/smartAlbums';
 export interface LanPairingSession {
     peerId: string;
     deviceName: string;
+    host?: string;
     port: number;
     pin: string;
     token: string;
@@ -23,6 +24,12 @@ export interface SyncedPhotoRecord {
     adjustments?: Partial<AdjustmentState>;
 }
 
+export interface SyncedRecipeRecord {
+    name: string;
+    updatedAt: number;
+    adjustments: Partial<AdjustmentState>;
+}
+
 export interface LanSyncBundle {
     schema: 'galleria-lan-sync-v1';
     peerId: string;
@@ -30,6 +37,7 @@ export interface LanSyncBundle {
     exportedAt: number;
     records: Record<string, SyncedPhotoRecord>;
     smartAlbums: SmartAlbum[];
+    customRecipes?: SyncedRecipeRecord[];
 }
 
 export interface LanSyncMergeResult {
@@ -37,35 +45,69 @@ export interface LanSyncMergeResult {
     addedRecords: number;
     updatedRecords: number;
     mergedSmartAlbums: number;
+    mergedRecipes: number;
+}
+
+/**
+ * Strictly validates an RFC 1918 private LAN IPv4 address (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16).
+ */
+export function isPrivateLanIpv4(raw: string): boolean {
+    const trimmed = raw.trim();
+    const parts = trimmed.split('.');
+    if (parts.length !== 4) return false;
+    const nums = parts.map((p) => (/^\d{1,3}$/.test(p) ? Number.parseInt(p, 10) : NaN));
+    if (nums.some((n) => !Number.isFinite(n) || n < 0 || n > 255)) return false;
+    const [a, b] = nums;
+    return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
 }
 
 function randomHex(len: number): string {
-    const chars = '0123456789abcdef';
-    let out = '';
-    for (let i = 0; i < len; i++) {
-        out += chars[Math.floor(Math.random() * chars.length)];
+    const bytes = new Uint8Array(Math.ceil(len / 2));
+    if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.getRandomValues === 'function') {
+        globalThis.crypto.getRandomValues(bytes);
+    } else {
+        for (let i = 0; i < bytes.length; i++) {
+            bytes[i] = Math.floor(Math.random() * 256);
+        }
     }
-    return out;
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('').slice(0, len);
 }
 
-export function createLanPairingSession(deviceName = 'Galleria Desktop', port = 47831): LanPairingSession {
+function randomSixDigitPin(): string {
+    if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.getRandomValues === 'function') {
+        const buf = new Uint32Array(1);
+        globalThis.crypto.getRandomValues(buf);
+        return String(100000 + (buf[0] % 900000));
+    }
+    return String(100000 + Math.floor(Math.random() * 900000));
+}
+
+export function buildLanPairingUri(session: Omit<LanPairingSession, 'qrUri' | 'createdAt'>): string {
+    const params = new URLSearchParams();
+    if (session.host && isPrivateLanIpv4(session.host)) {
+        params.set('host', session.host.trim());
+    }
+    params.set('peer', session.peerId);
+    params.set('name', session.deviceName.slice(0, 24));
+    params.set('port', String(session.port));
+    params.set('tok', session.token);
+    params.set('pin', session.pin);
+    return `galleria-sync://v1?${params.toString()}`;
+}
+
+export function createLanPairingSession(
+    deviceName = 'Galleria Desktop',
+    port = 47831,
+    host?: string,
+): LanPairingSession {
     const peerId = `glr-${randomHex(8)}`;
-    const token = randomHex(16);
-    const pin = String(100000 + Math.floor(Math.random() * 900000));
-    const params = new URLSearchParams({
-        peer: peerId,
-        name: deviceName.slice(0, 24),
-        port: String(port),
-        tok: token,
-        pin,
-    });
+    const token = randomHex(24);
+    const pin = randomSixDigitPin();
+    const validHost = host && isPrivateLanIpv4(host) ? host.trim() : undefined;
+    const base = { peerId, deviceName, host: validHost, port, pin, token };
     return {
-        peerId,
-        deviceName,
-        port,
-        pin,
-        token,
-        qrUri: `galleria-sync://v1?${params.toString()}`,
+        ...base,
+        qrUri: buildLanPairingUri(base),
         createdAt: Date.now(),
     };
 }
@@ -77,10 +119,15 @@ export function parseLanPairingUri(uri: string): Partial<LanPairingSession> | nu
     const peerId = params.get('peer');
     const token = params.get('tok');
     if (!peerId || !token) return null;
+    const rawHost = params.get('host')?.trim() ?? '';
+    const host = rawHost && isPrivateLanIpv4(rawHost) ? rawHost : undefined;
+    const rawPort = Number.parseInt(params.get('port') ?? '47831', 10);
+    const port = Number.isFinite(rawPort) && rawPort >= 1024 && rawPort <= 65535 ? rawPort : 47831;
     return {
         peerId,
-        deviceName: params.get('name') ?? 'Galleria Peer',
-        port: Number.parseInt(params.get('port') ?? '47831', 10) || 47831,
+        deviceName: (params.get('name') ?? 'Galleria Peer').slice(0, 40),
+        host,
+        port,
         pin: params.get('pin') ?? '',
         token,
         qrUri: trimmed,
@@ -120,6 +167,19 @@ export function mergeLanSyncBundles(local: LanSyncBundle, incoming: LanSyncBundl
         }
     }
 
+    const recipeMap = new Map<string, SyncedRecipeRecord>();
+    for (const r of local.customRecipes ?? []) recipeMap.set(r.name.toLowerCase(), r);
+    let mergedRecipes = 0;
+    for (const r of incoming.customRecipes ?? []) {
+        const key = r.name.trim().toLowerCase();
+        if (!key) continue;
+        const existing = recipeMap.get(key);
+        if (!existing || r.updatedAt > existing.updatedAt) {
+            recipeMap.set(key, r);
+            mergedRecipes++;
+        }
+    }
+
     return {
         merged: {
             schema: 'galleria-lan-sync-v1',
@@ -128,10 +188,12 @@ export function mergeLanSyncBundles(local: LanSyncBundle, incoming: LanSyncBundl
             exportedAt: Date.now(),
             records,
             smartAlbums: Array.from(albumMap.values()),
+            customRecipes: Array.from(recipeMap.values()),
         },
         addedRecords,
         updatedRecords,
         mergedSmartAlbums,
+        mergedRecipes,
     };
 }
 
@@ -152,6 +214,7 @@ export function parseLanSyncBundle(raw: string): LanSyncBundle | null {
             exportedAt: Number(parsed.exportedAt ?? Date.now()),
             records: parsed.records,
             smartAlbums: Array.isArray(parsed.smartAlbums) ? parsed.smartAlbums : [],
+            customRecipes: Array.isArray(parsed.customRecipes) ? parsed.customRecipes : [],
         };
     } catch {
         return null;
