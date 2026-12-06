@@ -7,6 +7,7 @@ import {
     applyCubeLutRgba,
     BUILT_IN_LUTS,
     resolveCubeLutById,
+    resampleCubeLut,
 } from './editing/cubeLut';
 import { serializeXmpSidecar, parseXmpSidecar } from './editing/xmpSidecar';
 import { defaultAdjustments } from './editing/adjustments';
@@ -19,6 +20,9 @@ import {
     convertSrgbTripletToColorSpace,
     rgba8ToRgb16,
     encodeTiff16,
+    buildRgbIccProfile,
+    injectJpegIccProfile,
+    injectPngIccProfile,
 } from './editing/exportFormats';
 import { generateQrMatrix, renderQrSvg } from './editing/qrCode';
 import {
@@ -47,7 +51,9 @@ import {
     scoreSemanticPhotoMatch,
     ONNX_MODEL_CATALOG,
     isTrustedModelUrl,
+    getActiveEngineBadge,
 } from './search/semanticSearch';
+import { computeFrameLayout, defaultFrameRecipe } from './framing/frameEngine';
 import {
     parseSemver,
     isNewerVersion,
@@ -916,6 +922,137 @@ test('Geo clustering never assigns synthetic showcase coordinates to real deskto
     assert.equal(clusterGeoLocations([demoShowcasePhoto]).length, 1);
 });
 
+test('Lens Blur engine badge exposes string .label (never renders [object Object])', () => {
+    const badge = getActiveEngineBadge('depth-bokeh');
+    assert.equal(typeof badge.label, 'string');
+    assert.ok(badge.label.length > 5);
+    assert.ok(!badge.label.includes('[object Object]'));
+});
 
+test('Wide-gamut ICC v2.1 profiles embed cleanly into TIFF (Tag 34675), JPEG (APP2), and PNG (iCCP)', () => {
+    for (const cs of ['srgb', 'display-p3', 'adobe-rgb'] as const) {
+        const icc = buildRgbIccProfile(cs);
+        assert.ok(icc.length > 256);
+        const dv = new DataView(icc.buffer);
+        assert.equal(dv.getUint32(0, false), icc.length);
+        assert.equal(String.fromCharCode(icc[36], icc[37], icc[38], icc[39]), 'acsp');
+    }
 
+    // Verify TIFF Tag 34675 (0x8773) is present in IFD0
+    const rgba = new Uint8ClampedArray([255, 64, 32, 255, 10, 200, 128, 255]);
+    const tiff = encodeTiff16(2, 1, rgba, 'display-p3', 300);
+    const tdv = new DataView(tiff.buffer);
+    const entryCount = tdv.getUint16(8, true);
+    assert.equal(entryCount, 13);
+    let foundIccTag = false;
+    for (let i = 0; i < entryCount; i++) {
+        const tag = tdv.getUint16(10 + i * 12, true);
+        if (tag === 34675) {
+            foundIccTag = true;
+            const iccLen = tdv.getUint32(10 + i * 12 + 4, true);
+            const iccOff = tdv.getUint32(10 + i * 12 + 8, true);
+            assert.equal(String.fromCharCode(tiff[iccOff + 36], tiff[iccOff + 37], tiff[iccOff + 38], tiff[iccOff + 39]), 'acsp');
+            assert.ok(iccLen > 256);
+        }
+    }
+    assert.equal(foundIccTag, true);
 
+    // Verify JPEG APP2 ICC_PROFILE injection
+    const fakeJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+    const taggedJpeg = injectJpegIccProfile(fakeJpeg, 'display-p3');
+    assert.equal(taggedJpeg[0], 0xff);
+    assert.equal(taggedJpeg[1], 0xd8);
+    assert.equal(taggedJpeg[2], 0xff);
+    assert.equal(taggedJpeg[3], 0xe2);
+    assert.equal(String.fromCharCode(...taggedJpeg.slice(6, 17)), 'ICC_PROFILE');
+
+    // Verify PNG iCCP chunk injection right after IHDR
+    const fakePng = new Uint8Array(33 + 12);
+    fakePng.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+    new DataView(fakePng.buffer).setUint32(8, 13, false); // IHDR len=13
+    fakePng.set([0x49, 0x48, 0x44, 0x52], 12);
+    const taggedPng = injectPngIccProfile(fakePng, 'adobe-rgb');
+    assert.equal(String.fromCharCode(...taggedPng.slice(37, 41)), 'iCCP');
+});
+
+test('LAN Sync cross-matches Desktop subfolder keys with Android bucket/bare keys and preserves adjustments', () => {
+    const p1 = makePhoto(1, { filename: 'IMG_4021.JPG', folderRel: '2025/Kyoto' });
+    const localRecs = buildLanSyncRecords(
+        [p1],
+        { 1: 4 },
+        { 1: 'pick' },
+        { 1: 1000 },
+        { 1: { exposure: 0.35, contrast: 12 } },
+    );
+    assert.equal(localRecs['2025/Kyoto/IMG_4021.JPG'].adjustments?.exposure, 0.35);
+
+    const localBundle: LanSyncBundle = {
+        schema: 'galleria-lan-sync-v1',
+        peerId: 'desk',
+        deviceName: 'Desktop',
+        exportedAt: 1000,
+        records: localRecs,
+        smartAlbums: [],
+    };
+    const androidBundle: LanSyncBundle = {
+        schema: 'galleria-lan-sync-v1',
+        peerId: 'android-1',
+        deviceName: 'Pixel',
+        exportedAt: 2500,
+        records: {
+            'Camera/IMG_4021.JPG': {
+                filename: 'IMG_4021.JPG',
+                relativeKey: 'Camera/IMG_4021.JPG',
+                rating: 5,
+                flag: 'pick',
+                updatedAt: 2500,
+                adjustments: { exposure: 0.6 },
+            },
+        },
+        smartAlbums: [],
+    };
+    const conflicts = detectLanSyncConflicts(localBundle, androidBundle);
+    assert.equal(conflicts.length, 1);
+    assert.equal(conflicts[0].key, '2025/Kyoto/IMG_4021.JPG');
+
+    const merged = mergeLanSyncBundles(localBundle, androidBundle);
+    assert.equal(Object.keys(merged.merged.records).length, 1);
+    assert.equal(merged.merged.records['2025/Kyoto/IMG_4021.JPG'].rating, 5);
+    assert.equal(merged.merged.records['2025/Kyoto/IMG_4021.JPG'].adjustments?.exposure, 0.6);
+});
+
+test('resampleCubeLut downsamples 65^3 LUT cleanly to 33^3 while preserving color response', () => {
+    const size = 65;
+    const data = new Float32Array(size * size * size * 3);
+    let idx = 0;
+    for (let b = 0; b < size; b++) {
+        for (let g = 0; g < size; g++) {
+            for (let r = 0; r < size; r++) {
+                data[idx++] = Math.min(1, (r / (size - 1)) * 0.9 + 0.05);
+                data[idx++] = g / (size - 1);
+                data[idx++] = (b / (size - 1)) * 0.85;
+            }
+        }
+    }
+    const big = {
+        id: 'custom-65',
+        title: 'Cinema 65',
+        size,
+        domainMin: [0, 0, 0] as [number, number, number],
+        domainMax: [1, 1, 1] as [number, number, number],
+        data,
+    };
+    const compact = resampleCubeLut(big, 33);
+    assert.equal(compact.size, 33);
+    const [r0, g0, b0] = sampleCubeLutRgb(big, 0.5, 0.25, 0.8);
+    const [r1, g1, b1] = sampleCubeLutRgb(compact, 0.5, 0.25, 0.8);
+    assert.ok(Math.abs(r0 - r1) < 0.01);
+    assert.ok(Math.abs(g0 - g1) < 0.01);
+    assert.ok(Math.abs(b0 - b1) < 0.01);
+});
+
+test('Print Lab customAspectRatio overrides recipe.aspect in computeFrameLayout', () => {
+    const layout = computeFrameLayout(3000, 2000, { ...defaultFrameRecipe, aspect: 'original' }, 2400, 4 / 5);
+    assert.equal(layout.canvasH, 2400);
+    assert.equal(layout.canvasW, Math.round(2400 * (4 / 5)));
+});

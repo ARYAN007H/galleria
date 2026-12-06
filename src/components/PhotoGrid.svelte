@@ -1307,22 +1307,40 @@
                         {@const rec = getCuratedRecord(photo.id)}
                         {@const exif = formatPhotoExif(photo, rec)}
                         <article class="group flex flex-col" style="contain: layout style;">
-                            <button
-                                type="button"
+                            <div
                                 class="relative overflow-hidden rounded-[22px] p-6 text-left transition-transform duration-300 group-hover:-translate-y-0.5"
                                 style="background: var(--bg-elevated); box-shadow: var(--shadow-md);"
-                                on:click={() => dispatch('openDetail', photo)}
                             >
-                                <div class="aspect-[4/3] w-full overflow-hidden rounded-xl bg-black/5">
-                                    <GridImage
-                                        path={photo.path}
-                                        overrideSrc={$editedPreviewCache[photo.id] ?? null}
-                                        alt={rec?.title || photo.filename}
-                                        fallbackLabel={photo.filename}
-                                        imgClass="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
-                                    />
+                                <div class="relative aspect-[4/3] w-full overflow-hidden rounded-xl bg-black/5">
+                                    <button
+                                        type="button"
+                                        class="h-full w-full text-left"
+                                        on:click={() => dispatch('openDetail', photo)}
+                                    >
+                                        <GridImage
+                                            path={photo.path}
+                                            overrideSrc={$editedPreviewCache[photo.id] ?? null}
+                                            alt={rec?.title || photo.filename}
+                                            fallbackLabel={photo.filename}
+                                            imgClass="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
+                                        />
+                                    </button>
+                                    {#if stackBursts}
+                                        {@const bInfo = burstInfoByPhotoId.get(photo.id)}
+                                        {#if bInfo}
+                                            <button
+                                                type="button"
+                                                data-burst-stack-toggle={bInfo.stackId}
+                                                class="absolute left-3 bottom-3 z-10 flex items-center gap-1 rounded-full bg-black/80 px-2.5 py-1 font-mono-tech text-[10px] font-semibold text-white shadow hover:bg-black"
+                                                title={bInfo.expanded ? 'Collapse burst stack' : 'Expand burst stack'}
+                                                on:click|stopPropagation={() => toggleBurstStack(bInfo.stackId)}
+                                            >
+                                                <span>{bInfo.count} shots · {bInfo.expanded ? 'Collapse' : 'Expand'}</span>
+                                            </button>
+                                        {/if}
+                                    {/if}
                                 </div>
-                            </button>
+                            </div>
 
                             <div class="mt-3.5 flex items-baseline justify-between gap-4 px-2">
                                 <div class="min-w-0">
@@ -1374,18 +1392,34 @@
                                     <span>{String(idx + 1).padStart(2, '0')}A</span>
                                     <span class="text-white/45">{rec?.filmStock || photo.source || 'RAW'}</span>
                                 </div>
-                                <button
-                                    type="button"
-                                    class="aspect-[3/2] overflow-hidden rounded-xl border border-white/10 bg-black transition-colors group-hover:border-[#7EB2FF]/70"
-                                    on:click={() => dispatch('openDetail', photo)}
-                                >
-                                    <GridImage
-                                        path={photo.path}
-                                        overrideSrc={$editedPreviewCache[photo.id] ?? null}
-                                        alt={rec?.title || photo.filename}
-                                        fallbackLabel={photo.filename}
-                                    />
-                                </button>
+                                <div class="relative aspect-[3/2] overflow-hidden rounded-xl border border-white/10 bg-black transition-colors group-hover:border-[#7EB2FF]/70">
+                                    <button
+                                        type="button"
+                                        class="h-full w-full"
+                                        on:click={() => dispatch('openDetail', photo)}
+                                    >
+                                        <GridImage
+                                            path={photo.path}
+                                            overrideSrc={$editedPreviewCache[photo.id] ?? null}
+                                            alt={rec?.title || photo.filename}
+                                            fallbackLabel={photo.filename}
+                                        />
+                                    </button>
+                                    {#if stackBursts}
+                                        {@const bInfo = burstInfoByPhotoId.get(photo.id)}
+                                        {#if bInfo}
+                                            <button
+                                                type="button"
+                                                data-burst-stack-toggle={bInfo.stackId}
+                                                class="absolute left-2 bottom-2 z-10 flex items-center gap-1 rounded-full bg-black/85 px-2 py-0.5 font-mono-tech text-[9.5px] font-semibold text-white shadow hover:bg-black"
+                                                title={bInfo.expanded ? 'Collapse burst stack' : 'Expand burst stack'}
+                                                on:click|stopPropagation={() => toggleBurstStack(bInfo.stackId)}
+                                            >
+                                                <span>{bInfo.count} · {bInfo.expanded ? 'Collapse' : 'Expand'}</span>
+                                            </button>
+                                        {/if}
+                                    {/if}
+                                </div>
                                 <div class="mt-2 flex items-center justify-between text-[11px] text-white/75">
                                     <span class="truncate">{rec?.title || photo.filename}</span>
                                     <button

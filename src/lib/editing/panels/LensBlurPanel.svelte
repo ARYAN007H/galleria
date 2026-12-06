@@ -9,7 +9,7 @@
     export let focusPickerActive = false;
 
     $: depthWeightsCached = $neuralPacks.some((p) => p.id === 'depth-bokeh' && p.status === 'installed');
-    $: depthEngineLabel = $neuralPacks.length >= 0 ? getActiveEngineBadge('depth-bokeh') : 'Halo-Free Occlusion Depth';
+    $: depthEngineLabel = $neuralPacks.length >= 0 ? getActiveEngineBadge('depth-bokeh').label : 'Halo-Free Occlusion Depth';
 
     const dispatch = createEventDispatcher<{
         change: { key: keyof AdjustmentState; value: unknown } | Partial<AdjustmentState>;

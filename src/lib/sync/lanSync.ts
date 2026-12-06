@@ -53,14 +53,16 @@ export function buildLanSyncRecords(
     ratings: Record<number, number>,
     flags: Record<number, 'pick' | 'reject' | 'none'>,
     updatedAtMap: Record<number, number>,
+    adjustmentsMap?: Record<number, Partial<AdjustmentState>>,
 ): Record<string, SyncedPhotoRecord> {
     const records: Record<string, SyncedPhotoRecord> = {};
     for (const p of photos) {
         const rating = ratings[p.id] ?? 0;
         const flag = flags[p.id] ?? 'none';
         const trackedTs = updatedAtMap[p.id] ?? 0;
-        // Emit record if actively rated/flagged OR if we have a tracked mutation timestamp (tombstone)
-        if (rating > 0 || flag !== 'none' || trackedTs > 0) {
+        const adj = adjustmentsMap?.[p.id];
+        // Emit record if actively rated/flagged, edited, OR if we have a tracked mutation timestamp (tombstone)
+        if (rating > 0 || flag !== 'none' || trackedTs > 0 || (adj && Object.keys(adj).length > 0)) {
             const key = buildPhotoSyncKey(p.filename, p.folderRel);
             records[key] = {
                 filename: p.filename,
@@ -68,6 +70,7 @@ export function buildLanSyncRecords(
                 rating,
                 flag,
                 updatedAt: trackedTs > 0 ? trackedTs : 1,
+                ...(adj ? { adjustments: adj } : {}),
             };
         }
     }
@@ -184,23 +187,57 @@ export function parseLanPairingUri(uri: string): Partial<LanPairingSession> | nu
     };
 }
 
+function buildUnambiguousFilenameIndex(records: Record<string, SyncedPhotoRecord>): Map<string, string> {
+    const counts = new Map<string, number>();
+    const keys = new Map<string, string>();
+    for (const [k, rec] of Object.entries(records)) {
+        const fn = (rec.filename || k.split('/').pop() || '').trim();
+        if (!fn) continue;
+        counts.set(fn, (counts.get(fn) ?? 0) + 1);
+        keys.set(fn, k);
+    }
+    const unique = new Map<string, string>();
+    for (const [fn, count] of counts.entries()) {
+        if (count === 1) {
+            const k = keys.get(fn);
+            if (k) unique.set(fn, k);
+        }
+    }
+    return unique;
+}
+
+function findMatchingLocalKey(
+    records: Record<string, SyncedPhotoRecord>,
+    uniqueByFilename: Map<string, string>,
+    remoteKey: string,
+    remoteRec: SyncedPhotoRecord,
+): string | null {
+    if (remoteRec.relativeKey && records[remoteRec.relativeKey]) return remoteRec.relativeKey;
+    if (records[remoteKey]) return remoteKey;
+    const fn = (remoteRec.filename || remoteKey.split('/').pop() || '').trim();
+    return (fn && uniqueByFilename.get(fn)) || null;
+}
+
 /**
  * Conflict-free LWW (Last-Write-Wins by updatedAt) merge between local and remote LAN sync bundles.
  */
 export function mergeLanSyncBundles(local: LanSyncBundle, incoming: LanSyncBundle): LanSyncMergeResult {
     const records: Record<string, SyncedPhotoRecord> = { ...local.records };
+    const uniqueByFilename = buildUnambiguousFilenameIndex(records);
     let addedRecords = 0;
     let updatedRecords = 0;
 
     for (const [key, remoteRec] of Object.entries(incoming.records)) {
-        const localRec = records[key];
-        if (!localRec) {
+        const matchedKey = findMatchingLocalKey(records, uniqueByFilename, key, remoteRec);
+        const localRec = matchedKey ? records[matchedKey] : undefined;
+        if (!localRec || !matchedKey) {
             records[key] = remoteRec;
             addedRecords++;
         } else if (remoteRec.updatedAt > localRec.updatedAt) {
-            records[key] = {
+            records[matchedKey] = {
                 ...localRec,
                 ...remoteRec,
+                relativeKey: localRec.relativeKey ?? matchedKey,
                 adjustments: remoteRec.adjustments ?? localRec.adjustments,
             };
             updatedRecords++;
@@ -289,14 +326,17 @@ export function detectLanSyncConflicts(
     incoming: LanSyncBundle,
 ): LanSyncConflict[] {
     const conflicts: LanSyncConflict[] = [];
+    const uniqueByFilename = buildUnambiguousFilenameIndex(local.records);
     for (const [key, remoteRec] of Object.entries(incoming.records)) {
-        const localRec = local.records[key];
+        const matchedKey = findMatchingLocalKey(local.records, uniqueByFilename, key, remoteRec);
+        if (!matchedKey) continue;
+        const localRec = local.records[matchedKey];
         if (!localRec) continue;
         const diffSummary = summarizeRecordDiff(localRec, remoteRec);
         if (diffSummary.length > 0 && localRec.updatedAt > 0 && remoteRec.updatedAt > 0) {
             conflicts.push({
-                key,
-                filename: localRec.filename || remoteRec.filename || key,
+                key: matchedKey,
+                filename: localRec.filename || remoteRec.filename || matchedKey,
                 local: localRec,
                 remote: remoteRec,
                 diffSummary,

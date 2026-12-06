@@ -17,15 +17,17 @@
         photoRatings,
         photoFlags,
         photoMetaUpdatedAt,
+        photoAdjustments,
         setPhotoRating,
         setPhotoFlag,
+        setPhotoAdjustments,
         loadAllPhotos,
         pushToast,
         type AccentColor,
         type ColorPalette,
         type WindowControlsMode,
     } from '../lib/store';
-    import { applyDevelopSettings, isDevelopSettings } from '../lib/editing/developSettings';
+    import { applyDevelopSettings, isDevelopSettings, toDevelopSettings } from '../lib/editing/developSettings';
     import { defaultAdjustments } from '../lib/editing/adjustments';
     import { parseXmpSidecar } from '../lib/editing/xmpSidecar';
     import { windowChromeInfo } from '../lib/windowChrome';
@@ -193,6 +195,15 @@
             if (rec.updatedAt >= localTs) {
                 setPhotoRating(target.id, rec.rating, rec.updatedAt);
                 setPhotoFlag(target.id, rec.flag, rec.updatedAt);
+                if (rec.adjustments && Object.keys(rec.adjustments).length > 0) {
+                    const mergedAdj = { ...defaultAdjustments, ...rec.adjustments };
+                    setPhotoAdjustments(target.id, mergedAdj, rec.updatedAt);
+                    invokeCommand('save_edit_params', {
+                        photoPath: target.path,
+                        photoId: target.id,
+                        paramsJson: JSON.stringify(toDevelopSettings(mergedAdj)),
+                    }).catch(() => {});
+                }
             }
         }
         const existingIds = new Set($customSmartAlbums.map((a) => a.id));
@@ -377,7 +388,7 @@
     }
 
     function buildLocalSyncBundle(): LanSyncBundle {
-        const records = buildLanSyncRecords($photos, $photoRatings, $photoFlags, $photoMetaUpdatedAt);
+        const records = buildLanSyncRecords($photos, $photoRatings, $photoFlags, $photoMetaUpdatedAt, $photoAdjustments);
         return {
             schema: 'galleria-lan-sync-v1',
             peerId: pairingSession.peerId,

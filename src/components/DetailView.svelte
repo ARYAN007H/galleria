@@ -462,7 +462,6 @@
         <!-- Top Inspection Bar -->
         <!-- svelte-ignore a11y-no-static-element-interactions -->
         <header
-            data-tauri-drag-region
             on:mousedown={startDragAppWindow}
             class="flex shrink-0 items-center justify-between gap-2 border-b px-3 sm:gap-4 sm:px-5 {$windowControlsVisible ? 'h-11' : 'h-13'}"
             style="border-color: var(--border-subtle); background: var(--bg-elevated);"
