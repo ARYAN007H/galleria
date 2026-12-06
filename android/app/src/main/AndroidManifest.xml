@@ -59,7 +59,7 @@
                 <data android:mimeType="image/*" />
             </intent-filter>
 
-            <!-- Deep link so scanning a Desktop Recipe Card with the stock Camera app imports directly -->
+            <!-- Deep link so scanning a Desktop Recipe Card or LAN Sync QR opens directly -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -67,6 +67,14 @@
                 <data
                     android:host="recipe"
                     android:scheme="galleria" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="v1"
+                    android:scheme="galleria-sync" />
             </intent-filter>
         </activity>
 

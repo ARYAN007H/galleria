@@ -52,6 +52,8 @@ import {
     type ReleaseAssetInfo,
 } from './updater/updaterMath';
 import {
+    isPrivateLanIpv4,
+    buildLanPairingUri,
     createLanPairingSession,
     parseLanPairingUri,
     mergeLanSyncBundles,
@@ -363,12 +365,35 @@ test('Offline semantic search expands photographic concepts & ranks matches', ()
     assert.equal(wallScore, 0);
 });
 
-test('Zero-Cloud LAN Sync pairing URI & conflict-free LWW bundle merge', () => {
-    const session = createLanPairingSession('Hyprland Workstation', 47831);
+test('Zero-Cloud LAN Sync pairing URI, RFC1918 host validation & conflict-free LWW bundle merge', () => {
+    assert.equal(isPrivateLanIpv4('192.168.1.42'), true);
+    assert.equal(isPrivateLanIpv4('10.0.0.8'), true);
+    assert.equal(isPrivateLanIpv4('172.20.10.2'), true);
+    assert.equal(isPrivateLanIpv4('8.8.8.8'), false);
+    assert.equal(isPrivateLanIpv4('169.254.169.254'), false);
+    assert.equal(isPrivateLanIpv4('127.0.0.1'), false);
+
+    const session = createLanPairingSession('Hyprland Workstation', 47831, '192.168.1.42');
+    assert.equal(session.host, '192.168.1.42');
+    assert.equal(session.qrUri, buildLanPairingUri({
+        peerId: session.peerId,
+        deviceName: session.deviceName,
+        host: session.host,
+        port: session.port,
+        pin: session.pin,
+        token: session.token,
+    }));
+
     const parsed = parseLanPairingUri(session.qrUri);
     assert.ok(parsed);
     assert.equal(parsed.peerId, session.peerId);
+    assert.equal(parsed.host, '192.168.1.42');
     assert.equal(parsed.pin, session.pin);
+
+    // Public/metadata hosts in pairing URIs must be stripped/ignored
+    const untrustedHost = parseLanPairingUri('galleria-sync://v1?host=169.254.169.254&peer=glr-1&tok=abcdef1234567890&pin=123456');
+    assert.ok(untrustedHost);
+    assert.equal(untrustedHost.host, undefined);
 
     const local: LanSyncBundle = {
         schema: 'galleria-lan-sync-v1',
@@ -380,6 +405,9 @@ test('Zero-Cloud LAN Sync pairing URI & conflict-free LWW bundle merge', () => {
             'b.jpg': { filename: 'b.jpg', rating: 5, flag: 'pick', updatedAt: 3000 },
         },
         smartAlbums: [],
+        customRecipes: [
+            { name: 'Portra Warm', updatedAt: 1000, adjustments: { exposure: 0.2 } },
+        ],
     };
     const remote: LanSyncBundle = {
         schema: 'galleria-lan-sync-v1',
@@ -392,6 +420,10 @@ test('Zero-Cloud LAN Sync pairing URI & conflict-free LWW bundle merge', () => {
             'c.jpg': { filename: 'c.jpg', rating: 5, flag: 'pick', updatedAt: 2200 },
         },
         smartAlbums: [],
+        customRecipes: [
+            { name: 'Portra Warm', updatedAt: 2400, adjustments: { exposure: 0.55 } },
+            { name: 'Night Noir', updatedAt: 2100, adjustments: { saturation: -100, contrast: 28 } },
+        ],
     };
 
     const raw = serializeLanSyncBundle(remote);
@@ -401,9 +433,13 @@ test('Zero-Cloud LAN Sync pairing URI & conflict-free LWW bundle merge', () => {
     const merged = mergeLanSyncBundles(local, reparsed);
     assert.equal(merged.addedRecords, 1);
     assert.equal(merged.updatedRecords, 1);
+    assert.equal(merged.mergedRecipes, 2);
     assert.equal(merged.merged.records['a.jpg'].rating, 4);
     assert.equal(merged.merged.records['b.jpg'].rating, 5);
     assert.equal(merged.merged.records['c.jpg'].rating, 5);
+    assert.equal(merged.merged.customRecipes?.length, 2);
+    const updatedPortra = merged.merged.customRecipes?.find((r) => r.name === 'Portra Warm');
+    assert.equal(updatedPortra?.adjustments.exposure, 0.55);
 });
 
 test('Static Monograph HTML exporter escapes untrusted metadata & embeds offline navigation', () => {

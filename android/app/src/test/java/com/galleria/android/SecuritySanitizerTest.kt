@@ -2,6 +2,8 @@ package com.galleria.android
 
 import com.galleria.android.data.model.DevLight
 import com.galleria.android.data.model.DevelopSettings
+import com.galleria.android.data.sync.LanSyncAdjustmentsDto
+import com.galleria.android.data.sync.LanSyncMath
 import com.galleria.android.data.sync.RecipeSyncManager
 import com.galleria.android.data.update.ReleaseAssetCandidate
 import com.galleria.android.data.update.UpdateVersionMath
@@ -130,5 +132,50 @@ class SecuritySanitizerTest {
         }
         assertFalse(ModelCatalogMath.isTrustedModelUrl("http://huggingface.co/model.onnx"))
         assertFalse(ModelCatalogMath.isTrustedModelUrl("https://evil.test/model.onnx"))
+    }
+
+    @Test
+    fun lanSyncPairingParserAndPrivateIpValidation() {
+        assertTrue(LanSyncMath.isPrivateLanIpv4("192.168.1.42"))
+        assertTrue(LanSyncMath.isPrivateLanIpv4("10.0.0.15"))
+        assertTrue(LanSyncMath.isPrivateLanIpv4("172.16.4.9"))
+        assertTrue(LanSyncMath.isPrivateLanIpv4("172.31.255.254"))
+        assertFalse(LanSyncMath.isPrivateLanIpv4("127.0.0.1"))
+        assertFalse(LanSyncMath.isPrivateLanIpv4("169.254.169.254"))
+        assertFalse(LanSyncMath.isPrivateLanIpv4("8.8.8.8"))
+        assertFalse(LanSyncMath.isPrivateLanIpv4("172.32.0.1"))
+        assertFalse(LanSyncMath.isPrivateLanIpv4("evil.local"))
+
+        val validUri = "galleria-sync://v1?peer=abc123def&name=Hyprland+PC&host=192.168.1.88&port=47831&pin=482910&tok=abcdef1234567890"
+        val parsed = LanSyncMath.parseLanPairingUri(validUri)
+        assertTrue(parsed != null)
+        assertEquals("abc123def", parsed!!.peerId)
+        assertEquals("Hyprland PC", parsed.deviceName)
+        assertEquals("192.168.1.88", parsed.host)
+        assertEquals(47831, parsed.port)
+        assertEquals("482910", parsed.pin)
+        assertEquals("482 910", LanSyncMath.formatPin(parsed.pin))
+
+        val noHostUri = "galleria-sync://v1?peer=abc123def&name=Studio&port=47831&pin=482910&tok=abcdef1234567890"
+        val noHostParsed = LanSyncMath.parseLanPairingUri(noHostUri)
+        assertTrue(noHostParsed != null)
+        assertEquals(null, noHostParsed!!.host)
+
+        // Reject public/metadata host, short token, bad PIN, wrong scheme
+        assertEquals(null, LanSyncMath.parseLanPairingUri("galleria-sync://v1?peer=abc&host=8.8.8.8&port=47831&pin=482910&tok=abcdef1234567890"))
+        assertEquals(null, LanSyncMath.parseLanPairingUri("galleria-sync://v1?peer=abc&host=169.254.169.254&port=47831&pin=482910&tok=abcdef1234567890"))
+        assertEquals(null, LanSyncMath.parseLanPairingUri("galleria-sync://v1?peer=abc&host=192.168.1.5&pin=123&tok=abcdef1234567890"))
+        assertEquals(null, LanSyncMath.parseLanPairingUri("https://192.168.1.5/sync?peer=abc&pin=482910&tok=abcdef1234567890"))
+
+        val original = DevelopSettings(
+            treatment = "bw",
+            light = DevLight(exposure = 0.75f, contrast = 18f, highlights = -22f, shadows = 30f),
+        )
+        val roundTripped = LanSyncAdjustmentsDto.fromDevelopSettings(original).toDevelopSettings()
+        assertEquals("bw", roundTripped.treatment)
+        assertEquals(0.75f, roundTripped.light.exposure, 0.01f)
+        assertEquals(18f, roundTripped.light.contrast, 0.01f)
+        assertEquals(-22f, roundTripped.light.highlights, 0.01f)
+        assertEquals(30f, roundTripped.light.shadows, 0.01f)
     }
 }

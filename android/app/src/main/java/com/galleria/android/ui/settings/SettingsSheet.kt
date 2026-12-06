@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -59,6 +60,7 @@ import com.galleria.android.engine.OnDeviceModelStatus
 import com.galleria.android.ui.theme.LocalGalleriaTokens
 import com.galleria.android.ui.theme.SurfacePalette
 import com.galleria.android.ui.theme.ThemeMode
+import com.galleria.android.viewmodel.LanSyncUiState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -67,6 +69,7 @@ fun SettingsSheet(
     customRecipesCount: Int,
     onDeviceModels: List<OnDeviceModelState>,
     appUpdateState: AppUpdateUiState,
+    lanSyncState: LanSyncUiState,
     onThemeModeChange: (ThemeMode) -> Unit,
     onPaletteChange: (SurfacePalette) -> Unit,
     onDynamicMonetChange: (Boolean) -> Unit,
@@ -74,6 +77,8 @@ fun SettingsSheet(
     onDialHapticsChange: (Boolean) -> Unit,
     onDialSoundChange: (Boolean) -> Unit,
     onScanQrRecipe: () -> Unit,
+    onSyncPairedPeer: () -> Unit,
+    onDisconnectLanPeer: () -> Unit,
     onImportRecipeFile: () -> Unit,
     onExportRecipesBundle: () -> Unit,
     onDownloadModel: (String) -> Unit,
@@ -233,11 +238,11 @@ fun SettingsSheet(
 
             HorizontalDivider(color = tokens.borderSubtle)
 
-            // Desktop <-> Android QR / XMP / Recipe Sync
+            // Desktop <-> Android QR / Zero-Cloud LAN Sync / XMP
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Desktop ↔ Phone Sync", style = MaterialTheme.typography.titleSmall)
                 Text(
-                    text = "Scan a Galleria Desktop QR Recipe Card, import .xmp/.json files, or export your $customRecipesCount custom recipe(s).",
+                    text = "Scan a Galleria Desktop Recipe Card QR or Zero-Cloud LAN Sync QR over Wi-Fi, or import/export your $customRecipesCount custom recipe(s).",
                     style = MaterialTheme.typography.bodySmall,
                     color = tokens.textSecondary,
                 )
@@ -252,8 +257,73 @@ fun SettingsSheet(
                 ) {
                     Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Scan QR Recipe Card")
+                    Text("Scan Recipe or LAN Sync QR")
                 }
+
+                val paired = lanSyncState.pairedPeer
+                if (paired != null) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(tokens.bgSurface)
+                            .border(1.dp, tokens.accent.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.Wifi, contentDescription = null, tint = tokens.accent, modifier = Modifier.size(16.dp))
+                                Column {
+                                    Text(
+                                        text = "Paired: ${paired.deviceName}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                    )
+                                    Text(
+                                        text = "${lanSyncState.pairedHost ?: paired.host ?: "LAN"}:${paired.port}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tokens.textSecondary,
+                                    )
+                                }
+                            }
+                            TextButton(onClick = onDisconnectLanPeer, enabled = !lanSyncState.isSyncing) {
+                                Text("Unpair")
+                            }
+                        }
+                        if (!lanSyncState.lastSummary.isNullOrBlank()) {
+                            Text(
+                                text = lanSyncState.lastSummary,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.accent,
+                            )
+                        } else if (!lanSyncState.errorMessage.isNullOrBlank()) {
+                            Text(
+                                text = lanSyncState.errorMessage,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onSyncPairedPeer,
+                            enabled = !lanSyncState.isSyncing,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (lanSyncState.isSyncing) "Syncing over Wi-Fi…" else "Sync Now")
+                        }
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
