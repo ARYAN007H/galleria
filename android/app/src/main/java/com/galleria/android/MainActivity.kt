@@ -42,6 +42,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -158,7 +159,7 @@ class MainActivity : ComponentActivity() {
                 viewModel.copySettings(parsed.settings)
                 viewModel.showBanner("Imported QR recipe \"${parsed.name}\"")
             } else {
-                viewModel.showBanner("Could not read recipe QR link")
+                viewModel.showErrorBanner("QR recipe import", "Unrecognized or corrupted QR code")
             }
             return
         }
@@ -170,13 +171,10 @@ class MainActivity : ComponentActivity() {
             if (lan != null) {
                 viewModel.showBanner("Connecting to ${lan.deviceName}…")
                 lifecycleScope.launch {
-                    val res = viewModel.connectAndSyncLanPeer(lan, lan.host)
-                    res.onFailure { err ->
-                        viewModel.showBanner(err.message ?: "LAN sync failed")
-                    }
+                    viewModel.connectAndSyncLanPeer(lan, lan.host)
                 }
             } else {
-                viewModel.showBanner("Invalid LAN Sync pairing link")
+                viewModel.showErrorBanner("LAN pairing", "Invalid or non-private Wi-Fi pairing link")
             }
             return
         }
@@ -262,6 +260,8 @@ private fun GalleriaRoot(
     val onDeviceModels by viewModel.onDeviceModels.collectAsStateWithLifecycle()
     val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
     val lanSyncState by viewModel.lanSyncState.collectAsStateWithLifecycle()
+    val smartClusters by viewModel.smartClusters.collectAsStateWithLifecycle()
+    val storageUsage by viewModel.storageUsage.collectAsStateWithLifecycle()
 
     val view = LocalView.current
     var showAlbumsSheet by remember { mutableStateOf(false) }
@@ -317,11 +317,11 @@ private fun GalleriaRoot(
     val launchApkInstaller: () -> Unit = {
         val intent = viewModel.createInstallApkIntent()
         if (intent != null) {
-            runCatching { context.startActivity(intent) }.onFailure {
-                viewModel.showBanner("Could not open system installer")
+            runCatching { context.startActivity(intent) }.onFailure { err ->
+                viewModel.showErrorBanner("Open installer", err.message)
             }
         } else {
-            viewModel.showBanner("Update package not ready yet")
+            viewModel.showErrorBanner("Install update", "Update package not ready or failed integrity check")
         }
     }
 
@@ -331,7 +331,7 @@ private fun GalleriaRoot(
         if (viewModel.refreshUpdateInstallPermission()) {
             launchApkInstaller()
         } else {
-            viewModel.showBanner("Allow install permission to finish updating")
+            viewModel.showErrorBanner("Install update", "Install unknown apps permission was not granted")
         }
     }
 
@@ -341,8 +341,8 @@ private fun GalleriaRoot(
         } else {
             runCatching {
                 unknownSourcesLauncher.launch(viewModel.createUnknownSourcesSettingsIntent())
-            }.onFailure {
-                viewModel.showBanner("Open Android Settings to allow installing updates")
+            }.onFailure { err ->
+                viewModel.showErrorBanner("Open Android Settings", err.message)
             }
         }
     }
@@ -352,8 +352,9 @@ private fun GalleriaRoot(
     }
 
     LaunchedEffect(statusBanner) {
-        if (statusBanner != null) {
-            delay(2_400)
+        val banner = statusBanner
+        if (banner != null) {
+            delay(if (banner.isError) 4_600 else 2_500)
             viewModel.clearBanner()
         }
     }
@@ -403,7 +404,7 @@ private fun GalleriaRoot(
                         exifCache = exifCache,
                         mediaRepo = viewModel.mediaRepo,
                         onRequestExif = viewModel::loadExifIfNeeded,
-                        onStatusMessage = viewModel::showBanner,
+                        onStatusMessage = { msg -> viewModel.showBanner(msg) },
                         onShareIntent = { chooser -> context.startActivity(chooser) },
                     )
                 }
@@ -411,7 +412,7 @@ private fun GalleriaRoot(
                     com.galleria.android.ui.storyboards.StoryboardsScreen(
                         photos = filteredPhotos,
                         mediaRepo = viewModel.mediaRepo,
-                        onStatusMessage = viewModel::showBanner,
+                        onStatusMessage = { msg -> viewModel.showBanner(msg) },
                     )
                 }
                 TopTab.EXHIBIT -> {
@@ -500,6 +501,17 @@ private fun GalleriaRoot(
             if (activeDarkroomUri != null) {
                 val activePhoto = allPhotos.firstOrNull { it.uriString == activeDarkroomUri }
                 val customPresets by viewModel.customPresets.collectAsStateWithLifecycle()
+                val installedModels = onDeviceModels.filter {
+                    it.status == com.galleria.android.engine.OnDeviceModelStatus.INSTALLED
+                }.map { it.spec.id }.toSet()
+                val depthEngineLabel = when {
+                    "depth-anything-v2-small" in installedModels -> "Depth Anything V2 ONNX"
+                    "modnet-subject-matte" in installedModels -> "MODNet ONNX Matte"
+                    else -> "Halo-Free Occlusion Depth"
+                }
+                val savedDraftForUri = if (appearance.darkroomDraftUri == activeDarkroomUri) {
+                    appearance.darkroomDraftJson.takeIf { it.isNotBlank() }
+                } else null
                 com.galleria.android.ui.darkroom.DarkroomScreen(
                     photoUri = activeDarkroomUri,
                     photoDisplayName = activePhoto?.displayName ?: "photograph.jpg",
@@ -507,10 +519,25 @@ private fun GalleriaRoot(
                     showHistogramDefault = appearance.showHistogramInDarkroom,
                     customPresets = customPresets,
                     mediaRepo = viewModel.mediaRepo,
+                    activeDepthEngineLabel = depthEngineLabel,
+                    savedDraftJson = savedDraftForUri,
+                    onSaveDraft = { draft -> viewModel.saveDarkroomDraft(activeDarkroomUri, draft) },
+                    onClearDraft = { viewModel.clearDarkroomDraft() },
+                    onNavigatePhoto = { delta ->
+                        val list = filteredPhotos
+                        val idx = list.indexOfFirst { it.uriString == activeDarkroomUri }
+                        if (idx >= 0) {
+                            val nextIdx = idx + delta
+                            if (nextIdx in list.indices) {
+                                viewModel.openDarkroom(list[nextIdx].uriString)
+                            }
+                        }
+                    },
                     onSettingsSaved = { updated -> viewModel.saveDevelopSettings(activeDarkroomUri, updated) },
                     onCopyRecipe = viewModel::copySettings,
                     onSaveCustomRecipe = viewModel::saveCustomPreset,
-                    onExportedMessage = viewModel::showBanner,
+                    onExportedMessage = { msg -> viewModel.showBanner(msg) },
+                    onErrorMessage = viewModel::showErrorBanner,
                     onShareIntent = { chooser -> context.startActivity(chooser) },
                     onClose = viewModel::closeDarkroom,
                 )
@@ -649,7 +676,7 @@ private fun GalleriaRoot(
             }
         }
 
-        // Floating minimal status toast
+        // Floating minimal status / clear-reason failure toast
         AnimatedVisibility(
             visible = statusBanner != null,
             enter = fadeIn(),
@@ -657,19 +684,31 @@ private fun GalleriaRoot(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(top = if (showUpdateBanner) 92.dp else 62.dp),
+                .padding(top = if (showUpdateBanner) 92.dp else 62.dp, start = 16.dp, end = 16.dp),
         ) {
-            Box(
+            val isErr = statusBanner?.isError == true
+            val borderColor = if (isErr) MaterialTheme.colorScheme.error.copy(alpha = 0.7f) else tokens.borderDefault
+            Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(20.dp))
                     .background(tokens.bgGlassStrong)
-                    .border(1.dp, tokens.borderDefault, RoundedCornerShape(20.dp))
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .border(1.dp, borderColor, RoundedCornerShape(20.dp))
+                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (isErr) {
+                    Icon(
+                        Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
                 Text(
-                    text = statusBanner.orEmpty(),
+                    text = statusBanner?.message.orEmpty(),
                     style = MaterialTheme.typography.labelMedium,
-                    color = tokens.textPrimary,
+                    color = if (isErr) MaterialTheme.colorScheme.error else tokens.textPrimary,
                 )
             }
         }
@@ -684,6 +723,7 @@ private fun GalleriaRoot(
             deviceBuckets = deviceBuckets,
             albums = albums,
             albumCounts = albumLinks.mapValues { it.value.size },
+            smartClusters = smartClusters,
             onSelectFilter = viewModel::setFilter,
             onCreateAlbum = { name -> viewModel.createAlbum(name) },
             onDeleteAlbum = viewModel::deleteAlbum,
@@ -766,7 +806,7 @@ private fun GalleriaRoot(
                         emptyList()
                     }
                     if (imported.isEmpty()) {
-                        viewModel.showBanner("Could not parse recipe file")
+                        viewModel.showErrorBanner("Import recipe", "File is not a supported XMP or Galleria JSON recipe")
                     } else {
                         imported.forEach { item -> viewModel.saveCustomPreset(item.name, item.settings) }
                         viewModel.showBanner("Imported ${imported.size} recipe(s)")
@@ -786,9 +826,17 @@ private fun GalleriaRoot(
                         }
                     }
                     val ok = com.galleria.android.data.sync.RecipeSyncManager.writeBundleToUri(context, uri, items)
-                    viewModel.showBanner(if (ok) "Exported ${items.size} recipe(s)" else "Export failed")
+                    if (ok) {
+                        viewModel.showBanner("Exported ${items.size} recipe(s)")
+                    } else {
+                        viewModel.showErrorBanner("Export recipes", "Could not write to selected document")
+                    }
                 }
             }
+        }
+
+        LaunchedEffect(showSettingsSheet) {
+            if (showSettingsSheet) viewModel.refreshStorageUsage()
         }
 
         com.galleria.android.ui.settings.SettingsSheet(
@@ -797,6 +845,7 @@ private fun GalleriaRoot(
             onDeviceModels = onDeviceModels,
             appUpdateState = appUpdateState,
             lanSyncState = lanSyncState,
+            storageUsage = storageUsage,
             onThemeModeChange = viewModel::setThemeMode,
             onPaletteChange = viewModel::setPalette,
             onDynamicMonetChange = viewModel::setDynamicMonet,
@@ -808,6 +857,9 @@ private fun GalleriaRoot(
                 showQrScanner = true
             },
             onSyncPairedPeer = viewModel::syncWithPairedPeer,
+            onRediscoverLanPeer = viewModel::rediscoverPairedPeer,
+            onUploadPhotosOverLan = { viewModel.uploadRecentPhotosOverLan(10) },
+            onResolveLanConflict = viewModel::resolveLanConflict,
             onDisconnectLanPeer = viewModel::disconnectLanPeer,
             onImportRecipeFile = {
                 importRecipeLauncher.launch(arrayOf("application/json", "application/rdf+xml", "text/xml", "application/octet-stream", "*/*"))
@@ -818,6 +870,7 @@ private fun GalleriaRoot(
             onDownloadModel = viewModel::downloadOnDeviceModel,
             onCancelModelDownload = viewModel::cancelOnDeviceModelDownload,
             onDeleteModel = viewModel::deleteOnDeviceModel,
+            onClearAppCaches = viewModel::clearAppCaches,
             onCheckForUpdates = { viewModel.checkForAppUpdates(force = true) },
             onDownloadUpdate = {
                 viewModel.downloadAppUpdate(onDownloadReady = handleInstallUpdate)

@@ -145,6 +145,7 @@ pub struct UpdateCheckResult {
     pub asset_name: Option<String>,
     pub asset_size: u64,
     pub asset_url: Option<String>,
+    pub checksum_url: Option<String>,
     pub platform_label: String,
     pub install_strategy: String,
 }
@@ -163,6 +164,16 @@ pub struct UpdateDownloadResult {
     pub file_path: String,
     pub sha256: String,
     pub size_bytes: u64,
+    pub checksum_verified: bool,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageUsageDto {
+    pub thumb_cache_bytes: u64,
+    pub model_bytes: u64,
+    pub update_cache_bytes: u64,
+    pub total_bytes: u64,
 }
 
 #[derive(Deserialize)]
@@ -606,6 +617,7 @@ pub async fn check_for_app_update() -> Result<UpdateCheckResult, String> {
             asset_name: None,
             asset_size: 0,
             asset_url: None,
+            checksum_url: None,
             platform_label: detect_desktop_packaging().0.to_string(),
             install_strategy: detect_desktop_packaging().1.to_string(),
         });
@@ -615,6 +627,10 @@ pub async fn check_for_app_update() -> Result<UpdateCheckResult, String> {
     let available = is_newer_version(&latest_version, &current_version);
     let (platform_label, install_strategy) = detect_desktop_packaging();
     let chosen = pick_best_asset(&release.assets, install_strategy);
+    let checksum_asset = release
+        .assets
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS.txt"));
 
     Ok(UpdateCheckResult {
         available,
@@ -627,9 +643,54 @@ pub async fn check_for_app_update() -> Result<UpdateCheckResult, String> {
         asset_name: chosen.map(|a| a.name.clone()),
         asset_size: chosen.map(|a| a.size).unwrap_or(0),
         asset_url: chosen.map(|a| a.browser_download_url.clone()),
+        checksum_url: checksum_asset.map(|a| a.browser_download_url.clone()),
         platform_label: platform_label.to_string(),
         install_strategy: install_strategy.to_string(),
     })
+}
+
+fn parse_expected_sha256(manifest: &str, asset_name: &str) -> Option<String> {
+    let target = asset_name.trim().to_ascii_lowercase();
+    for raw in manifest.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let digest = parts.next().unwrap_or("");
+        let name = parts.next().unwrap_or("").trim_start_matches('*');
+        let base = name.rsplit(['/', '\\']).next().unwrap_or("").to_ascii_lowercase();
+        if digest.len() == 64 && digest.chars().all(|c| c.is_ascii_hexdigit()) && base == target {
+            return Some(digest.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+async fn fetch_expected_sha256(
+    client: &reqwest::Client,
+    checksum_url: Option<&str>,
+    asset_name: &str,
+) -> Result<Option<String>, String> {
+    let Some(url) = checksum_url else {
+        return Ok(None);
+    };
+    if !is_allowed_update_url(url) {
+        return Err("Refused checksum manifest from untrusted host".to_string());
+    }
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("Failed downloading SHA256SUMS.txt: {e}"))?;
+    if !resp.status().is_success() {
+        return Ok(None);
+    }
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| format!("Failed reading SHA256SUMS.txt: {e}"))?;
+    Ok(parse_expected_sha256(&text, asset_name))
 }
 
 #[tauri::command]
@@ -639,6 +700,7 @@ pub async fn download_app_update(
     asset_url: String,
     asset_name: String,
     expected_size: u64,
+    checksum_url: Option<String>,
 ) -> Result<UpdateDownloadResult, String> {
     if !is_allowed_update_url(&asset_url) {
         return Err("Refused update download from untrusted host".to_string());
@@ -660,31 +722,44 @@ pub async fn download_app_update(
     let part_path = dir.join(format!("{safe_name}.part"));
 
     let res: Result<UpdateDownloadResult, String> = async {
-        // Reuse already-downloaded intact installer if exact size matches
+        let client = build_http_client()?;
+        let expected_sha = fetch_expected_sha256(&client, checksum_url.as_deref(), &asset_name).await?;
+
+        // Reuse already-downloaded intact installer if exact size (and checksum if published) matches
         if expected_size > 0 {
             if let Ok(meta) = std::fs::metadata(&final_path) {
                 if meta.len() == expected_size {
                     let bytes = std::fs::read(&final_path)
                         .map_err(|e| format!("Failed reading cached update: {e}"))?;
                     let hash = hex::encode(Sha256::digest(&bytes));
-                    let _ = app.emit(
-                        "app-update-progress",
-                        UpdateProgressEvent {
-                            downloaded_bytes: expected_size,
-                            total_bytes: expected_size,
-                            percent: 100,
-                        },
-                    );
-                    return Ok(UpdateDownloadResult {
-                        file_path: final_path.to_string_lossy().to_string(),
-                        sha256: hash,
-                        size_bytes: expected_size,
-                    });
+                    let verified = match expected_sha.as_deref() {
+                        Some(exp) if exp != hash => {
+                            let _ = std::fs::remove_file(&final_path);
+                            false
+                        }
+                        Some(_) => true,
+                        None => false,
+                    };
+                    if expected_sha.is_none() || verified {
+                        let _ = app.emit(
+                            "app-update-progress",
+                            UpdateProgressEvent {
+                                downloaded_bytes: expected_size,
+                                total_bytes: expected_size,
+                                percent: 100,
+                            },
+                        );
+                        return Ok(UpdateDownloadResult {
+                            file_path: final_path.to_string_lossy().to_string(),
+                            sha256: hash,
+                            size_bytes: expected_size,
+                            checksum_verified: verified,
+                        });
+                    }
                 }
             }
         }
 
-        let client = build_http_client()?;
         let resp = client
             .get(&asset_url)
             .send()
@@ -751,11 +826,22 @@ pub async fn download_app_update(
             ));
         }
 
+        let hash = hex::encode(hasher.finalize());
+        let checksum_verified = if let Some(expected) = expected_sha.as_deref() {
+            if expected != hash {
+                return Err(format!(
+                    "SHA-256 verification failed for {asset_name} — the downloaded installer does not match the official release checksum."
+                ));
+            }
+            true
+        } else {
+            false
+        };
+
         tokio::fs::rename(&part_path, &final_path)
             .await
             .map_err(|e| format!("Could not finalize downloaded update: {e}"))?;
 
-        let hash = hex::encode(hasher.finalize());
         let _ = app.emit(
             "app-update-progress",
             UpdateProgressEvent {
@@ -769,6 +855,7 @@ pub async fn download_app_update(
             file_path: final_path.to_string_lossy().to_string(),
             sha256: hash,
             size_bytes: downloaded,
+            checksum_verified,
         })
     }
     .await;
@@ -778,6 +865,64 @@ pub async fn download_app_update(
         let _ = std::fs::remove_file(&part_path);
     }
     res
+}
+
+fn dir_size_bytes(path: &std::path::Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        if let Ok(meta) = entry.metadata() {
+            if meta.is_file() {
+                total = total.saturating_add(meta.len());
+            } else if meta.is_dir() {
+                total = total.saturating_add(dir_size_bytes(&entry.path()));
+            }
+        }
+    }
+    total
+}
+
+#[tauri::command]
+pub async fn get_storage_usage(app: AppHandle) -> Result<StorageUsageDto, String> {
+    let thumb_dir = app
+        .path()
+        .app_cache_dir()
+        .map(|d| d.join("thumbnails"))
+        .unwrap_or_default();
+    let model_dir = models_dir(&app).unwrap_or_default();
+    let update_dir = updates_dir(&app).unwrap_or_default();
+
+    let thumb_cache_bytes = dir_size_bytes(&thumb_dir);
+    let model_bytes = dir_size_bytes(&model_dir);
+    let update_cache_bytes = dir_size_bytes(&update_dir);
+    Ok(StorageUsageDto {
+        thumb_cache_bytes,
+        model_bytes,
+        update_cache_bytes,
+        total_bytes: thumb_cache_bytes
+            .saturating_add(model_bytes)
+            .saturating_add(update_cache_bytes),
+    })
+}
+
+#[tauri::command]
+pub async fn prune_app_caches(app: AppHandle) -> Result<StorageUsageDto, String> {
+    if let Ok(cache_dir) = app.path().app_cache_dir() {
+        let thumb_dir = cache_dir.join("thumbnails");
+        if thumb_dir.exists() {
+            let _ = std::fs::remove_dir_all(&thumb_dir);
+            let _ = std::fs::create_dir_all(&thumb_dir);
+        }
+    }
+    if let Ok(update_dir) = updates_dir(&app) {
+        if update_dir.exists() {
+            let _ = std::fs::remove_dir_all(&update_dir);
+            let _ = std::fs::create_dir_all(&update_dir);
+        }
+    }
+    get_storage_usage(app).await
 }
 
 #[tauri::command]

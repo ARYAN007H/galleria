@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -17,6 +18,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
@@ -29,15 +31,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
@@ -230,10 +235,18 @@ fun DarkroomScreen(
     showHistogramDefault: Boolean,
     customPresets: List<CustomPresetEntity>,
     mediaRepo: MediaStoreRepository,
+    activeDepthEngineLabel: String = "Halo-Free Occlusion Depth",
+    savedDraftJson: String? = null,
+    onSaveDraft: (DevelopSettings) -> Unit = {},
+    onClearDraft: () -> Unit = {},
+    onNavigatePhoto: ((Int) -> Unit)? = null,
     onSettingsSaved: (DevelopSettings) -> Unit,
     onCopyRecipe: (DevelopSettings) -> Unit,
     onSaveCustomRecipe: (String, DevelopSettings) -> Unit,
     onExportedMessage: (String) -> Unit,
+    onErrorMessage: (String, String?) -> Unit = { action, reason ->
+        onExportedMessage(if (reason.isNullOrBlank()) "$action failed" else "$action failed: $reason")
+    },
     onShareIntent: (Intent) -> Unit,
     onClose: () -> Unit,
 ) {
@@ -245,6 +258,15 @@ fun DarkroomScreen(
     var settings by remember(photoUri) { mutableStateOf(initialSettings.sanitized()) }
     val undoStack = remember(photoUri) { mutableStateListOf<DevelopSettings>() }
     val redoStack = remember(photoUri) { mutableStateListOf<DevelopSettings>() }
+    val snapshots = remember(photoUri) { mutableStateListOf<Pair<String, DevelopSettings>>() }
+    var showHistorySheet by remember { mutableStateOf(false) }
+    var newSnapshotName by remember { mutableStateOf("") }
+    var pendingDraft by remember(photoUri, savedDraftJson) {
+        mutableStateOf(
+            savedDraftJson?.takeIf { it.isNotBlank() }?.let { DevelopSettings.fromJson(it) }
+                ?.takeIf { it != initialSettings.sanitized() },
+        )
+    }
 
     var originalBitmap by remember(photoUri) { mutableStateOf<Bitmap?>(null) }
     var renderedBitmap by remember(photoUri) { mutableStateOf<Bitmap?>(null) }
@@ -334,6 +356,7 @@ fun DarkroomScreen(
             redoStack.clear()
         }
         settings = next
+        onSaveDraft(next)
         if (!skipRender) {
             pushRender(next, draft = !commitToUndo)
         }
@@ -343,6 +366,7 @@ fun DarkroomScreen(
     fun commitCurrent() {
         pushRender(settings, draft = false)
         onSettingsSaved(settings)
+        onClearDraft()
     }
 
     // Single-worker frame loop: zero cancellation thrash & throttled histogram updates on drafts
@@ -378,15 +402,23 @@ fun DarkroomScreen(
     // Instant visual open: display sampled bitmap immediately while Rust decodes proxy in background
     LaunchedEffect(photoUri) {
         isEngineReady = false
-        val quickPreview = mediaRepo.decodeSampledBitmap(photoUri, 1440)
-        originalBitmap = quickPreview
-        if (renderedBitmap == null && quickPreview != null) {
-            renderedBitmap = quickPreview
+        runCatching {
+            val quickPreview = mediaRepo.decodeSampledBitmap(photoUri, 1440)
+            if (quickPreview == null) {
+                onErrorMessage("Open photo", "Could not decode image file on device")
+                return@LaunchedEffect
+            }
+            originalBitmap = quickPreview
+            if (renderedBitmap == null) {
+                renderedBitmap = quickPreview
+            }
+            val rawBytes = mediaRepo.readBoundedBytes(photoUri)
+            controller.loadPhoto(photoUri, rawBytes, quickPreview, maxProxyEdge = 1680)
+            isEngineReady = true
+            pushRender(settings, draft = false, applyCrop = true)
+        }.onFailure { err ->
+            onErrorMessage("Open Darkroom", err.message)
         }
-        val rawBytes = mediaRepo.readBoundedBytes(photoUri)
-        controller.loadPhoto(photoUri, rawBytes, quickPreview, maxProxyEdge = 1680)
-        isEngineReady = true
-        pushRender(settings, draft = false, applyCrop = true)
     }
 
     // Re-render cleanly when entering/leaving Crop/Mask/Blur/Heal modes, and reset zoom so handles align 1:1
@@ -404,6 +436,7 @@ fun DarkroomScreen(
         onDispose {
             renderChannel.close()
             onSettingsSaved(settings)
+            onClearDraft()
             controller.unload()
         }
     }
@@ -556,6 +589,14 @@ fun DarkroomScreen(
                         modifier = Modifier.background(tokens.bgElevated),
                     ) {
                         DropdownMenuItem(
+                            text = { Text("History & Snapshots (${undoStack.size})", color = tokens.textPrimary) },
+                            leadingIcon = { Icon(Icons.Rounded.History, null, tint = tokens.accent) },
+                            onClick = {
+                                showOverflowMenu = false
+                                showHistorySheet = true
+                            },
+                        )
+                        DropdownMenuItem(
                             text = { Text("Copy Recipe", color = tokens.textPrimary) },
                             leadingIcon = { Icon(Icons.Rounded.ContentCopy, null, tint = tokens.textSecondary) },
                             onClick = {
@@ -679,6 +720,26 @@ fun DarkroomScreen(
                                 panOffset = Offset.Zero
                             }
                         }
+                    }
+                }
+                .pointerInput(gesturesBlockedByOverlay, targetZoom, onNavigatePhoto) {
+                    if (!gesturesBlockedByOverlay && onNavigatePhoto != null && targetZoom <= 1.02f) {
+                        var dragAccumX = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = { dragAccumX = 0f },
+                            onHorizontalDrag = { _, dragAmount -> dragAccumX += dragAmount },
+                            onDragEnd = {
+                                if (dragAccumX > 110f) {
+                                    onSettingsSaved(settings)
+                                    onNavigatePhoto(-1)
+                                } else if (dragAccumX < -110f) {
+                                    onSettingsSaved(settings)
+                                    onNavigatePhoto(1)
+                                }
+                                dragAccumX = 0f
+                            },
+                            onDragCancel = { dragAccumX = 0f },
+                        )
                     }
                 },
             contentAlignment = Alignment.Center,
@@ -854,11 +915,51 @@ fun DarkroomScreen(
                 }
             }
 
+            // Crash-Safe Darkroom Draft Recovery Banner
+            val recovered = pendingDraft
+            if (recovered != null) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(tokens.bgGlassStrong)
+                        .border(1.dp, tokens.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Unsaved edits found",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = tokens.textPrimary,
+                    )
+                    TextButton(
+                        onClick = {
+                            updateSettings(recovered, commitToUndo = true)
+                            pendingDraft = null
+                            onClearDraft()
+                            onExportedMessage("Recovered unsaved Darkroom edits")
+                        },
+                    ) {
+                        Text("Restore", color = tokens.accent)
+                    }
+                    TextButton(
+                        onClick = {
+                            pendingDraft = null
+                            onClearDraft()
+                        },
+                    ) {
+                        Text("Discard", color = tokens.textSecondary)
+                    }
+                }
+            }
+
             // Isolated Floating Live Scrubbing HUD Pill at BottomCenter (never collides with Histogram
             // and never triggers parent DarkroomScreen recompositions during 120fps dial scrubbing!)
             FloatingDialHudOverlay(
                 controller = dialHudController,
-                hidden = showOriginal,
+                hidden = showOriginal || recovered != null,
                 tokens = tokens,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -866,26 +967,34 @@ fun DarkroomScreen(
             )
         }
 
-        // 3. Tactile Studio Control Sheet (Zero Scroll Fighting — Parameter Carousel + Precision Dial)
+        // 3. Tactile Studio Control Sheet (Adaptive Tight Dock — ZERO blank dead space above bottom bar!)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+                .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
                 .background(tokens.bgElevated)
                 .border(
                     width = 1.dp,
                     color = tokens.borderSubtle,
-                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                    shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
                 ),
         ) {
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(6.dp))
 
-            // Active Tab Studio Controls
+            // Active Tab Studio Controls — wraps tightly to active tool panel height so canvas gets max room
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(254.dp),
-                contentAlignment = Alignment.Center,
+                    .wrapContentHeight()
+                    .heightIn(min = 166.dp, max = 244.dp)
+                    .animateContentSize(
+                        animationSpec = spring(
+                            dampingRatio = 0.88f,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                    )
+                    .padding(bottom = 4.dp),
+                contentAlignment = Alignment.BottomCenter,
             ) {
                 AnimatedContent(
                     targetState = activeTab,
@@ -991,6 +1100,7 @@ fun DarkroomScreen(
                             healMode = healMode,
                             selectedSpotId = selectedSpotId,
                             selectedSpotParam = selectedSpotParam,
+                            activeDepthEngineLabel = activeDepthEngineLabel,
                             tokens = tokens,
                             onSubModeChange = { detailSubMode = it },
                             onSelectParam = { selectedDetailParam = it },
@@ -1230,7 +1340,7 @@ fun DarkroomScreen(
                     isExporting = false
                     showExportSheet = false
                     if (exported == null || exported.isEmpty()) {
-                        onExportedMessage("Export failed — please try again")
+                        onErrorMessage("Export photo", "Could not encode image in ${format.uppercase()} format")
                         return@launch
                     }
                     val ext = if (format == "png") "png" else "jpg"
@@ -1241,17 +1351,126 @@ fun DarkroomScreen(
                         val shareIntent = mediaRepo.shareImageBytes(exported, fileName, mime)
                         if (shareIntent != null) {
                             onShareIntent(Intent.createChooser(shareIntent, "Share developed photograph"))
+                        } else {
+                            onErrorMessage("Share photo", "Could not prepare temporary share file")
                         }
                     } else {
                         val savedUri = mediaRepo.saveImageToGallery(exported, fileName, mime)
-                        onExportedMessage(
-                            if (savedUri != null) "Saved to Pictures/Galleria"
-                            else "Could not save to gallery",
-                        )
+                        if (savedUri != null) {
+                            onExportedMessage("Saved to Pictures/Galleria")
+                        } else {
+                            onErrorMessage("Save to gallery", "Storage write permission denied or disk full")
+                        }
                     }
                 }
             },
         )
+    }
+
+    // Non-Destructive History Filmstrip & Named Snapshots Bottom Sheet
+    if (showHistorySheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showHistorySheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = tokens.bgElevated,
+            contentColor = tokens.textPrimary,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("History & Named Snapshots", style = MaterialTheme.typography.titleMedium)
+
+                // Save Named Snapshot composer
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = newSnapshotName,
+                        onValueChange = { newSnapshotName = it.take(36) },
+                        label = { Text("Snapshot name (e.g. Warm Print)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Button(
+                        enabled = newSnapshotName.isNotBlank(),
+                        onClick = {
+                            snapshots.add(0, newSnapshotName.trim() to settings.sanitized())
+                            newSnapshotName = ""
+                            onExportedMessage("Saved snapshot")
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = tokens.accent,
+                            contentColor = tokens.accentOn,
+                        ),
+                    ) {
+                        Text("Save")
+                    }
+                }
+
+                if (snapshots.isNotEmpty()) {
+                    Text("Snapshots", style = MaterialTheme.typography.labelMedium, color = tokens.textSecondary)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        snapshots.forEach { (label, snapSettings) ->
+                            StudioMiniChip(
+                                label = label,
+                                selected = settings == snapSettings,
+                                tokens = tokens,
+                                onClick = {
+                                    updateSettings(snapSettings, commitToUndo = true)
+                                    showHistorySheet = false
+                                    onExportedMessage("Restored snapshot \"$label\"")
+                                },
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Edit History (${undoStack.size} step${if (undoStack.size == 1) "" else "s"})",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = tokens.textSecondary,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    StudioMiniChip(
+                        label = "Original",
+                        selected = !settings.isModified,
+                        tokens = tokens,
+                        onClick = {
+                            updateSettings(DevelopSettings.DEFAULT, commitToUndo = true)
+                            showHistorySheet = false
+                        },
+                    )
+                    undoStack.forEachIndexed { idx, step ->
+                        StudioMiniChip(
+                            label = "Step ${idx + 1}",
+                            selected = false,
+                            tokens = tokens,
+                            onClick = {
+                                updateSettings(step, commitToUndo = true)
+                                showHistorySheet = false
+                            },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+            }
+        }
     }
 
     // Theme-Adaptive Save Custom Recipe Dialog
@@ -2325,6 +2544,7 @@ private fun DetailDialPanel(
     healMode: String,
     selectedSpotId: String?,
     selectedSpotParam: String,
+    activeDepthEngineLabel: String = "Halo-Free Occlusion Depth",
     tokens: GalleriaTokens,
     onSubModeChange: (Int) -> Unit,
     onSelectParam: (String) -> Unit,
@@ -2454,8 +2674,14 @@ private fun DetailDialPanel(
             }
 
             1 -> {
-                // AI Lens Blur (Depth Map Bokeh + Tap-to-Focus + 5 Aperture Shapes)
+                // AI Lens Blur (Halo-Free Occlusion Depth Bokeh + Tap-to-Focus + 5 Aperture Shapes)
                 val lb = settings.lensBlur
+                Text(
+                    text = "Engine: $activeDepthEngineLabel",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.accent,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

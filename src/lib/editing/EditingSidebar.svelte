@@ -325,11 +325,11 @@
 </script>
 
 <aside
-    class="flex h-[45vh] w-full shrink-0 flex-col overflow-hidden rounded-3xl border lg:h-full lg:w-[336px]"
+    class="flex h-[42vh] w-full shrink-0 flex-col overflow-hidden rounded-2xl border lg:h-full lg:w-[332px] lg:rounded-3xl"
     style="background: var(--bg-elevated); border-color: var(--border-subtle);"
 >
     <!-- Histogram + Clean 6-Icon Segmented Inspector Switcher -->
-    <div class="shrink-0 space-y-3 border-b p-3.5" style="border-color: var(--border-subtle);">
+    <div class="shrink-0 space-y-2.5 border-b p-3" style="border-color: var(--border-subtle);">
         <Histogram
             {histogram}
             hdrEnabled={adjustments.hdrEnabled}
@@ -367,7 +367,7 @@
     </div>
 
     <!-- Scrollable Inspector Content -->
-    <div class="flex-1 overflow-y-auto px-3.5 py-3.5">
+    <div class="flex-1 overflow-y-auto px-3 py-3">
         {#if activeTab === 'develop'}
             <div class="space-y-2.5">
                 <section class="overflow-hidden rounded-2xl" style="background: var(--bg-surface);">

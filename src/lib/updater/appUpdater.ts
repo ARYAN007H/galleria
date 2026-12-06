@@ -53,6 +53,7 @@ export interface UpdateInfo {
     assetName: string | null;
     assetSize: number;
     assetUrl: string | null;
+    checksumUrl?: string | null;
     platformLabel: string;
     installStrategy: string;
 }
@@ -66,6 +67,7 @@ export interface AppUpdateState {
     progress: number; // 0..100
     downloadedPath: string | null;
     sha256: string | null;
+    checksumVerified: boolean;
     error: string | null;
     lastCheckedAt: number | null;
     dismissedVersion: string | null;
@@ -115,6 +117,7 @@ export const updateState = writable<AppUpdateState>({
     progress: 0,
     downloadedPath: null,
     sha256: null,
+    checksumVerified: false,
     error: null,
     lastCheckedAt: initialLastCheck,
     dismissedVersion: initialDismissed,
@@ -209,6 +212,7 @@ export async function checkForUpdates(opts: { force?: boolean; silent?: boolean 
                 !data.prerelease &&
                 isNewerVersion(latestVersion, APP_VERSION);
 
+            const checksumAsset = (data.assets ?? []).find((a) => a.name.toLowerCase() === 'sha256sums.txt');
             info = {
                 available,
                 currentVersion: APP_VERSION,
@@ -220,6 +224,7 @@ export async function checkForUpdates(opts: { force?: boolean; silent?: boolean 
                 assetName: chosen?.name ?? null,
                 assetSize: chosen?.size ?? 0,
                 assetUrl: chosen?.browser_download_url ?? null,
+                checksumUrl: checksumAsset?.browser_download_url ?? null,
                 platformLabel: label,
                 installStrategy: strategy,
             };
@@ -323,14 +328,17 @@ export async function downloadAvailableUpdate(): Promise<boolean> {
             },
         );
 
-        const res = await invokeCommand<{ filePath: string; sha256: string; sizeBytes: number }>(
-            'download_app_update',
-            {
-                assetUrl: info.assetUrl,
-                assetName: info.assetName,
-                expectedSize: info.assetSize,
-            },
-        );
+        const res = await invokeCommand<{
+            filePath: string;
+            sha256: string;
+            sizeBytes: number;
+            checksumVerified?: boolean;
+        }>('download_app_update', {
+            assetUrl: info.assetUrl,
+            assetName: info.assetName,
+            expectedSize: info.assetSize,
+            checksumUrl: info.checksumUrl ?? null,
+        });
 
         updateState.update((s) => ({
             ...s,
@@ -340,9 +348,15 @@ export async function downloadAvailableUpdate(): Promise<boolean> {
             progress: 100,
             downloadedPath: res.filePath,
             sha256: res.sha256,
+            checksumVerified: Boolean(res.checksumVerified),
             bannerVisible: true,
         }));
-        pushToast(`Galleria v${info.latestVersion} downloaded and ready to install`, 'success');
+        pushToast(
+            res.checksumVerified
+                ? `Galleria v${info.latestVersion} SHA-256 verified and ready to install`
+                : `Galleria v${info.latestVersion} downloaded and ready to install`,
+            'success',
+        );
         return true;
     } catch (err) {
         const msg =
@@ -356,7 +370,7 @@ export async function downloadAvailableUpdate(): Promise<boolean> {
             status: 'error',
             error: msg,
         }));
-        pushToast(msg, 'error');
+        pushToast('Update download failed', 'error', 6000, msg);
         return false;
     } finally {
         if (unlisten) unlisten();

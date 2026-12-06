@@ -9,9 +9,17 @@
         setEditedPreview,
         editedPreviewCache,
         pushToast,
+        reportFailure,
         consumeHeroOrigin,
         type Photo,
     } from '../lib/store';
+    import {
+        saveDarkroomDraft,
+        loadDarkroomDraft,
+        clearDarkroomDraft,
+        hasSubstantiveDraftDiff,
+        type DarkroomDraft,
+    } from '../lib/editor/draftRecovery';
     import { getCuratedRecord } from '../lib/tauriMock';
     import {
         defaultAdjustments,
@@ -138,6 +146,14 @@
     let recordingWipe = false;
     let showExportDialog = false;
     let showRecipeCardModal = false;
+    let pendingDraft: DarkroomDraft | null = null;
+
+    // Tactile Gestures: Hold-to-Compare, Horizontal Swipe, Two-Finger Pinch
+    let holdCompareTimer: ReturnType<typeof setTimeout> | null = null;
+    let holdingOriginal = false;
+    let swipeStart: { x: number; y: number; time: number } | null = null;
+    let pinchStartDist = 0;
+    let pinchStartZoom = 1;
 
     interface VirtualCopyRecord {
         id: string;
@@ -378,6 +394,14 @@
 
             adjustments = initial;
             initHistory(initial);
+
+            // Crash-safe Draft Recovery: check if an unsaved draft exists for this photo
+            const existingDraft = loadDarkroomDraft(target.id);
+            if (existingDraft && hasSubstantiveDraftDiff(existingDraft.adjustments, initial)) {
+                pendingDraft = existingDraft;
+            } else {
+                pendingDraft = null;
+            }
 
             if (isUnmodifiedState(initial)) {
                 // Single 1600px render populates BOTH origCanvasEl and canvasEl (cuts open time in half!)
@@ -712,6 +736,8 @@
                 await runDevelopRender(false);
                 pushToast('Applied Auto Tone & White Balance', 'success');
             }
+        } catch (err) {
+            reportFailure('Auto Enhance', err);
         } finally {
             autoEnhancing = false;
         }
@@ -763,10 +789,11 @@
             if (canvasEl && canvasEl.width > 0) {
                 setEditedPreview(photo.id, canvasEl.toDataURL('image/jpeg', 0.9));
             }
+            clearDarkroomDraft(photo.id);
+            pendingDraft = null;
             pushToast('Saved edits', 'success');
         } catch (err) {
-            console.error(err);
-            pushToast('Failed to save edits', 'error');
+            reportFailure('Save edits', err);
         } finally {
             isSaving = false;
         }
@@ -828,7 +855,7 @@
             );
         } catch (err) {
             console.error(err);
-            pushToast('Export failed', 'error');
+            reportFailure('Export photograph', err);
         } finally {
             isExporting = false;
         }
@@ -852,8 +879,32 @@
     }
 
     async function handleExportXmp() {
-        await writeXmpSidecar(photo.path, adjustments, { filename: photo.filename });
-        pushToast('Exported standard Adobe .xmp sidecar', 'success');
+        try {
+            await writeXmpSidecar(photo.path, adjustments, { filename: photo.filename });
+            pushToast('Exported standard Adobe .xmp sidecar', 'success');
+        } catch (err) {
+            reportFailure('Export XMP sidecar', err);
+        }
+    }
+
+    function restorePendingDraft() {
+        if (!pendingDraft) return;
+        adjustments = cloneAdjustments(pendingDraft.adjustments);
+        pushHistory(adjustments, 'Restored Unsaved Draft');
+        pendingDraft = null;
+        runDevelopRender(false);
+        pushToast('Restored unsaved Darkroom draft', 'success');
+    }
+
+    function discardPendingDraft() {
+        clearDarkroomDraft(photo.id);
+        pendingDraft = null;
+    }
+
+    function navigateRelativePhoto(delta: number) {
+        const idx = $photos.findIndex((p) => p.id === photo.id);
+        const next = $photos[idx + delta];
+        if (next) dispatch('selectPhoto', next);
     }
 
     function handleImportRecipe(
@@ -1033,10 +1084,54 @@
     }
 
     function handleCanvasWheel(e: WheelEvent) {
+        if (e.ctrlKey || e.metaKey) {
+            // Trackpad pinch-to-zoom or Ctrl+Wheel Loupe zoom
+            e.preventDefault();
+            const pt = getCanvasNormCoords(e);
+            const factor = e.deltaY < 0 ? 1.15 : 0.87;
+            const nextZoom = Math.max(1, Math.min(4, Number((loupe.zoom * factor).toFixed(2))));
+            loupe = computeLoupeZoom(loupe, nextZoom < 1.05 ? 1 : nextZoom, pt?.x ?? 0.5, pt?.y ?? 0.5);
+            return;
+        }
         if (!isBrushActive) return;
         e.preventDefault();
         const delta = e.deltaY < 0 ? 1.2 : -1.2;
         maskBrushSize = Math.max(1.5, Math.min(25, Number((maskBrushSize + delta).toFixed(1))));
+    }
+
+    function handleCanvasTouchStart(e: TouchEvent) {
+        if (e.touches.length === 2) {
+            const dx = e.touches[0].clientX - e.touches[1].clientX;
+            const dy = e.touches[0].clientY - e.touches[1].clientY;
+            pinchStartDist = Math.hypot(dx, dy);
+            pinchStartZoom = loupe.zoom;
+        }
+    }
+
+    function handleCanvasTouchMove(e: TouchEvent) {
+        if (e.touches.length === 2 && pinchStartDist > 10) {
+            e.preventDefault();
+            const dx = e.touches[0].clientX - e.touches[1].clientX;
+            const dy = e.touches[0].clientY - e.touches[1].clientY;
+            const ratio = Math.hypot(dx, dy) / pinchStartDist;
+            const nextZoom = Math.max(1, Math.min(4, Number((pinchStartZoom * ratio).toFixed(2))));
+            loupe = computeLoupeZoom(loupe, nextZoom < 1.05 ? 1 : nextZoom, 0.5, 0.5);
+        }
+    }
+
+    function handleCanvasTouchEnd(e: TouchEvent) {
+        if (e.touches.length < 2) pinchStartDist = 0;
+    }
+
+    function clearHoldCompare() {
+        if (holdCompareTimer) {
+            clearTimeout(holdCompareTimer);
+            holdCompareTimer = null;
+        }
+        if (holdingOriginal) {
+            holdingOriginal = false;
+            if (compareMode === 'original') compareMode = 'off';
+        }
     }
 
     function handleCanvasPointerDown(e: PointerEvent) {
@@ -1044,6 +1139,19 @@
         if ((spaceHeld || activeTool === 'adjust') && loupe.zoom > 1.01) {
             panningLoupe = true;
             panStart = { x: e.clientX, y: e.clientY, panX: loupe.panX, panY: loupe.panY };
+            return;
+        }
+
+        // In default adjust mode at 1x zoom: support press-and-hold Before/After + horizontal swipe between frames
+        if (activeTool === 'adjust' && loupe.zoom <= 1.01 && e.button === 0) {
+            swipeStart = { x: e.clientX, y: e.clientY, time: Date.now() };
+            clearHoldCompare();
+            holdCompareTimer = setTimeout(() => {
+                if (swipeStart && compareMode === 'off') {
+                    holdingOriginal = true;
+                    compareMode = 'original';
+                }
+            }, 280);
             return;
         }
 
@@ -1164,7 +1272,17 @@
         }
     }
 
-    function handleCanvasPointerUp() {
+    function handleCanvasPointerUp(e?: PointerEvent) {
+        if (swipeStart && e && !holdingOriginal) {
+            const dx = e.clientX - swipeStart.x;
+            const dy = e.clientY - swipeStart.y;
+            const dt = Date.now() - swipeStart.time;
+            if (dt < 450 && Math.abs(dx) > 72 && Math.abs(dx) > Math.abs(dy) * 1.6) {
+                navigateRelativePhoto(dx < 0 ? 1 : -1);
+            }
+        }
+        swipeStart = null;
+        clearHoldCompare();
         if (panningLoupe) panningLoupe = false;
         if (draggingSplit) draggingSplit = false;
         if (draggingFocus) {
@@ -1228,6 +1346,10 @@
     });
 
     onDestroy(() => {
+        clearHoldCompare();
+        if (photo && hasSubstantiveDraftDiff(adjustments)) {
+            saveDarkroomDraft(photo.id, photo.filename, adjustments);
+        }
         window.removeEventListener('keydown', handleKeydown);
         window.removeEventListener('keyup', handleKeyup);
         window.removeEventListener('pointermove', handleCanvasPointerMove);
@@ -1380,18 +1502,46 @@
         </div>
     </header>
 
-    <!-- Main Studio Body: Stacks cleanly on mobile/tablet, side-by-side on desktop -->
-    <div class="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden px-3 pb-3 sm:px-4 lg:flex-row lg:gap-3">
+    <!-- Main Studio Body: Tight flush layout with zero wasted bottom space -->
+    <div class="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden px-2.5 pb-2 sm:px-3.5 lg:flex-row lg:gap-3">
         <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            {#if pendingDraft}
+                <div
+                    data-draft-recovery-banner
+                    class="mx-2 mb-1 flex shrink-0 items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-xs"
+                    style="background: var(--accent-subtle); border-color: var(--accent); color: var(--text-primary);"
+                >
+                    <span class="truncate">Unsaved Darkroom draft found from an earlier session.</span>
+                    <div class="flex shrink-0 items-center gap-1.5">
+                        <button
+                            type="button"
+                            class="rounded-full px-2.5 py-0.5 text-[11px] font-medium"
+                            style="background: var(--bg-elevated); color: var(--text-secondary);"
+                            on:click={discardPendingDraft}
+                        >
+                            Discard
+                        </button>
+                        <button
+                            type="button"
+                            data-restore-draft-btn
+                            class="rounded-full px-3 py-0.5 text-[11px] font-semibold"
+                            style="background: var(--accent); color: var(--accent-on);"
+                            on:click={restorePendingDraft}
+                        >
+                            Restore Draft
+                        </button>
+                    </div>
+                </div>
+            {/if}
             <!-- Canvas Stage -->
-            <div class="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-2 sm:p-4">
+            <div class="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-1.5 sm:p-2.5">
                 <div
                     bind:this={stageFrameEl}
                     class="relative inline-flex max-h-full max-w-full items-center justify-center overflow-hidden rounded-xl shadow-[0_24px_64px_rgba(0,0,0,0.65)]"
                     style={heroStyle}
                 >
                     <div
-                        class="relative inline-flex items-center justify-center transition-transform duration-150 ease-out"
+                        class="relative inline-flex max-h-full max-w-full items-center justify-center transition-transform duration-150 ease-out"
                         style="transform: scale({loupe.zoom}) translate({loupe.panX * 100}%, {loupe.panY * 100}%); transform-origin: center center;"
                     >
                         <canvas
@@ -1400,8 +1550,11 @@
                             on:pointerdown={handleCanvasPointerDown}
                             on:dblclick={handleCanvasDblClick}
                             on:wheel={handleCanvasWheel}
-                            class="block max-h-[46vh] max-w-full sm:max-h-[52vh] lg:max-h-[calc(100vh-174px)]"
-                            style="cursor: {panningLoupe ? 'grabbing' : (spaceHeld || (activeTool === 'adjust' && loupe.zoom > 1.01)) ? 'grab' : activeTool === 'heal' || activeTool === 'lensblur' ? 'crosshair' : isBrushActive ? 'none' : 'default'}; opacity: {compareMode === 'original' || loadError ? 0 : 1};"
+                            on:touchstart={handleCanvasTouchStart}
+                            on:touchmove={handleCanvasTouchMove}
+                            on:touchend={handleCanvasTouchEnd}
+                            class="block max-h-full max-w-full object-contain"
+                            style="cursor: {panningLoupe ? 'grabbing' : (spaceHeld || (activeTool === 'adjust' && loupe.zoom > 1.01)) ? 'grab' : activeTool === 'heal' || activeTool === 'lensblur' ? 'crosshair' : isBrushActive ? 'none' : 'default'}; opacity: {compareMode === 'original' || loadError ? 0 : 1}; touch-action: none;"
                         />
 
                         <!-- Rubylith Mask Coverage Overlay (O key) -->
@@ -1626,14 +1779,14 @@
                 {/if}
             </div>
 
-            <!-- Windowed Rounded Bottom Filmstrip (bounded to <= 35 thumbnails for 120fps) -->
-            <div class="hidden h-14 shrink-0 items-center justify-center gap-2 overflow-x-auto px-3 py-1 sm:flex lg:h-16">
+            <!-- Compact Windowed Rounded Bottom Filmstrip (flush with bottom edge, bounded to <= 35 thumbnails) -->
+            <div class="hidden h-14 shrink-0 items-center justify-center gap-1.5 overflow-x-auto px-2 py-0.5 sm:flex">
                 {#each filmstripPhotos as item (item.id)}
                     {@const isCurr = item.id === photo.id}
                     <button
                         type="button"
-                        class="relative h-12 w-16 shrink-0 overflow-hidden rounded-xl transition-transform duration-150"
-                        style="box-shadow: {isCurr ? '0 0 0 2.5px var(--accent)' : 'none'}; opacity: {isCurr ? 1 : 0.55}; transform: {isCurr ? 'scale(1.04)' : 'scale(1)'};"
+                        class="relative h-11 w-14 shrink-0 overflow-hidden rounded-lg transition-transform duration-150"
+                        style="box-shadow: {isCurr ? '0 0 0 2px var(--accent)' : 'none'}; opacity: {isCurr ? 1 : 0.58}; transform: {isCurr ? 'scale(1.04)' : 'scale(1)'};"
                         title={item.filename}
                         on:click={() => dispatch('selectPhoto', item)}
                     >

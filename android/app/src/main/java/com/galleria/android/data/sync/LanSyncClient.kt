@@ -15,10 +15,15 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 
 data class LanPairingPayload(
     val peerId: String,
@@ -113,6 +118,26 @@ data class LanPeerPingDto(
     val recordCount: Int = 0,
 )
 
+@Serializable
+data class LanDiscoveredPeerDto(
+    val protocol: String = "",
+    val peerId: String = "",
+    val deviceName: String = "",
+    val host: String = "",
+    val port: Int = 47831,
+)
+
+data class LanSyncConflict(
+    val filename: String,
+    val localRecord: LanSyncPhotoRecordDto,
+    val remoteRecord: LanSyncPhotoRecordDto,
+)
+
+enum class LanConflictChoice {
+    KEEP_PHONE,
+    KEEP_DESKTOP,
+}
+
 data class LanSyncOutcome(
     val peerName: String,
     val host: String,
@@ -121,6 +146,7 @@ data class LanSyncOutcome(
     val importedRecipes: Int,
     val pushedPhotos: Int,
     val pushedRecipes: Int,
+    val pendingConflicts: List<LanSyncConflict> = emptyList(),
 )
 
 /**
@@ -204,6 +230,27 @@ object LanSyncMath {
     fun sanitizeHeaderValue(raw: String): String =
         raw.filter { it.code in 32..126 && it != '\r' && it != '\n' }.take(96)
 
+    fun detectConflicts(
+        localRecords: Map<String, LanSyncPhotoRecordDto>,
+        remoteRecords: Map<String, LanSyncPhotoRecordDto>,
+    ): List<LanSyncConflict> {
+        val out = mutableListOf<LanSyncConflict>()
+        for ((filename, remote) in remoteRecords) {
+            val local = localRecords[filename] ?: continue
+            val ratingDiff = local.rating != remote.rating && local.rating > 0 && remote.rating > 0
+            val flagDiff = local.flag != remote.flag && local.flag != "none" && remote.flag != "none"
+            val adjDiff = local.adjustments != null && remote.adjustments != null && local.adjustments != remote.adjustments
+            if (ratingDiff || flagDiff || adjDiff) {
+                out += LanSyncConflict(
+                    filename = filename,
+                    localRecord = local,
+                    remoteRecord = remote,
+                )
+            }
+        }
+        return out
+    }
+
     private fun decodeParam(s: String): String =
         runCatching { URLDecoder.decode(s, StandardCharsets.UTF_8.name()) }.getOrDefault(s)
 }
@@ -272,6 +319,141 @@ object LanSyncClient {
                 throw IllegalStateException("Unexpected sync bundle schema from Desktop.")
             }
             parsed
+        }
+    }
+
+    /**
+     * Zero-Conf UDP broadcast peer discovery (port 47832).
+     * Re-locates paired Galleria Desktop even if router DHCP assigns a new LAN IP.
+     */
+    suspend fun discoverDesktopPeer(
+        expectedPeerId: String? = null,
+        timeoutMs: Int = 1_500,
+    ): LanDiscoveredPeerDto? = withContext(Dispatchers.IO) {
+        runCatching {
+            DatagramSocket().use { socket ->
+                socket.broadcast = true
+                socket.soTimeout = timeoutMs
+                val probe = "GALLERIA_DISCOVER_V1".toByteArray(StandardCharsets.UTF_8)
+                val target = InetAddress.getByName("255.255.255.255")
+                socket.send(DatagramPacket(probe, probe.size, target, 47832))
+
+                val deadline = System.currentTimeMillis() + timeoutMs
+                val recvBuf = ByteArray(1024)
+                while (System.currentTimeMillis() < deadline) {
+                    val remaining = (deadline - System.currentTimeMillis()).toInt().coerceAtLeast(100)
+                    socket.soTimeout = remaining
+                    val packet = DatagramPacket(recvBuf, recvBuf.size)
+                    try {
+                        socket.receive(packet)
+                    } catch (_: Throwable) {
+                        break
+                    }
+                    val senderIp = packet.address?.hostAddress?.trim().orEmpty()
+                    if (!LanSyncMath.isPrivateLanIpv4(senderIp)) continue
+                    val raw = String(packet.data, 0, packet.length, StandardCharsets.UTF_8).trim()
+                    val dto = runCatching { json.decodeFromString<LanDiscoveredPeerDto>(raw) }.getOrNull()
+                        ?: continue
+                    if (dto.protocol != "galleria-lan-sync-v1") continue
+                    val resolvedHost = if (LanSyncMath.isPrivateLanIpv4(dto.host)) dto.host else senderIp
+                    val normalized = dto.copy(host = resolvedHost)
+                    if (expectedPeerId.isNullOrBlank() || normalized.peerId == expectedPeerId) {
+                        return@runCatching normalized
+                    }
+                }
+                null
+            }
+        }.getOrNull()
+    }
+
+    /**
+     * Streams a photo or RAW file directly to Desktop over local Wi-Fi with SHA-256 integrity check.
+     * Strictly enforces RFC1918 LAN IPv4 and a 50 MiB transfer cap.
+     */
+    suspend fun uploadPhotoToDesktop(
+        pairing: LanPairingPayload,
+        filename: String,
+        openStream: () -> InputStream?,
+        hostOverride: String? = null,
+        localDeviceName: String = "Galleria Android",
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val host = resolveValidHost(pairing, hostOverride)
+            val maxBytes = 50 * 1024 * 1024
+
+            // Pass 1: compute SHA-256 and exact byte length while enforcing 50 MiB cap
+            val digest = MessageDigest.getInstance("SHA-256")
+            var totalBytes = 0L
+            (openStream() ?: throw IllegalStateException("Could not open local photo for reading.")).use { input ->
+                val buf = ByteArray(32 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    totalBytes += n
+                    if (totalBytes > maxBytes) {
+                        throw IllegalStateException("Photo exceeds the 50 MiB LAN upload limit.")
+                    }
+                    digest.update(buf, 0, n)
+                }
+            }
+            if (totalBytes <= 0L) throw IllegalStateException("Photo file is empty.")
+            val shaHex = digest.digest().joinToString("") { "%02x".format(it) }
+
+            val safeToken = LanSyncMath.sanitizeHeaderValue(pairing.token)
+            val safePin = LanSyncMath.sanitizeHeaderValue(pairing.pin)
+            val safeDevice = LanSyncMath.sanitizeHeaderValue(localDeviceName)
+            val safeFile = LanSyncMath.sanitizeHeaderValue(filename.ifBlank { "photo.jpg" })
+
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress(host, pairing.port), CONNECT_TIMEOUT_MS)
+                socket.soTimeout = 45_000
+
+                val headers = buildString {
+                    append("POST /api/lan-sync/media/upload HTTP/1.1\r\n")
+                    append("Host: $host:${pairing.port}\r\n")
+                    append("X-Galleria-Token: $safeToken\r\n")
+                    append("X-Galleria-Pin: $safePin\r\n")
+                    append("X-Galleria-Device: $safeDevice\r\n")
+                    append("X-Galleria-Filename: $safeFile\r\n")
+                    append("X-Galleria-Sha256: $shaHex\r\n")
+                    append("Content-Type: application/octet-stream\r\n")
+                    append("Content-Length: $totalBytes\r\n")
+                    append("Connection: close\r\n\r\n")
+                }
+
+                val out = socket.getOutputStream()
+                out.write(headers.toByteArray(StandardCharsets.UTF_8))
+
+                (openStream() ?: throw IllegalStateException("Could not stream photo to Desktop.")).use { input ->
+                    val buf = ByteArray(32 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                    }
+                }
+                out.flush()
+
+                val input = BufferedInputStream(socket.getInputStream())
+                val rawOut = ByteArrayOutputStream()
+                val buf = ByteArray(4096)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    if (rawOut.size() + n > 64 * 1024) break
+                    rawOut.write(buf, 0, n)
+                }
+                val bytes = rawOut.toByteArray()
+                val sepIdx = findHeaderEnd(bytes)
+                if (sepIdx < 0) throw IllegalStateException("Malformed upload response from Desktop.")
+                val headerStr = String(bytes, 0, sepIdx, StandardCharsets.UTF_8)
+                val statusCode = headerStr.lineSequence().firstOrNull()
+                    ?.split(' ')?.getOrNull(1)?.toIntOrNull()
+                    ?: throw IllegalStateException("Invalid HTTP status from Desktop.")
+                val bodyStr = String(bytes, sepIdx + 4, bytes.size - (sepIdx + 4), StandardCharsets.UTF_8)
+                ensureSuccessStatus(statusCode, bodyStr)
+                safeFile
+            }
         }
     }
 

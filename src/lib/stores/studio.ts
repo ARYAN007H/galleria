@@ -216,29 +216,50 @@ export const ambientWallHex = writable<string>('#26231F');
 export interface ToastItem {
     id: number;
     message: string;
+    detail?: string;
     tone: 'info' | 'success' | 'warning' | 'error';
 }
 
 let nextToastId = 1;
 export const toasts = writable<ToastItem[]>([]);
 
-export const MAX_VISIBLE_TOASTS = 2;
+export const MAX_VISIBLE_TOASTS = 3;
 
 export function pushToast(
     message: string,
     tone: ToastItem['tone'] = 'info',
-    durationMs = 2800,
+    durationMs?: number,
+    detail?: string,
 ): void {
     const id = nextToastId++;
+    const resolvedDuration = durationMs ?? (tone === 'error' ? 5600 : tone === 'warning' ? 4200 : 2800);
     toasts.update((list) => {
         const deduped = list.filter((t) => t.message !== message);
-        return [...deduped.slice(-(MAX_VISIBLE_TOASTS - 1)), { id, message, tone }];
+        return [...deduped.slice(-(MAX_VISIBLE_TOASTS - 1)), { id, message, detail, tone }];
     });
     if (typeof window !== 'undefined') {
         window.setTimeout(() => {
             toasts.update((list) => list.filter((t) => t.id !== id));
-        }, durationMs);
+        }, resolvedDuration);
     }
+}
+
+/**
+ * Format any thrown error into a clear, user-readable reason and show an error toast.
+ */
+export function formatErrorReason(err: unknown): string {
+    if (typeof err === 'string' && err.trim()) return err.trim();
+    if (err instanceof Error && err.message.trim()) return err.message.trim();
+    if (err && typeof err === 'object' && 'message' in err && typeof (err as { message?: unknown }).message === 'string') {
+        const msg = ((err as { message: string }).message).trim();
+        if (msg) return msg;
+    }
+    return 'An unexpected error occurred. Check permissions or disk access and try again.';
+}
+
+export function reportFailure(action: string, err: unknown): void {
+    const reason = formatErrorReason(err);
+    pushToast(`${action} failed`, 'error', 6000, reason);
 }
 
 export function dismissToast(id: number): void {

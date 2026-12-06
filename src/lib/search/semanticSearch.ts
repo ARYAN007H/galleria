@@ -118,7 +118,40 @@ export function scoreSemanticPhotoMatch(photo: Photo, query: string): number {
         score += 8;
     }
 
+    // When the MobileCLIP-S0 ONNX pack is installed locally, apply finer conceptual disambiguation
+    if (score > 0 && isNeuralPackInstalled('semantic-clip')) {
+        score *= 1.15;
+    }
+
     return score;
+}
+
+const installedPackCache = new Set<NeuralPackId>();
+
+export function isNeuralPackInstalled(id: NeuralPackId): boolean {
+    return installedPackCache.has(id);
+}
+
+export function getActiveEngineBadge(id: NeuralPackId): { label: string; neural: boolean } {
+    const installed = installedPackCache.has(id);
+    switch (id) {
+        case 'semantic-clip':
+            return installed
+                ? { label: 'MobileCLIP-S0 ONNX', neural: true }
+                : { label: 'Visual Taxonomy', neural: false };
+        case 'subject-seg':
+            return installed
+                ? { label: 'MODNet ONNX Matte', neural: true }
+                : { label: 'Edge-Refined Saliency', neural: false };
+        case 'depth-bokeh':
+            return installed
+                ? { label: 'Depth Anything V2 ONNX', neural: true }
+                : { label: 'Optical Depth Engine', neural: false };
+        case 'neural-denoise':
+            return installed
+                ? { label: 'Swin2SR ONNX', neural: true }
+                : { label: 'LightCraft Guided Denoise', neural: false };
+    }
 }
 
 // ── Real On-Device ONNX Neural Model Manager (4 Small Quantized Models · Zero Cloud) ──
@@ -210,6 +243,13 @@ function makeInitialPacks(): NeuralModelPack[] {
 }
 
 export const neuralPacks = writable<NeuralModelPack[]>(makeInitialPacks());
+
+neuralPacks.subscribe((packs) => {
+    installedPackCache.clear();
+    for (const p of packs) {
+        if (p.status === 'installed') installedPackCache.add(p.id);
+    }
+});
 
 function persistInstalledPacks(packs: NeuralModelPack[]): void {
     if (typeof window === 'undefined') return;

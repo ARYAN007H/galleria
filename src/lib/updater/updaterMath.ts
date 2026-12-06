@@ -100,5 +100,53 @@ export function formatBytes(bytes: number): string {
     if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
     if (bytes < 1024) return `${bytes} B`;
     if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+/**
+ * Parse a standard GNU `sha256sum` manifest (`<64-hex>  <filename>`).
+ * Returns a lowercase map of basename -> lowercase sha256 hex digest.
+ */
+export function parseSha256Sums(manifestText: string): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const rawLine of manifestText.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith('#')) continue;
+        const match = /^([0-9a-fA-F]{64})\s+\*?(.+)$/.exec(line);
+        if (!match) continue;
+        const digest = match[1].toLowerCase();
+        const filePath = match[2].trim();
+        const baseName = filePath.split(/[\\/]/).pop()?.trim() ?? '';
+        if (baseName) {
+            out[baseName.toLowerCase()] = digest;
+        }
+    }
+    return out;
+}
+
+export interface Sha256VerificationResult {
+    status: 'verified' | 'mismatch' | 'missing';
+    expectedHex: string | null;
+}
+
+/**
+ * Verify a downloaded release asset's SHA-256 digest against the release `SHA256SUMS.txt` manifest.
+ */
+export function verifyExpectedSha256(
+    manifestText: string,
+    assetName: string,
+    actualHex: string,
+): Sha256VerificationResult {
+    const table = parseSha256Sums(manifestText);
+    const key = assetName.trim().toLowerCase();
+    const expected = table[key] ?? null;
+    if (!expected) {
+        return { status: 'missing', expectedHex: null };
+    }
+    const actualNorm = actualHex.trim().toLowerCase();
+    return {
+        status: actualNorm === expected ? 'verified' : 'mismatch',
+        expectedHex: expected,
+    };
 }

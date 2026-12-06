@@ -488,8 +488,8 @@ fn build_bokeh_taps(shape: &str) -> Vec<(f32, f32, f32)> {
     taps
 }
 
-/// Apply genuine 5-shape aperture bokeh + specular highlight bloom + optional saliency subject focus
-/// directly onto an RGBA8 pixel buffer (fast downsampled working pass).
+/// Apply genuine 5-shape aperture bokeh + occlusion-weighted background-only convolution +
+/// two-tier CoC falloff onto an RGBA8 pixel buffer (eliminating foreground bleed halos).
 fn apply_shape_bokeh_rgba(rgba: &mut [u8], width: usize, height: usize, params: &LensBlurPostParams) {
     if width < 4 || height < 4 || rgba.len() < width * height * 4 {
         return;
@@ -506,17 +506,49 @@ fn apply_shape_bokeh_rgba(rgba: &mut [u8], width: usize, height: usize, params: 
     let wh = ((height as f32 * scale).round() as usize).max(8);
     let wn = ww * wh;
 
+    let inner_r = 0.08 + (params.focal_range / 100.0) * 0.24;
+    let outer_r = inner_r + 0.16 + (params.focal_range / 100.0) * 0.24;
+    let inv_span = 1.0 / (outer_r - inner_r).max(0.05);
+    let focus_subj_val = subject_map
+        .as_ref()
+        .map(|(gw, gh, data)| sample_grid_bilinear(data, *gw, *gh, params.focus_x, params.focus_y))
+        .unwrap_or(0.0);
+    let aspect = (width as f32 / height.max(1) as f32).clamp(0.67, 1.5);
+
+    let eval_defocus = |nx: f32, ny: f32| -> f32 {
+        let dist = ((nx - params.focus_x) * aspect).hypot(ny - params.focus_y);
+        if let Some((gw, gh, ref sdata)) = subject_map {
+            let subj = sample_grid_bilinear(sdata, gw, gh, nx, ny);
+            let spatial_dof = smoothstep_f32(inner_r * 0.85, outer_r * 1.18, dist);
+            let keep = if focus_subj_val > 0.24 {
+                subj
+            } else {
+                (subj * 0.72).max(1.0 - spatial_dof)
+            };
+            let sharp_thresh = 0.56 - (params.focal_range / 100.0) * 0.24;
+            let subj_defocus = 1.0 - smoothstep_f32(sharp_thresh, sharp_thresh + 0.34, keep);
+            (subj_defocus * 0.82 + spatial_dof * 0.18).clamp(0.0, 1.0)
+        } else {
+            let t = ((dist - inner_r) * inv_span).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        }
+    };
+
     let mut src_r = vec![0.0f32; wn];
     let mut src_g = vec![0.0f32; wn];
     let mut src_b = vec![0.0f32; wn];
     let mut src_spec = vec![1.0f32; wn];
+    let mut bg_weight = vec![1.0f32; wn];
 
     let sx_step = width as f32 / ww as f32;
     let sy_step = height as f32 / wh as f32;
     let boost_gain = 0.65 + (params.bokeh_boost / 100.0) * 7.5;
+    let inv_ww = 1.0 / (ww - 1).max(1) as f32;
+    let inv_wh = 1.0 / (wh - 1).max(1) as f32;
 
     for y in 0..wh {
         let sy = (((y as f32 + 0.5) * sy_step) as usize).min(height - 1);
+        let ny = y as f32 * inv_wh;
         for x in 0..ww {
             let sx = (((x as f32 + 0.5) * sx_step) as usize).min(width - 1);
             let si = (sy * width + sx) * 4;
@@ -530,15 +562,20 @@ fn apply_shape_bokeh_rgba(rgba: &mut [u8], width: usize, height: usize, params: 
             src_g[di] = g;
             src_b[di] = b;
             src_spec[di] = 1.0 + boost_gain * hi * hi * hi;
+            // Occlusion weight: suppress sharp foreground taps in background bokeh buffer
+            bg_weight[di] = 0.04 + 0.96 * eval_defocus(x as f32 * inv_ww, ny);
         }
     }
 
     let mut out_r = vec![0.0f32; wn];
     let mut out_g = vec![0.0f32; wn];
     let mut out_b = vec![0.0f32; wn];
+    let mut near_r = vec![0.0f32; wn];
+    let mut near_g = vec![0.0f32; wn];
+    let mut near_b = vec![0.0f32; wn];
 
     if params.amount >= 0.5 {
-        let blur_radius = ((params.amount / 100.0) * ww.min(wh) as f32 * 0.068).max(1.5);
+        let blur_radius = ((params.amount / 100.0) * ww.min(wh) as f32 * 0.072).max(1.5);
         let taps: Vec<(f32, f32, f32)> = build_bokeh_taps(params.bokeh_shape.as_str())
             .into_iter()
             .map(|(dx, dy, w)| (dx * blur_radius, dy * blur_radius, w))
@@ -548,11 +585,13 @@ fn apply_shape_bokeh_rgba(rgba: &mut [u8], width: usize, height: usize, params: 
         let half_h = wh as f32 * 0.5;
         let max_x = (ww - 1) as isize;
         let max_y = (wh - 1) as isize;
+        let near_scale = 0.42f32;
 
         for y in 0..wh {
             let cy = y as f32 - half_h;
             for x in 0..ww {
                 let (mut sr, mut sg, mut sb, mut sw) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                let (mut nsr, mut nsg, mut nsb, mut nsw) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
                 if is_catseye {
                     let cx = x as f32 - half_w;
                     let dist = cx.hypot(cy);
@@ -563,48 +602,63 @@ fn apply_shape_bokeh_rgba(rgba: &mut [u8], width: usize, height: usize, params: 
                         let tx = ((x as f32 + ox).round() as isize).clamp(0, max_x) as usize;
                         let ty = ((y as f32 + oy).round() as isize).clamp(0, max_y) as usize;
                         let ti = ty * ww + tx;
-                        let w = tw * src_spec[ti];
+                        let w = tw * src_spec[ti] * bg_weight[ti];
                         sr += src_r[ti] * w;
                         sg += src_g[ti] * w;
                         sb += src_b[ti] * w;
                         sw += w;
+
+                        let ntx = ((x as f32 + ox * near_scale).round() as isize).clamp(0, max_x) as usize;
+                        let nty = ((y as f32 + oy * near_scale).round() as isize).clamp(0, max_y) as usize;
+                        let nti = nty * ww + ntx;
+                        let nw = tw * bg_weight[nti];
+                        nsr += src_r[nti] * nw;
+                        nsg += src_g[nti] * nw;
+                        nsb += src_b[nti] * nw;
+                        nsw += nw;
                     }
                 } else {
                     for &(dx, dy, tw) in &taps {
                         let tx = ((x as f32 + dx).round() as isize).clamp(0, max_x) as usize;
                         let ty = ((y as f32 + dy).round() as isize).clamp(0, max_y) as usize;
                         let ti = ty * ww + tx;
-                        let w = tw * src_spec[ti];
+                        let w = tw * src_spec[ti] * bg_weight[ti];
                         sr += src_r[ti] * w;
                         sg += src_g[ti] * w;
                         sb += src_b[ti] * w;
                         sw += w;
+
+                        let ntx = ((x as f32 + dx * near_scale).round() as isize).clamp(0, max_x) as usize;
+                        let nty = ((y as f32 + dy * near_scale).round() as isize).clamp(0, max_y) as usize;
+                        let nti = nty * ww + ntx;
+                        let nw = tw * bg_weight[nti];
+                        nsr += src_r[nti] * nw;
+                        nsg += src_g[nti] * nw;
+                        nsb += src_b[nti] * nw;
+                        nsw += nw;
                     }
                 }
-                let inv_w = if sw > 1e-6 { 1.0 / sw } else { 1.0 };
                 let oi = y * ww + x;
+                let inv_w = if sw > 1e-6 { 1.0 / sw } else { 1.0 };
                 out_r[oi] = (sr * inv_w).min(1.0);
                 out_g[oi] = (sg * inv_w).min(1.0);
                 out_b[oi] = (sb * inv_w).min(1.0);
+
+                let inv_nw = if nsw > 1e-6 { 1.0 / nsw } else { 1.0 };
+                near_r[oi] = (nsr * inv_nw).min(1.0);
+                near_g[oi] = (nsg * inv_nw).min(1.0);
+                near_b[oi] = (nsb * inv_nw).min(1.0);
             }
         }
     }
 
-    let inner_r = 0.08 + (params.focal_range / 100.0) * 0.24;
-    let outer_r = inner_r + 0.16 + (params.focal_range / 100.0) * 0.24;
-    let inv_span = 1.0 / (outer_r - inner_r).max(0.05);
     let blur_max_blend = if params.amount >= 0.5 {
-        (0.25 + (params.amount / 100.0) * 0.75).min(1.0)
+        (0.28 + (params.amount / 100.0) * 0.72).min(1.0)
     } else {
         0.0
     };
-    let focus_subj_val = subject_map
-        .as_ref()
-        .map(|(gw, gh, data)| sample_grid_bilinear(data, *gw, *gh, params.focus_x, params.focus_y))
-        .unwrap_or(0.0);
     let inv_w_full = 1.0 / (width - 1).max(1) as f32;
     let inv_h_full = 1.0 / (height - 1).max(1) as f32;
-    let aspect = (width as f32 / height.max(1) as f32).clamp(0.67, 1.5);
 
     for y in 0..height {
         let ny = y as f32 * inv_h_full;
@@ -618,21 +672,7 @@ fn apply_shape_bokeh_rgba(rgba: &mut [u8], width: usize, height: usize, params: 
 
         for x in 0..width {
             let nx = x as f32 * inv_w_full;
-            let dist = ((nx - params.focus_x) * aspect).hypot(ny - params.focus_y);
-            let defocus = if let Some((gw, gh, ref sdata)) = subject_map {
-                let subj = sample_grid_bilinear(sdata, gw, gh, nx, ny);
-                let spatial_dof = smoothstep_f32(inner_r * 0.85, outer_r * 1.15, dist);
-                let keep = if focus_subj_val > 0.28 {
-                    subj
-                } else {
-                    (subj * 0.65).max(1.0 - spatial_dof)
-                };
-                let subj_defocus = (1.0 - keep * (0.72 + 0.28 * (params.focal_range / 100.0))).clamp(0.0, 1.0);
-                (subj_defocus * 0.72 + spatial_dof * 0.28).clamp(0.0, 1.0)
-            } else {
-                let t = ((dist - inner_r) * inv_span).clamp(0.0, 1.0);
-                t * t * (3.0 - 2.0 * t)
-            };
+            let defocus = eval_defocus(nx, ny);
 
             let idx = (row_off + x) * 4;
             if blur_max_blend > 0.0 && defocus > 0.004 {
@@ -645,18 +685,42 @@ fn apply_shape_bokeh_rgba(rgba: &mut [u8], width: usize, height: usize, params: 
                 let i01 = w_row1 + wx0;
                 let i11 = w_row1 + wx1;
 
-                let br = (out_r[i00] + (out_r[i10] - out_r[i00]) * fx) * (1.0 - fy)
+                let far_r = (out_r[i00] + (out_r[i10] - out_r[i00]) * fx) * (1.0 - fy)
                     + (out_r[i01] + (out_r[i11] - out_r[i01]) * fx) * fy;
-                let bg = (out_g[i00] + (out_g[i10] - out_g[i00]) * fx) * (1.0 - fy)
+                let far_g = (out_g[i00] + (out_g[i10] - out_g[i00]) * fx) * (1.0 - fy)
                     + (out_g[i01] + (out_g[i11] - out_g[i01]) * fx) * fy;
-                let bb = (out_b[i00] + (out_b[i10] - out_b[i00]) * fx) * (1.0 - fy)
+                let far_b = (out_b[i00] + (out_b[i10] - out_b[i00]) * fx) * (1.0 - fy)
                     + (out_b[i01] + (out_b[i11] - out_b[i01]) * fx) * fy;
 
-                let blend = defocus * blur_max_blend;
-                let inv_blend = 1.0 - blend;
-                rgba[idx] = (rgba[idx] as f32 * inv_blend + br * 255.0 * blend).round().clamp(0.0, 255.0) as u8;
-                rgba[idx + 1] = (rgba[idx + 1] as f32 * inv_blend + bg * 255.0 * blend).round().clamp(0.0, 255.0) as u8;
-                rgba[idx + 2] = (rgba[idx + 2] as f32 * inv_blend + bb * 255.0 * blend).round().clamp(0.0, 255.0) as u8;
+                let mid_r = (near_r[i00] + (near_r[i10] - near_r[i00]) * fx) * (1.0 - fy)
+                    + (near_r[i01] + (near_r[i11] - near_r[i01]) * fx) * fy;
+                let mid_g = (near_g[i00] + (near_g[i10] - near_g[i00]) * fx) * (1.0 - fy)
+                    + (near_g[i01] + (near_g[i11] - near_g[i01]) * fx) * fy;
+                let mid_b = (near_b[i00] + (near_b[i10] - near_b[i00]) * fx) * (1.0 - fy)
+                    + (near_b[i01] + (near_b[i11] - near_b[i01]) * fx) * fy;
+
+                let scaled = defocus * blur_max_blend;
+                let (out_val_r, out_val_g, out_val_b) = if scaled <= 0.45 {
+                    let t = scaled / 0.45;
+                    let inv_t = 1.0 - t;
+                    (
+                        rgba[idx] as f32 * inv_t + mid_r * 255.0 * t,
+                        rgba[idx + 1] as f32 * inv_t + mid_g * 255.0 * t,
+                        rgba[idx + 2] as f32 * inv_t + mid_b * 255.0 * t,
+                    )
+                } else {
+                    let t = (scaled - 0.45) / 0.55;
+                    let inv_t = 1.0 - t;
+                    (
+                        mid_r * 255.0 * inv_t + far_r * 255.0 * t,
+                        mid_g * 255.0 * inv_t + far_g * 255.0 * t,
+                        mid_b * 255.0 * inv_t + far_b * 255.0 * t,
+                    )
+                };
+
+                rgba[idx] = out_val_r.round().clamp(0.0, 255.0) as u8;
+                rgba[idx + 1] = out_val_g.round().clamp(0.0, 255.0) as u8;
+                rgba[idx + 2] = out_val_b.round().clamp(0.0, 255.0) as u8;
             }
             if params.visualize_depth {
                 let warm = 1.0 - defocus;

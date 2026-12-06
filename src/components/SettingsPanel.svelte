@@ -31,11 +31,17 @@
         createLanPairingSession,
         buildLanPairingUri,
         mergeLanSyncBundles,
+        detectLanSyncConflicts,
+        applyLanSyncConflictResolutions,
         serializeLanSyncBundle,
         parseLanSyncBundle,
         type LanSyncBundle,
+        type LanSyncConflict,
+        type ConflictResolutionChoice,
         type SyncedPhotoRecord,
     } from '../lib/sync/lanSync';
+    import LanConflictModal from './LanConflictModal.svelte';
+    import { reportFailure } from '../lib/stores/studio';
     import { renderQrSvg } from '../lib/editing/qrCode';
     import {
         neuralPacks,
@@ -66,6 +72,8 @@
         Upload,
         Trash2,
         AppWindow,
+        HardDrive,
+        ShieldCheck,
     } from 'lucide-svelte';
 
     const PALETTES: Array<{
@@ -108,14 +116,73 @@
     let lanServerError: string | null = null;
     let lanUnlistenPeer: (() => void) | null = null;
     let lanUnlistenBundle: (() => void) | null = null;
+    let lanUnlistenMedia: (() => void) | null = null;
+
+    // Interactive LAN Sync Conflict Resolution
+    let pendingConflicts: LanSyncConflict[] = [];
+    let pendingIncomingBundle: LanSyncBundle | null = null;
+    let showConflictModal = false;
+
+    // Storage & Cache Quota Meter
+    let storageUsage = {
+        thumbCacheBytes: 0,
+        modelBytes: 0,
+        updateCacheBytes: 0,
+        totalBytes: 0,
+    };
+    let pruningCaches = false;
+
+    async function refreshStorageUsage() {
+        if (isTauri) {
+            try {
+                storageUsage = await invokeCommand<typeof storageUsage>('get_storage_usage');
+                return;
+            } catch {
+                // fallback below
+            }
+        }
+        const modelBytes = $neuralPacks
+            .filter((p) => p.status === 'installed')
+            .reduce((acc, p) => acc + (p.downloadedBytes || p.expectedBytes), 0);
+        let browserUsage = 0;
+        if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
+            try {
+                const est = await navigator.storage.estimate();
+                browserUsage = est.usage ?? 0;
+            } catch {
+                // ignore
+            }
+        }
+        const thumbCacheBytes = Math.max(0, browserUsage - modelBytes);
+        storageUsage = {
+            thumbCacheBytes,
+            modelBytes,
+            updateCacheBytes: 0,
+            totalBytes: thumbCacheBytes + modelBytes,
+        };
+    }
+
+    async function handlePruneCaches() {
+        pruningCaches = true;
+        try {
+            if (isTauri) {
+                storageUsage = await invokeCommand<typeof storageUsage>('prune_app_caches');
+            } else {
+                await refreshStorageUsage();
+            }
+            pushToast('Cleared thumbnail and update caches', 'success');
+        } catch (err) {
+            reportFailure('Clear caches', err);
+        } finally {
+            pruningCaches = false;
+        }
+    }
 
     $: pairingQrSvg = renderQrSvg(pairingSession.qrUri, { sizePx: 88, quietZone: 2 });
 
-    function applyIncomingLanBundle(incoming: LanSyncBundle) {
-        const local = buildLocalSyncBundle();
-        const res = mergeLanSyncBundles(local, incoming);
+    function commitMergedLanBundle(merged: LanSyncBundle, sourceDeviceName: string, summary: { addedRecords: number; updatedRecords: number; mergedRecipes: number }) {
         const byFilename = new Map($photos.map((p) => [p.filename, p]));
-        for (const rec of Object.values(res.merged.records)) {
+        for (const rec of Object.values(merged.records)) {
             const target = byFilename.get(rec.filename);
             if (!target) continue;
             if (rec.rating > 0) setPhotoRating(target.id, rec.rating);
@@ -124,21 +191,45 @@
             }
         }
         const existingIds = new Set($customSmartAlbums.map((a) => a.id));
-        for (const sa of res.merged.smartAlbums) {
+        for (const sa of merged.smartAlbums) {
             if (!existingIds.has(sa.id)) {
                 addCustomSmartAlbum(sa.name, sa.rule, sa.description);
             }
         }
         const existingPresetNames = new Set($customPresets.map((p) => p.name.toLowerCase()));
-        for (const recipe of incoming.customRecipes ?? []) {
+        for (const recipe of merged.customRecipes ?? []) {
             if (!recipe.name || existingPresetNames.has(recipe.name.toLowerCase())) continue;
             saveCustomPreset(recipe.name, { ...defaultAdjustments, ...recipe.adjustments });
             existingPresetNames.add(recipe.name.toLowerCase());
         }
         pushToast(
-            `Synced with ${incoming.deviceName}: +${res.addedRecords} new, ${res.updatedRecords} updated, +${res.mergedRecipes} recipes`,
+            `Synced with ${sourceDeviceName}: +${summary.addedRecords} new, ${summary.updatedRecords} updated, +${summary.mergedRecipes} recipes`,
             'success',
         );
+    }
+
+    function applyIncomingLanBundle(incoming: LanSyncBundle) {
+        const local = buildLocalSyncBundle();
+        const conflicts = detectLanSyncConflicts(local, incoming);
+        if (conflicts.length > 0) {
+            pendingConflicts = conflicts;
+            pendingIncomingBundle = incoming;
+            showConflictModal = true;
+            return;
+        }
+        const res = mergeLanSyncBundles(local, incoming);
+        commitMergedLanBundle(res.merged, incoming.deviceName, res);
+    }
+
+    function handleResolveLanConflicts(e: CustomEvent<Record<string, ConflictResolutionChoice>>) {
+        if (!pendingIncomingBundle) return;
+        const local = buildLocalSyncBundle();
+        const base = mergeLanSyncBundles(local, pendingIncomingBundle);
+        const resolved = applyLanSyncConflictResolutions(base.merged, pendingConflicts, e.detail);
+        commitMergedLanBundle(resolved, pendingIncomingBundle.deviceName, base);
+        showConflictModal = false;
+        pendingConflicts = [];
+        pendingIncomingBundle = null;
     }
 
     async function startDesktopLanServer(session = pairingSession) {
@@ -196,10 +287,22 @@
                         }
                     },
                 );
+                lanUnlistenMedia = await listen<{
+                    peerIp: string;
+                    filename: string;
+                    savedPath: string;
+                    sizeBytes: number;
+                }>('lan-sync-media-received', (ev) => {
+                    pushToast(
+                        `Received ${ev.payload.filename} over Wi-Fi (${formatBytes(ev.payload.sizeBytes)})`,
+                        'success',
+                    );
+                });
             }
         } catch (err) {
             lanServerRunning = false;
             lanServerError = typeof err === 'string' ? err : err instanceof Error ? err.message : 'LAN server unavailable';
+            reportFailure('Start Wi-Fi LAN Sync', err);
         }
     }
 
@@ -212,11 +315,19 @@
             lanUnlistenBundle();
             lanUnlistenBundle = null;
         }
+        if (lanUnlistenMedia) {
+            lanUnlistenMedia();
+            lanUnlistenMedia = null;
+        }
         if (isTauri && lanServerRunning) {
             await invokeCommand('stop_lan_sync_server').catch(() => {});
         }
         lanServerRunning = false;
         lanConnectedPeer = null;
+    }
+
+    $: if ($showSettings) {
+        void refreshStorageUsage();
     }
 
     $: if (isTauri && $showSettings && !lanServerRunning && !lanServerError) {
@@ -653,7 +764,7 @@
                                 </div>
                             {:else}
                                 <div class="truncate text-[10px]" style="color: var(--text-tertiary);">
-                                    Scan with Galleria Android QR Scanner
+                                    Auto-Discovery UDP 47832 · Recipes &amp; RAW Wi-Fi Transfer
                                 </div>
                             {/if}
                         </div>
@@ -857,6 +968,58 @@
                             {$updateState.error}
                         </div>
                     {/if}
+                    {#if $updateState.checksumVerified}
+                        <div class="flex items-center gap-1.5 text-[11px]" style="color: var(--accent-text);">
+                            <ShieldCheck size={13} />
+                            SHA-256 release checksum verified
+                        </div>
+                    {/if}
+                </section>
+
+                <!-- Storage & Cache Quota Meter -->
+                <section class="space-y-2.5 rounded-2xl p-4" style="background: var(--bg-surface);" data-storage-quota-section>
+                    <div class="flex items-center justify-between gap-2">
+                        <div class="flex items-center gap-2">
+                            <HardDrive size={14} style="color: var(--accent);" />
+                            <div>
+                                <div class="text-xs font-semibold" style="color: var(--text-primary);">Storage &amp; Cache Quota</div>
+                                <div class="font-mono-tech text-[10.5px] tabular-nums" style="color: var(--text-tertiary);">
+                                    {formatBytes(storageUsage.totalBytes)} local footprint
+                                </div>
+                            </div>
+                        </div>
+                        <button
+                            type="button"
+                            data-prune-cache-btn
+                            disabled={pruningCaches}
+                            class="rounded-full px-3 py-1 text-[11px] font-semibold whitespace-nowrap transition-opacity hover:opacity-90 disabled:opacity-50"
+                            style="background: var(--bg-elevated); color: var(--text-primary);"
+                            on:click={handlePruneCaches}
+                        >
+                            {pruningCaches ? 'Clearing…' : 'Clear Cache'}
+                        </button>
+                    </div>
+                    <div class="flex h-2 w-full overflow-hidden rounded-full" style="background: var(--bg-elevated);">
+                        {#if storageUsage.totalBytes > 0}
+                            <div
+                                style="width: {Math.max(4, Math.round((storageUsage.thumbCacheBytes / storageUsage.totalBytes) * 100))}%; background: var(--accent);"
+                                title="Thumbnails"
+                            ></div>
+                            <div
+                                style="width: {Math.round((storageUsage.modelBytes / storageUsage.totalBytes) * 100)}%; background: #8B5CF6;"
+                                title="ONNX Models"
+                            ></div>
+                            <div
+                                style="width: {Math.round((storageUsage.updateCacheBytes / storageUsage.totalBytes) * 100)}%; background: #10B981;"
+                                title="Update Cache"
+                            ></div>
+                        {/if}
+                    </div>
+                    <div class="grid grid-cols-3 gap-2 font-mono-tech text-[10px] tabular-nums" style="color: var(--text-tertiary);">
+                        <div>Thumbs: {formatBytes(storageUsage.thumbCacheBytes)}</div>
+                        <div>Models: {formatBytes(storageUsage.modelBytes)}</div>
+                        <div>Updates: {formatBytes(storageUsage.updateCacheBytes)}</div>
+                    </div>
                 </section>
 
                 <!-- Replay Interactive Onboarding -->
@@ -882,3 +1045,15 @@
         </div>
     </div>
 {/if}
+
+<LanConflictModal
+    open={showConflictModal}
+    deviceName={pendingIncomingBundle?.deviceName ?? 'Galleria Android'}
+    conflicts={pendingConflicts}
+    on:close={() => {
+        showConflictModal = false;
+        pendingConflicts = [];
+        pendingIncomingBundle = null;
+    }}
+    on:resolve={handleResolveLanConflicts}
+/>

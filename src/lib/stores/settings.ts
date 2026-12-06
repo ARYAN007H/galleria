@@ -30,6 +30,9 @@ export interface AppSettings {
     tierAutoDetected: boolean;
     dynamicPhotoTint: boolean;
     windowControlsMode: WindowControlsMode;
+    lastSelectedFolder: string | null;
+    lastActiveSection: string;
+    lastActiveAlbumId: number | null;
 }
 
 const defaultSettings: AppSettings = {
@@ -49,6 +52,9 @@ const defaultSettings: AppSettings = {
     tierAutoDetected: false,
     dynamicPhotoTint: true,
     windowControlsMode: 'auto',
+    lastSelectedFolder: null,
+    lastActiveSection: 'all',
+    lastActiveAlbumId: null,
 };
 
 const STORAGE_KEY = 'galleria-m3-expressive-v1';

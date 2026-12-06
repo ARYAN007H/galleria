@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Favorite
@@ -49,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import com.galleria.android.data.db.AlbumEntity
 import com.galleria.android.ui.theme.LocalGalleriaTokens
 import com.galleria.android.viewmodel.LibraryFilter
+import com.galleria.android.viewmodel.SmartClusterItem
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -60,6 +62,7 @@ fun AlbumsSheet(
     deviceBuckets: List<Pair<String, Int>>,
     albums: List<AlbumEntity>,
     albumCounts: Map<Long, Int>,
+    smartClusters: List<SmartClusterItem> = emptyList(),
     onSelectFilter: (LibraryFilter) -> Unit,
     onCreateAlbum: (String) -> Unit,
     onDeleteAlbum: (Long) -> Unit,
@@ -154,6 +157,22 @@ fun AlbumsSheet(
                                     )
                                 }
                             },
+                        )
+                    }
+                }
+
+                if (smartClusters.isNotEmpty()) {
+                    item {
+                        SectionDividerLabel("Smart Clusters · On-Device")
+                    }
+                    items(smartClusters, key = { it.id }) { cluster ->
+                        val filter = LibraryFilter.SmartCluster(cluster.id, cluster.title, cluster.uris)
+                        FilterRow(
+                            icon = Icons.Rounded.AutoAwesome,
+                            title = cluster.title,
+                            count = cluster.uris.size,
+                            selected = (activeFilter as? LibraryFilter.SmartCluster)?.id == cluster.id,
+                            onClick = { onSelectFilter(filter); onDismiss() },
                         )
                     }
                 }
