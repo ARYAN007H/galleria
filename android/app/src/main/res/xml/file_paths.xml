@@ -2,4 +2,6 @@
 <paths>
     <!-- Strictly restrict shareable URIs to dedicated temporary share directory -->
     <cache-path name="shared_exports" path="exports/" />
+    <!-- Scoped path for verified GitHub Release APK updates -->
+    <cache-path name="app_updates" path="updates/" />
 </paths>

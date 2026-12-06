@@ -3,6 +3,9 @@ package com.galleria.android
 import com.galleria.android.data.model.DevLight
 import com.galleria.android.data.model.DevelopSettings
 import com.galleria.android.data.sync.RecipeSyncManager
+import com.galleria.android.data.update.ReleaseAssetCandidate
+import com.galleria.android.data.update.UpdateVersionMath
+import com.galleria.android.engine.ModelCatalogMath
 import com.galleria.android.security.SecuritySanitizer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -88,5 +91,44 @@ class SecuritySanitizerTest {
 
         assertEquals(null, RecipeSyncManager.parseRecipeQrUri("https://example.com/recipe?n=Evil"))
         assertEquals(null, RecipeSyncManager.parseRecipeQrUri("javascript:alert(1)"))
+    }
+
+    @Test
+    fun androidAutoUpdaterSemverApkMatchingAndHostAllowlist() {
+        assertTrue(UpdateVersionMath.isNewerVersion("v0.28.0", "0.27.8"))
+        assertTrue(UpdateVersionMath.isNewerVersion("0.27.9", "0.27.8"))
+        assertFalse(UpdateVersionMath.isNewerVersion("0.27.8", "0.27.8"))
+        assertFalse(UpdateVersionMath.isNewerVersion("0.27.7", "0.27.8"))
+
+        assertTrue(UpdateVersionMath.isTrustedGithubUrl("https://github.com/ARYAN007H/galleria/releases/download/v0.28.0/app.apk"))
+        assertTrue(UpdateVersionMath.isTrustedGithubUrl("https://objects.githubusercontent.com/asset/123"))
+        assertFalse(UpdateVersionMath.isTrustedGithubUrl("http://github.com/ARYAN007H/galleria/app.apk"))
+        assertFalse(UpdateVersionMath.isTrustedGithubUrl("https://evil.example.com/app.apk"))
+
+        val assets = listOf(
+            ReleaseAssetCandidate("Galleria_0.28.0_amd64.AppImage", "https://github.com/ARYAN007H/galleria/releases/download/v0.28.0/app.AppImage", 80_000_000L),
+            ReleaseAssetCandidate("Galleria_0.28.0_debug.apk", "https://github.com/ARYAN007H/galleria/releases/download/v0.28.0/debug.apk", 20_000_000L),
+            ReleaseAssetCandidate("Galleria_0.28.0_universal.apk", "https://github.com/ARYAN007H/galleria/releases/download/v0.28.0/universal.apk", 22_000_000L),
+            ReleaseAssetCandidate("Galleria_0.28.0_arm64-v8a.apk", "https://github.com/ARYAN007H/galleria/releases/download/v0.28.0/arm64.apk", 18_000_000L),
+        )
+        assertEquals("Galleria_0.28.0_arm64-v8a.apk", UpdateVersionMath.selectApkAsset(assets, listOf("arm64-v8a", "x86_64"))?.name)
+        assertEquals("Galleria_0.28.0_universal.apk", UpdateVersionMath.selectApkAsset(assets, listOf("x86_64"))?.name)
+
+        val safeApk = UpdateVersionMath.sanitizeApkFileName("../../evil/galleria.apk")
+        assertFalse(safeApk.contains(".."))
+        assertFalse(safeApk.contains("/"))
+        assertTrue(safeApk.endsWith(".apk"))
+    }
+
+    @Test
+    fun onDeviceModelCatalogHasAllFourQuantizedModelsWithTrustedUrls() {
+        assertEquals(4, ModelCatalogMath.SPECS.size)
+        ModelCatalogMath.SPECS.forEach { spec ->
+            assertTrue(spec.expectedBytes > 1_000_000L)
+            assertTrue(spec.downloadUrl.endsWith(".onnx"))
+            assertTrue(ModelCatalogMath.isTrustedModelUrl(spec.downloadUrl))
+        }
+        assertFalse(ModelCatalogMath.isTrustedModelUrl("http://huggingface.co/model.onnx"))
+        assertFalse(ModelCatalogMath.isTrustedModelUrl("https://evil.test/model.onnx"))
     }
 }

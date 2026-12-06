@@ -1,5 +1,6 @@
 pub mod commands;
 pub mod develop;
+pub mod models_and_updater;
 mod curation;
 mod db;
 mod scan;
@@ -19,6 +20,7 @@ pub fn run() {
         .setup(|app| {
             commands::setup_state(app.handle());
             app.handle().manage(develop::EditorState::default());
+            app.handle().manage(models_and_updater::TransferCancelState::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -89,6 +91,14 @@ pub fn run() {
             commands::get_duplicate_groups,
             commands::run_phash_indexing,
             commands::get_window_chrome_info,
+            // On-device ONNX models & GitHub Releases auto-updater
+            models_and_updater::get_model_catalog_status,
+            models_and_updater::download_neural_model,
+            models_and_updater::cancel_model_download,
+            models_and_updater::delete_neural_model,
+            models_and_updater::check_for_app_update,
+            models_and_updater::download_app_update,
+            models_and_updater::install_app_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

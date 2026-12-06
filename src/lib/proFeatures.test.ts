@@ -40,7 +40,17 @@ import {
 import {
     expandSemanticQuery,
     scoreSemanticPhotoMatch,
+    ONNX_MODEL_CATALOG,
+    isTrustedModelUrl,
 } from './search/semanticSearch';
+import {
+    parseSemver,
+    isNewerVersion,
+    isTrustedUpdateUrl,
+    selectReleaseAsset,
+    formatBytes,
+    type ReleaseAssetInfo,
+} from './updater/updaterMath';
 import {
     createLanPairingSession,
     parseLanPairingUri,
@@ -415,4 +425,60 @@ test('Static Monograph HTML exporter escapes untrusted metadata & embeds offline
     assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
     assert.ok(html.includes('data:image/jpeg;base64,AAAA'));
     assert.ok(html.includes('ArrowRight'));
+});
+
+test('On-device ONNX model catalog lists all 4 quantized models with trusted HTTPS URLs', () => {
+    assert.equal(ONNX_MODEL_CATALOG.length, 4);
+    const ids = ONNX_MODEL_CATALOG.map((m) => m.id);
+    assert.deepEqual(ids, ['semantic-clip', 'subject-seg', 'depth-bokeh', 'neural-denoise']);
+
+    for (const model of ONNX_MODEL_CATALOG) {
+        assert.ok(model.expectedBytes > 1_000_000, `${model.id} expectedBytes should exceed 1MB`);
+        assert.ok(model.downloadUrl.endsWith('.onnx'), `${model.id} should point to .onnx weights`);
+        assert.equal(isTrustedModelUrl(model.downloadUrl), true, `${model.id} URL must be trusted`);
+    }
+
+    assert.equal(isTrustedModelUrl('http://huggingface.co/model.onnx'), false);
+    assert.equal(isTrustedModelUrl('https://evil.example.com/model.onnx'), false);
+    assert.equal(isTrustedModelUrl('file:///etc/passwd'), false);
+});
+
+test('Auto-updater SemVer comparison, HTTPS allowlist, and platform binary selection', () => {
+    assert.deepEqual(parseSemver('v0.28.0'), { major: 0, minor: 28, patch: 0, isPrerelease: false });
+    assert.equal(isNewerVersion('v0.28.0', '0.27.8'), true);
+    assert.equal(isNewerVersion('0.27.9', '0.27.8'), true);
+    assert.equal(isNewerVersion('0.27.8', '0.27.8'), false);
+    assert.equal(isNewerVersion('0.27.7', '0.27.8'), false);
+    assert.equal(isNewerVersion('1.0.0', '1.0.0-rc.1'), true);
+    assert.equal(isNewerVersion('not-a-version', '0.27.8'), false);
+
+    assert.equal(
+        isTrustedUpdateUrl('https://github.com/ARYAN007H/galleria/releases/download/v0.28.0/app.AppImage'),
+        true,
+    );
+    assert.equal(
+        isTrustedUpdateUrl('https://objects.githubusercontent.com/github-production-release-asset/123'),
+        true,
+    );
+    assert.equal(isTrustedUpdateUrl('http://github.com/ARYAN007H/galleria/releases/latest'), false);
+    assert.equal(isTrustedUpdateUrl('https://github.com.evil.test/app.exe'), false);
+
+    const releaseAssets: ReleaseAssetInfo[] = [
+        { name: 'Galleria.Expressive_0.28.0_amd64.AppImage', size: 80_000_000, browser_download_url: 'https://github.com/ARYAN007H/galleria/releases/download/v0.28.0/Galleria.Expressive_0.28.0_amd64.AppImage' },
+        { name: 'Galleria.Expressive_0.28.0_amd64.deb', size: 75_000_000, browser_download_url: 'https://github.com/ARYAN007H/galleria/releases/download/v0.28.0/Galleria.Expressive_0.28.0_amd64.deb' },
+        { name: 'Galleria.Expressive-0.28.0-1.x86_64.rpm', size: 74_000_000, browser_download_url: 'https://github.com/ARYAN007H/galleria/releases/download/v0.28.0/Galleria.Expressive-0.28.0-1.x86_64.rpm' },
+        { name: 'Galleria.Expressive_0.28.0_x64-setup.exe', size: 65_000_000, browser_download_url: 'https://github.com/ARYAN007H/galleria/releases/download/v0.28.0/Galleria.Expressive_0.28.0_x64-setup.exe' },
+        { name: 'Galleria.Expressive_0.28.0_aarch64.dmg', size: 70_000_000, browser_download_url: 'https://github.com/ARYAN007H/galleria/releases/download/v0.28.0/Galleria.Expressive_0.28.0_aarch64.dmg' },
+        { name: 'Galleria.Expressive_0.28.0_x64.dmg', size: 72_000_000, browser_download_url: 'https://github.com/ARYAN007H/galleria/releases/download/v0.28.0/Galleria.Expressive_0.28.0_x64.dmg' },
+        { name: 'Galleria.Expressive_0.28.0_universal.apk', size: 22_000_000, browser_download_url: 'https://github.com/ARYAN007H/galleria/releases/download/v0.28.0/Galleria.Expressive_0.28.0_universal.apk' },
+    ];
+
+    assert.equal(selectReleaseAsset(releaseAssets, 'linux-appimage')?.name, 'Galleria.Expressive_0.28.0_amd64.AppImage');
+    assert.equal(selectReleaseAsset(releaseAssets, 'linux-deb')?.name, 'Galleria.Expressive_0.28.0_amd64.deb');
+    assert.equal(selectReleaseAsset(releaseAssets, 'linux-rpm')?.name, 'Galleria.Expressive-0.28.0-1.x86_64.rpm');
+    assert.equal(selectReleaseAsset(releaseAssets, 'windows-installer')?.name, 'Galleria.Expressive_0.28.0_x64-setup.exe');
+    assert.equal(selectReleaseAsset(releaseAssets, 'macos-arm64')?.name, 'Galleria.Expressive_0.28.0_aarch64.dmg');
+    assert.equal(selectReleaseAsset(releaseAssets, 'macos-x64')?.name, 'Galleria.Expressive_0.28.0_x64.dmg');
+    assert.equal(selectReleaseAsset(releaseAssets, 'android')?.name, 'Galleria.Expressive_0.28.0_universal.apk');
+    assert.equal(formatBytes(11_846_843), '11.3 MB');
 });

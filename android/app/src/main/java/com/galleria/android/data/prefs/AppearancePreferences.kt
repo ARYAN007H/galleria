@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.galleria.android.ui.theme.SurfacePalette
@@ -25,6 +26,8 @@ data class AppearanceState(
     val exhibitionAutoWalkSec: Int = 6,
     val dialHapticsEnabled: Boolean = true,
     val dialSoundEnabled: Boolean = true,
+    val dismissedUpdateVersion: String = "",
+    val lastUpdateCheckMs: Long = 0L,
 )
 
 class AppearancePreferences(private val context: Context) {
@@ -38,6 +41,8 @@ class AppearancePreferences(private val context: Context) {
         val EXHIBITION_INTERVAL = intPreferencesKey("exhibition_interval")
         val DIAL_HAPTICS = booleanPreferencesKey("dial_haptics_enabled")
         val DIAL_SOUND = booleanPreferencesKey("dial_sound_enabled")
+        val DISMISSED_UPDATE_VERSION = stringPreferencesKey("dismissed_update_version")
+        val LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_ms")
     }
 
     val state: Flow<AppearanceState> = context.galleriaPrefs.data.map { prefs ->
@@ -53,6 +58,8 @@ class AppearancePreferences(private val context: Context) {
             exhibitionAutoWalkSec = (prefs[Keys.EXHIBITION_INTERVAL] ?: 6).coerceIn(3, 30),
             dialHapticsEnabled = prefs[Keys.DIAL_HAPTICS] ?: true,
             dialSoundEnabled = prefs[Keys.DIAL_SOUND] ?: true,
+            dismissedUpdateVersion = prefs[Keys.DISMISSED_UPDATE_VERSION] ?: "",
+            lastUpdateCheckMs = prefs[Keys.LAST_UPDATE_CHECK_MS] ?: 0L,
         )
     }
 
@@ -86,5 +93,13 @@ class AppearancePreferences(private val context: Context) {
 
     suspend fun setDialSoundEnabled(enabled: Boolean) {
         context.galleriaPrefs.edit { it[Keys.DIAL_SOUND] = enabled }
+    }
+
+    suspend fun setDismissedUpdateVersion(version: String) {
+        context.galleriaPrefs.edit { it[Keys.DISMISSED_UPDATE_VERSION] = version.trim() }
+    }
+
+    suspend fun setLastUpdateCheckMs(timestampMs: Long) {
+        context.galleriaPrefs.edit { it[Keys.LAST_UPDATE_CHECK_MS] = timestampMs.coerceAtLeast(0L) }
     }
 }

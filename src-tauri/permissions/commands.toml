@@ -345,3 +345,14 @@ identifier = "get-window-chrome-info"
 description = "Detect OS and tiling WM environment for integrated frameless window controls"
 commands.allow = ["get_window_chrome_info"]
 
+[[permission]]
+identifier = "model-manager"
+description = "List, download, cancel, and remove on-device ONNX models"
+commands.allow = ["get_model_catalog_status", "download_neural_model", "cancel_model_download", "delete_neural_model"]
+
+[[permission]]
+identifier = "app-auto-updater"
+description = "Check GitHub Releases, download matching platform installer, and launch update"
+commands.allow = ["check_for_app_update", "download_app_update", "install_app_update"]
+
+
