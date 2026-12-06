@@ -5,6 +5,7 @@
 import { writable, derived, get } from 'svelte/store'
 import { invokeCommand as invoke, pickDirectory, showMessageBox } from './ipc'
 import { appSettings, type ExpressiveTier } from './settings'
+import { scoreSemanticPhotoMatch } from '../search/semanticSearch'
 
 export type SortBy = 'date-desc' | 'date-asc' | 'name-asc' | 'name-desc' | 'size-desc' | 'size-asc'
 export type SidebarSection = 'all' | 'recents' | 'favorites' | 'videos' | 'source' | 'trash' | 'album' | 'albums' | 'tag'
@@ -135,15 +136,25 @@ export const filteredPhotos = derived(
             filtered = filtered.filter(p => getTimestamp(p) >= cutoff)
         }
 
-        // Search filter
-        if ($searchQuery) {
-            const query = $searchQuery.toLowerCase()
-            filtered = filtered.filter(p =>
-                p.filename.toLowerCase().includes(query) ||
-                p.path.toLowerCase().includes(query) ||
-                p.folderRel.toLowerCase().includes(query) ||
-                (p.source || '').toLowerCase().includes(query)
-            )
+        // Offline Keyword + Semantic Search filter
+        let semanticScores: Map<number, number> | null = null
+        if ($searchQuery && $searchQuery.trim()) {
+            const trimmed = $searchQuery.trim()
+            const query = trimmed.toLowerCase()
+            semanticScores = new Map<number, number>()
+            filtered = filtered.filter(p => {
+                const direct =
+                    p.filename.toLowerCase().includes(query) ||
+                    p.path.toLowerCase().includes(query) ||
+                    p.folderRel.toLowerCase().includes(query) ||
+                    (p.source || '').toLowerCase().includes(query)
+                const sem = scoreSemanticPhotoMatch(p, trimmed)
+                if (direct || sem > 0) {
+                    semanticScores!.set(p.id, (direct ? 20 : 0) + sem)
+                    return true
+                }
+                return false
+            })
         }
 
         // Media type filter
@@ -183,8 +194,12 @@ export const filteredPhotos = derived(
             })
         }
 
-        // Sort — uses cached timestamps instead of creating Date objects per comparison
+        // Sort — semantic relevance first when searching, otherwise cached timestamps
         filtered = [...filtered].sort((a, b) => {
+            if (semanticScores) {
+                const diff = (semanticScores.get(b.id) ?? 0) - (semanticScores.get(a.id) ?? 0)
+                if (Math.abs(diff) > 0.1) return diff
+            }
             switch ($sortBy) {
                 case 'date-desc':
                     return getTimestamp(b) - getTimestamp(a)

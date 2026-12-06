@@ -11,12 +11,51 @@
         saveCustomPreset,
         sourceDirectories,
         albums,
+        photos,
+        photoRatings,
+        photoFlags,
+        setPhotoRating,
+        togglePhotoFlag,
         pushToast,
         type AccentColor,
         type ColorPalette,
+        type WindowControlsMode,
     } from '../lib/store';
     import { applyDevelopSettings, isDevelopSettings } from '../lib/editing/developSettings';
-    import { X, Sun, Moon, FolderArchive, FolderPlus, Compass, Check } from 'lucide-svelte';
+    import { defaultAdjustments } from '../lib/editing/adjustments';
+    import { parseXmpSidecar } from '../lib/editing/xmpSidecar';
+    import { windowChromeInfo } from '../lib/windowChrome';
+    import {
+        createLanPairingSession,
+        mergeLanSyncBundles,
+        serializeLanSyncBundle,
+        parseLanSyncBundle,
+        type LanSyncBundle,
+        type SyncedPhotoRecord,
+    } from '../lib/sync/lanSync';
+    import { renderQrSvg } from '../lib/editing/qrCode';
+    import {
+        neuralPacks,
+        installNeuralPack,
+        removeNeuralPack,
+    } from '../lib/search/semanticSearch';
+    import { customSmartAlbums, addCustomSmartAlbum } from '../lib/albums/smartAlbums';
+    import {
+        X,
+        Sun,
+        Moon,
+        FolderArchive,
+        FolderPlus,
+        Compass,
+        Check,
+        Wifi,
+        Cpu,
+        RefreshCw,
+        Download,
+        Upload,
+        Trash2,
+        AppWindow,
+    } from 'lucide-svelte';
 
     const PALETTES: Array<{
         id: ColorPalette;
@@ -43,8 +82,98 @@
         { id: 'amber', label: 'Brass', hex: '#C9A25B' },
     ];
 
+    const WINDOW_CONTROL_MODES: Array<{ id: WindowControlsMode; label: string; desc: string }> = [
+        { id: 'auto', label: 'Auto', desc: 'Hidden on Hyprland/tiling WMs' },
+        { id: 'show', label: 'Always Show', desc: 'Top-left Close / Min / Max' },
+        { id: 'hide', label: 'Always Hide', desc: 'Borderless minimalist' },
+    ];
+
     let isImporting = false;
     let fileInputEl: HTMLInputElement;
+    let syncInputEl: HTMLInputElement;
+    let pairingSession = createLanPairingSession('Galleria Studio');
+    $: pairingQrSvg = renderQrSvg(pairingSession.qrUri, { sizePx: 80, quietZone: 2 });
+
+    function refreshLanPairing() {
+        pairingSession = createLanPairingSession('Galleria Studio');
+    }
+
+    function buildLocalSyncBundle(): LanSyncBundle {
+        const records: Record<string, SyncedPhotoRecord> = {};
+        for (const p of $photos) {
+            const rating = $photoRatings[p.id] ?? 0;
+            const flag = $photoFlags[p.id] ?? 'none';
+            if (rating > 0 || flag !== 'none') {
+                records[p.filename] = {
+                    filename: p.filename,
+                    rating,
+                    flag,
+                    updatedAt: Date.now(),
+                };
+            }
+        }
+        return {
+            schema: 'galleria-lan-sync-v1',
+            peerId: pairingSession.peerId,
+            deviceName: pairingSession.deviceName,
+            exportedAt: Date.now(),
+            records,
+            smartAlbums: $customSmartAlbums,
+        };
+    }
+
+    function exportLanSyncBundleFile() {
+        const bundle = buildLocalSyncBundle();
+        const raw = serializeLanSyncBundle(bundle);
+        const blob = new Blob([raw], { type: 'application/json;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `galleria-lan-sync-${pairingSession.pin}.json`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        pushToast(`Exported LAN Sync bundle (${Object.keys(bundle.records).length} records)`, 'success');
+    }
+
+    async function handleImportLanSyncBundle(e: Event) {
+        const input = e.currentTarget as HTMLInputElement;
+        const file = input.files?.[0];
+        input.value = '';
+        if (!file) return;
+        try {
+            const raw = await file.text();
+            const incoming = parseLanSyncBundle(raw);
+            if (!incoming) {
+                pushToast('Selected file is not a valid Galleria LAN Sync bundle.', 'warning');
+                return;
+            }
+            const local = buildLocalSyncBundle();
+            const res = mergeLanSyncBundles(local, incoming);
+            const byFilename = new Map($photos.map((p) => [p.filename, p]));
+            for (const rec of Object.values(res.merged.records)) {
+                const target = byFilename.get(rec.filename);
+                if (!target) continue;
+                if (rec.rating > 0) setPhotoRating(target.id, rec.rating);
+                if (rec.flag !== 'none' && ($photoFlags[target.id] ?? 'none') !== rec.flag) {
+                    togglePhotoFlag(target.id, rec.flag);
+                }
+            }
+            const existingIds = new Set($customSmartAlbums.map((a) => a.id));
+            for (const sa of res.merged.smartAlbums) {
+                if (!existingIds.has(sa.id)) {
+                    addCustomSmartAlbum(sa.name, sa.rule, sa.description);
+                }
+            }
+            pushToast(
+                `Merged from ${incoming.deviceName}: +${res.addedRecords} new, ${res.updatedRecords} updated, +${res.mergedSmartAlbums} smart albums`,
+                'success',
+            );
+        } catch {
+            pushToast('Could not read LAN Sync bundle.', 'error');
+        }
+    }
 
     async function handleCatalogImport() {
         if (!isTauri) {
@@ -96,8 +225,19 @@
                 } else {
                     pushToast('JSON file is not a LightCraft develop recipe.', 'warning');
                 }
+            } else if (file.name.toLowerCase().endsWith('.xmp')) {
+                const parsed = parseXmpSidecar(text);
+                if (parsed) {
+                    saveCustomPreset(file.name.replace(/\.xmp$/i, ''), {
+                        ...defaultAdjustments,
+                        ...parsed.adjustments,
+                    });
+                    pushToast(`Imported Adobe/Galleria XMP recipe "${file.name}"`, 'success');
+                } else {
+                    pushToast('No CRS or Galleria develop tags found in XMP sidecar.', 'warning');
+                }
             } else {
-                pushToast('XMP sidecar parsing requires the Galleria desktop app.', 'info');
+                pushToast('Unsupported file format — choose .xmp or .json.', 'info');
             }
         } catch {
             pushToast('Could not parse the selected recipe file.', 'error');
@@ -251,6 +391,35 @@
                     </button>
                 </section>
 
+                <!-- Frameless Window Controls (Hyprland-style Borderless on Windows/macOS/Linux) -->
+                <section class="space-y-2.5 rounded-2xl p-4" style="background: var(--bg-surface);">
+                    <div class="flex items-center justify-between gap-2">
+                        <div class="flex items-center gap-2">
+                            <AppWindow size={14} style="color: var(--accent);" />
+                            <div class="text-xs font-semibold" style="color: var(--text-primary);">Frameless Window Controls</div>
+                        </div>
+                        <span class="font-mono-tech text-[10px]" style="color: var(--text-tertiary);">
+                            {$windowChromeInfo.isTilingWm ? 'Tiling WM' : $windowChromeInfo.os}
+                        </span>
+                    </div>
+                    <p class="text-[11px]" style="color: var(--text-tertiary);">
+                        Carves compact Close, Minimize &amp; Maximize controls into the top-left with zero title bar. Auto-hidden on Hyprland, Sway &amp; i3.
+                    </p>
+                    <div class="grid grid-cols-3 gap-1.5">
+                        {#each WINDOW_CONTROL_MODES as mode (mode.id)}
+                            <button
+                                type="button"
+                                data-window-controls-mode={mode.id}
+                                class="rounded-xl border px-2 py-2 text-center text-[11px] font-semibold transition-all"
+                                style="background: {$appSettings.windowControlsMode === mode.id ? 'var(--accent-subtle)' : 'var(--bg-elevated)'}; border-color: {$appSettings.windowControlsMode === mode.id ? 'var(--accent)' : 'transparent'}; color: {$appSettings.windowControlsMode === mode.id ? 'var(--accent-text)' : 'var(--text-primary)'};"
+                                on:click={() => updateSettings({ windowControlsMode: mode.id })}
+                            >
+                                {mode.label}
+                            </button>
+                        {/each}
+                    </div>
+                </section>
+
                 <!-- Photo Libraries & Collections -->
                 <section class="flex items-center justify-between rounded-2xl p-4" style="background: var(--bg-surface);">
                     <div class="pr-3">
@@ -296,6 +465,132 @@
                         <FolderArchive size={13} />
                         {isImporting ? 'Importing…' : 'Import'}
                     </button>
+                </section>
+
+                <!-- Zero-Cloud LAN Peer Sync (Desktop ↔ Android) -->
+                <section class="space-y-3 rounded-2xl p-4" style="background: var(--bg-surface);" data-lan-sync-section>
+                    <div class="flex items-center justify-between gap-2">
+                        <div class="flex items-center gap-2">
+                            <Wifi size={14} style="color: var(--accent);" />
+                            <div>
+                                <div class="text-xs font-semibold" style="color: var(--text-primary);">Zero-Cloud LAN Sync</div>
+                                <div class="text-[10.5px]" style="color: var(--text-tertiary);">Pair Desktop &amp; Android over local Wi-Fi</div>
+                            </div>
+                        </div>
+                        <button
+                            type="button"
+                            class="flex h-7 w-7 items-center justify-center rounded-full transition-opacity hover:opacity-80"
+                            style="background: var(--bg-elevated); color: var(--text-secondary);"
+                            title="Rotate ephemeral pairing token"
+                            on:click={refreshLanPairing}
+                        >
+                            <RefreshCw size={12} />
+                        </button>
+                    </div>
+
+                    <div class="flex items-center gap-3 rounded-xl p-2.5" style="background: var(--bg-elevated);">
+                        <div class="h-20 w-20 shrink-0 overflow-hidden rounded-lg bg-white p-1">
+                            {@html pairingQrSvg}
+                        </div>
+                        <div class="min-w-0 flex-1 space-y-1">
+                            <div class="text-[10.5px] font-semibold uppercase tracking-wider" style="color: var(--text-tertiary);">
+                                Pairing PIN
+                            </div>
+                            <div class="font-mono-tech text-base font-bold tracking-[0.18em] tabular-nums" style="color: var(--text-primary);">
+                                {pairingSession.pin}
+                            </div>
+                            <div class="font-mono-tech truncate text-[10px]" style="color: var(--text-tertiary);">
+                                {pairingSession.peerId} · Port {pairingSession.port}
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-2 gap-2">
+                        <button
+                            type="button"
+                            data-lan-sync-export
+                            class="flex items-center justify-center gap-1.5 rounded-xl py-2 text-[11px] font-semibold transition-opacity hover:opacity-90"
+                            style="background: var(--bg-elevated); color: var(--text-primary);"
+                            on:click={exportLanSyncBundleFile}
+                        >
+                            <Download size={12} />
+                            Export Bundle
+                        </button>
+                        <input
+                            bind:this={syncInputEl}
+                            type="file"
+                            accept=".json"
+                            class="hidden"
+                            on:change={handleImportLanSyncBundle}
+                        />
+                        <button
+                            type="button"
+                            data-lan-sync-import
+                            class="flex items-center justify-center gap-1.5 rounded-xl py-2 text-[11px] font-semibold transition-opacity hover:opacity-90"
+                            style="background: var(--accent-subtle); color: var(--accent-text);"
+                            on:click={() => syncInputEl?.click()}
+                        >
+                            <Upload size={12} />
+                            Merge Bundle
+                        </button>
+                    </div>
+                </section>
+
+                <!-- Optional On-Device Neural Packs (Zero Cloud) -->
+                <section class="space-y-2.5 rounded-2xl p-4" style="background: var(--bg-surface);" data-neural-packs-section>
+                    <div class="flex items-center gap-2">
+                        <Cpu size={14} style="color: var(--accent);" />
+                        <div>
+                            <div class="text-xs font-semibold" style="color: var(--text-primary);">On-Device Neural Packs</div>
+                            <div class="text-[10.5px]" style="color: var(--text-tertiary);">Optional local models — zero cloud uploads</div>
+                        </div>
+                    </div>
+                    <div class="space-y-2">
+                        {#each $neuralPacks as pack (pack.id)}
+                            <div class="rounded-xl p-2.5" style="background: var(--bg-elevated);">
+                                <div class="flex items-start justify-between gap-2">
+                                    <div class="min-w-0">
+                                        <div class="text-xs font-semibold" style="color: var(--text-primary);">{pack.name}</div>
+                                        <div class="font-mono-tech text-[10px] tabular-nums" style="color: var(--text-tertiary);">
+                                            {pack.sizeMb} MB · {pack.runtime}
+                                        </div>
+                                    </div>
+                                    {#if pack.status === 'installed'}
+                                        <button
+                                            type="button"
+                                            data-remove-pack={pack.id}
+                                            class="flex items-center gap-1 rounded-full px-2.5 py-1 text-[10.5px] font-semibold whitespace-nowrap"
+                                            style="background: var(--bg-surface); color: var(--text-secondary);"
+                                            on:click={() => {
+                                                removeNeuralPack(pack.id);
+                                                pushToast(`Removed ${pack.name}`, 'info');
+                                            }}
+                                        >
+                                            <Trash2 size={10} />
+                                            Remove
+                                        </button>
+                                    {:else}
+                                        <button
+                                            type="button"
+                                            data-install-pack={pack.id}
+                                            disabled={pack.status === 'downloading'}
+                                            class="rounded-full px-2.5 py-1 text-[10.5px] font-semibold whitespace-nowrap transition-opacity hover:opacity-90 disabled:opacity-60"
+                                            style="background: var(--accent); color: var(--accent-on);"
+                                            on:click={async () => {
+                                                await installNeuralPack(pack.id);
+                                                pushToast(`Installed ${pack.name} locally`, 'success');
+                                            }}
+                                        >
+                                            {pack.status === 'downloading' ? `${pack.progress}%` : 'Install'}
+                                        </button>
+                                    {/if}
+                                </div>
+                                <div class="mt-1 text-[10.5px]" style="color: {pack.status === 'installed' ? 'var(--accent-text)' : 'var(--text-tertiary)'};">
+                                    {pack.status === 'installed' ? 'Ready locally on-device' : pack.fallbackLabel}
+                                </div>
+                            </div>
+                        {/each}
+                    </div>
                 </section>
 
                 <!-- Replay Interactive Onboarding -->

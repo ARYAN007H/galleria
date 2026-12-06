@@ -43,6 +43,7 @@
     import LibraryManagerModal from './components/LibraryManagerModal.svelte';
     import OnboardingModal from './components/OnboardingModal.svelte';
     import AppModalHost from './components/AppModalHost.svelte';
+    import ExportQueueDrawer from './components/ExportQueueDrawer.svelte';
     import DemoBanner from './components/DemoBanner.svelte';
 
     /* Browser demo build only — never set in the desktop or Android shells. */
@@ -288,6 +289,7 @@
     />
 
     <BatchSyncModal />
+    <ExportQueueDrawer />
     <AppModalHost />
 </div>
 

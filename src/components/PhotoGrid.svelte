@@ -56,6 +56,14 @@
     import { getResponsiveExpressiveRowHeight } from '../lib/stores/libraryImport';
     import DateBreak from './DateBreak.svelte';
     import GridImage from './GridImage.svelte';
+    import WindowControls from './WindowControls.svelte';
+    import { startDragAppWindow } from '../lib/windowChrome';
+    import { buildBurstStacks } from '../lib/culling/burstStack';
+    import {
+        DEFAULT_SMART_ALBUMS,
+        customSmartAlbums,
+        matchesSmartAlbumRule,
+    } from '../lib/albums/smartAlbums';
     import { getCuratedRecord } from '../lib/tauriMock';
     import {
         defaultExifFilter,
@@ -103,6 +111,9 @@
     }>();
 
     let selectedCategory: string | null = null;
+    let activeSmartAlbumId: string | null = null;
+    let stackBursts = false;
+    let expandedBurstIds: Set<string> = new Set();
     let showPopover = false;
     let showMobileSearch = false;
     let exifFilter: ExifFilterCriteria = { ...defaultExifFilter };
@@ -204,12 +215,25 @@
 
     $: exifActive = isExifFilterActive(exifFilter);
 
-    // O(1) fast path when no extra category/cull/EXIF filter is active (avoids iterating + formatting EXIF for thousands of photos)
-    $: visiblePhotos =
-        selectedCategory === null && $cullFilter === 'all' && !exifActive
+    $: allSmartAlbums = [...DEFAULT_SMART_ALBUMS, ...$customSmartAlbums];
+    $: activeSmartAlbum = activeSmartAlbumId
+        ? allSmartAlbums.find((a) => a.id === activeSmartAlbumId) ?? null
+        : null;
+
+    // O(1) fast path when no extra category/cull/EXIF/SmartAlbum filter is active
+    $: baseVisiblePhotos =
+        selectedCategory === null && $cullFilter === 'all' && !exifActive && !activeSmartAlbum
             ? $filteredPhotos
             : $filteredPhotos.filter((p) => {
                   const rec = getCuratedRecord(p.id);
+                  if (activeSmartAlbum) {
+                      const ok = matchesSmartAlbumRule(p, activeSmartAlbum.rule, {
+                          rating: $photoRatings[p.id] ?? 0,
+                          flag: $photoFlags[p.id] ?? 'none',
+                          hasEdits: Boolean($editedPreviewCache[p.id]),
+                      });
+                      if (!ok) return false;
+                  }
                   if (selectedCategory) {
                       const cat = rec?.category || p.source || p.folderRel || 'Archive';
                       if (cat !== selectedCategory) return false;
@@ -238,15 +262,21 @@
                   );
               });
 
+    $: burstStacks = stackBursts ? buildBurstStacks(baseVisiblePhotos, 8, expandedBurstIds) : [];
+    $: visiblePhotos = stackBursts ? burstStacks.map((s) => s.cover) : baseVisiblePhotos;
+    $: collapsedBurstCount = stackBursts ? Math.max(0, baseVisiblePhotos.length - visiblePhotos.length) : 0;
+
     $: activeAlbumObj = $activeAlbumId !== null ? $albums.find((a) => a.id === $activeAlbumId) ?? null : null;
     $: selectedCount = $selectedPhotoIds.size;
     $: hasActiveFilter =
         activeAlbumObj !== null ||
+        activeSmartAlbum !== null ||
         selectedCategory !== null ||
         $filters.selectedFolder !== null ||
         $cullFilter !== 'all' ||
         $searchQuery.trim().length > 0 ||
-        exifActive;
+        exifActive ||
+        stackBursts;
 
     // Reset scroll cleanly when active view or top-level filter changes
     let lastContextKey = '';
@@ -422,6 +452,9 @@
 
     function clearAllFilters() {
         selectedCategory = null;
+        activeSmartAlbumId = null;
+        stackBursts = false;
+        expandedBurstIds = new Set();
         clearActiveAlbum();
         filters.update((f) => ({ ...f, selectedFolder: null }));
         exifFilter = { ...defaultExifFilter };
@@ -443,34 +476,42 @@
         class="flex-1 overflow-y-auto px-4 pb-28 pt-5 sm:px-6 md:px-9 md:pt-6 {isScrolling ? 'gallery-scrolling' : ''}"
         style="will-change: scroll-position; contain: strict;"
     >
-        <!-- Minimal, Quiet Top Title Row -->
-        <header class="mb-5 flex flex-wrap items-center justify-between gap-3 sm:mb-6">
-            <div class="flex min-w-0 items-baseline gap-2.5 sm:gap-3">
-                <h1
-                    class="truncate text-[24px] font-semibold tracking-[-0.03em] leading-none sm:text-[28px]"
-                    style="color: var(--text-primary);"
-                >
-                    {activeAlbumObj?.name || selectedCategory || $filters.selectedFolder || 'Photos'}
-                </h1>
-                <span class="shrink-0 text-sm font-medium tabular-nums" style="color: var(--text-tertiary);">
-                    {visiblePhotos.length}
-                </span>
-                {#if hasActiveFilter}
-                    <button
-                        type="button"
-                        class="ml-1 shrink-0 text-xs font-medium hover:underline"
-                        style="color: var(--accent-text);"
-                        on:click={clearAllFilters}
+        <!-- Minimal, Quiet Top Title Row with Integrated Top-Left Frameless Controls -->
+        <!-- svelte-ignore a11y-no-static-element-interactions -->
+        <header
+            data-tauri-drag-region
+            on:mousedown={startDragAppWindow}
+            class="mb-5 flex flex-wrap items-center justify-between gap-3 sm:mb-6"
+        >
+            <div class="flex min-w-0 items-center gap-2.5 sm:gap-3">
+                <WindowControls />
+                <div class="flex min-w-0 items-baseline gap-2.5 sm:gap-3">
+                    <h1
+                        class="truncate text-[24px] font-semibold tracking-[-0.03em] leading-none sm:text-[28px]"
+                        style="color: var(--text-primary);"
                     >
-                        Reset
-                    </button>
-                {/if}
+                        {activeSmartAlbum?.name || activeAlbumObj?.name || selectedCategory || $filters.selectedFolder || 'Photos'}
+                    </h1>
+                    <span class="shrink-0 text-sm font-medium tabular-nums" style="color: var(--text-tertiary);">
+                        {visiblePhotos.length}{#if collapsedBurstCount > 0} · {collapsedBurstCount} stacked{/if}
+                    </span>
+                    {#if hasActiveFilter}
+                        <button
+                            type="button"
+                            class="ml-1 shrink-0 text-xs font-medium hover:underline"
+                            style="color: var(--accent-text);"
+                            on:click={clearAllFilters}
+                        >
+                            Reset
+                        </button>
+                    {/if}
+                </div>
             </div>
 
             <!-- Compact M3 Expressive Utility Cluster -->
             <div class="relative flex items-center gap-1.5 sm:gap-2">
-                <!-- Soft Tonal Search Pill (Desktop/Tablet) -->
-                <div class="relative hidden sm:flex items-center w-44 md:w-52 focus-within:w-60 transition-[width] duration-200">
+                <!-- Soft Tonal Search Pill (Desktop/Tablet — Offline Semantic + EXIF) -->
+                <div class="relative hidden sm:flex items-center w-48 md:w-56 focus-within:w-64 transition-[width] duration-200">
                     <Search
                         size={14}
                         class="pointer-events-none absolute left-3.5"
@@ -479,7 +520,7 @@
                     <input
                         type="text"
                         bind:value={$searchQuery}
-                        placeholder="Search"
+                        placeholder="Search scenes or EXIF…"
                         aria-label="Search photographs"
                         class="h-10 w-full rounded-full pl-9 pr-8 text-[13px] outline-none transition-colors"
                         style="background: var(--bg-surface); color: var(--text-primary);"
@@ -647,11 +688,21 @@
                             </div>
                         </div>
 
-                        <!-- Culling -->
-                        <div class="mb-4 border-t pt-3.5" style="border-color: var(--border-subtle);">
-                            <p class="mb-2 text-[11px] font-semibold tracking-wide" style="color: var(--text-tertiary);">
-                                Culling
-                            </p>
+                        <!-- Culling & Burst Auto-Stacking -->
+                        <div class="mb-4 border-t pt-3.5 space-y-2.5" style="border-color: var(--border-subtle);">
+                            <div class="flex items-center justify-between">
+                                <p class="text-[11px] font-semibold tracking-wide" style="color: var(--text-tertiary);">
+                                    Culling & Bursts
+                                </p>
+                                <button
+                                    type="button"
+                                    class="rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors"
+                                    style="background: {stackBursts ? 'var(--accent)' : 'var(--bg-surface)'}; color: {stackBursts ? 'var(--accent-on)' : 'var(--text-secondary)'};"
+                                    on:click={() => (stackBursts = !stackBursts)}
+                                >
+                                    {stackBursts ? 'Bursts Stacked' : 'Stack Bursts'}
+                                </button>
+                            </div>
                             <div class="grid grid-cols-4 gap-1">
                                 {#each CULL_FILTERS as cf (cf.id)}
                                     <button
@@ -661,6 +712,39 @@
                                         on:click={() => cullFilter.set(cf.id)}
                                     >
                                         {cf.label}
+                                    </button>
+                                {/each}
+                            </div>
+                        </div>
+
+                        <!-- Smart Albums -->
+                        <div class="mb-4 border-t pt-3.5" style="border-color: var(--border-subtle);">
+                            <div class="mb-2 flex items-center justify-between">
+                                <p class="text-[11px] font-semibold tracking-wide" style="color: var(--text-tertiary);">
+                                    Smart Albums
+                                </p>
+                                <button
+                                    type="button"
+                                    class="text-[11px] font-medium hover:underline"
+                                    style="color: var(--accent-text);"
+                                    on:click={() => {
+                                        showPopover = false;
+                                        showChronicleAtlas.set(true);
+                                    }}
+                                >
+                                    Atlas & Gear →
+                                </button>
+                            </div>
+                            <div class="flex flex-wrap gap-1.5">
+                                {#each allSmartAlbums as sa (sa.id)}
+                                    <button
+                                        type="button"
+                                        class="rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors"
+                                        style="background: {activeSmartAlbumId === sa.id ? 'var(--accent)' : 'var(--bg-surface)'}; color: {activeSmartAlbumId === sa.id ? 'var(--accent-on)' : 'var(--text-secondary)'};"
+                                        title={sa.description}
+                                        on:click={() => (activeSmartAlbumId = activeSmartAlbumId === sa.id ? null : sa.id)}
+                                    >
+                                        {sa.name}
                                     </button>
                                 {/each}
                             </div>

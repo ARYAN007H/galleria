@@ -8,6 +8,7 @@
         convertFileSource,
         appSettings,
         applyDynamicAccentOverride,
+        pushToast,
         type Photo,
         type ExhibitionMood,
     } from '../lib/store';
@@ -15,6 +16,9 @@
     import { getCuratedRecord } from '../lib/tauriMock';
     import { getCenteredWindow, formatPhotoExif } from '../lib/virtualGrid';
     import { getCachedThumb } from '../lib/thumbLoader';
+    import WindowControls from './WindowControls.svelte';
+    import { startDragAppWindow } from '../lib/windowChrome';
+    import { generateStaticMonographHtml, type MonographPlate } from '../lib/exhibition/monographExporter';
     import {
         ChevronLeft,
         ChevronRight,
@@ -26,6 +30,8 @@
         Lamp,
         Moon,
         ImageOff,
+        Monitor,
+        BookOpen,
     } from 'lucide-svelte';
 
     const dispatch = createEventDispatcher<{
@@ -38,6 +44,12 @@
     let ambientRgb = '201, 162, 91';
     let imgFailed = false;
     let plateLoaded = false;
+
+    // Dual-Display / TV Exhibition Sync over BroadcastChannel
+    type ExhibitionSyncRole = 'standalone' | 'wall' | 'remote';
+    let syncRole: ExhibitionSyncRole = 'standalone';
+    let wallChannel: BroadcastChannel | null = null;
+    let isExportingMonograph = false;
 
     function humanizeTitle(name: string): string {
         return name
@@ -136,13 +148,126 @@
         }
     }
 
+    function broadcastWallState(idx: number, mood: ExhibitionMood) {
+        if (syncRole === 'remote' && wallChannel) {
+            wallChannel.postMessage({ type: 'galleria-wall-sync', index: idx, mood });
+        }
+    }
+
+    function cycleSyncRole() {
+        const order: ExhibitionSyncRole[] = ['standalone', 'remote', 'wall'];
+        const nextRole = order[(order.indexOf(syncRole) + 1) % order.length];
+        syncRole = nextRole;
+        if (syncRole === 'remote') {
+            broadcastWallState($exhibitionIndex, $exhibitionMood);
+            pushToast('Curator Remote active — controlling synced Wall Display windows', 'info');
+        } else if (syncRole === 'wall') {
+            pushToast('Wall Display active — listening for Curator Remote cues', 'info');
+        } else {
+            pushToast('Standard Exhibition mode', 'info');
+        }
+    }
+
+    $: if (syncRole === 'remote') {
+        broadcastWallState($exhibitionIndex, $exhibitionMood);
+    }
+
+    async function imageToEmbeddedDataUrl(src: string): Promise<string> {
+        return new Promise((resolve) => {
+            const img = new Image();
+            if (!src.startsWith('blob:') && !src.startsWith('data:')) img.crossOrigin = 'anonymous';
+            img.onload = () => {
+                try {
+                    const maxSide = 1200;
+                    const scale = Math.min(1, maxSide / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+                    const w = Math.max(1, Math.round(img.naturalWidth * scale));
+                    const h = Math.max(1, Math.round(img.naturalHeight * scale));
+                    const c = document.createElement('canvas');
+                    c.width = w;
+                    c.height = h;
+                    const ctx = c.getContext('2d');
+                    if (!ctx) return resolve(src);
+                    ctx.drawImage(img, 0, 0, w, h);
+                    resolve(c.toDataURL('image/jpeg', 0.85));
+                } catch {
+                    resolve(src);
+                }
+            };
+            img.onerror = () => resolve(src);
+            img.src = src;
+        });
+    }
+
+    async function exportStaticMonograph() {
+        if (isExportingMonograph || $photos.length === 0) return;
+        isExportingMonograph = true;
+        try {
+            const samplePhotos = $photos.slice(0, 16);
+            const plates: MonographPlate[] = [];
+            for (const p of samplePhotos) {
+                const r = getCuratedRecord(p.id);
+                const info = formatPhotoExif(p, r);
+                const src = $editedPreviewCache[p.id] || convertFileSource(p.path);
+                const embedded = await imageToEmbeddedDataUrl(src);
+                const exifParts = [
+                    info.camera !== '—' ? info.camera : '',
+                    info.lens !== '—' ? info.lens : '',
+                    info.exposure !== '—' ? info.exposure : '',
+                    (r?.iso ?? p.iso) ? `ISO ${r?.iso ?? p.iso}` : '',
+                ].filter(Boolean);
+                plates.push({
+                    title: r?.title || humanizeTitle(p.filename),
+                    caption: r?.artistNote || r?.location || '',
+                    exifLine: exifParts.join(' · '),
+                    imageDataUrl: embedded,
+                });
+            }
+
+            const html = generateStaticMonographHtml({
+                title: 'Galleria Monograph',
+                subtitle: `${plates.length} Curated Plates · Offline Exhibition`,
+                curatorNote: 'Exported from Galleria Expressive — navigate with arrow keys or spacebar.',
+                mood: $exhibitionMood === 'warm-spot' ? 'warm' : $exhibitionMood,
+                plates,
+            });
+            const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'galleria-monograph.html';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            pushToast(`Exported offline Monograph (${plates.length} plates)`, 'success');
+        } finally {
+            isExportingMonograph = false;
+        }
+    }
+
     onMount(() => {
         window.addEventListener('keydown', handleKeydown);
+        if (typeof BroadcastChannel !== 'undefined') {
+            wallChannel = new BroadcastChannel('galleria-exhibition-wall');
+            wallChannel.onmessage = (ev) => {
+                if (syncRole !== 'wall') return;
+                const data = ev.data as { type?: string; index?: number; mood?: ExhibitionMood } | null;
+                if (data?.type !== 'galleria-wall-sync') return;
+                if (typeof data.index === 'number' && data.index >= 0 && data.index < $photos.length) {
+                    exhibitionIndex.set(data.index);
+                }
+                if (data.mood) {
+                    exhibitionMood.set(data.mood);
+                }
+            };
+        }
     });
 
     onDestroy(() => {
         window.removeEventListener('keydown', handleKeydown);
         if (timer) clearInterval(timer);
+        wallChannel?.close();
+        wallChannel = null;
         applyDynamicAccentOverride(null);
     });
 
@@ -168,23 +293,54 @@
 
 <div class="relative flex h-full flex-col overflow-hidden transition-colors duration-500" style={roomStyle}>
     <!-- Quiet Exhibition Lighting Controls -->
-    <div class="z-10 flex shrink-0 flex-wrap items-center justify-between gap-2 px-3 py-3 sm:px-6 sm:py-4">
-        <div class="flex flex-wrap items-center gap-1.5">
-            {#each MOODS as m (m.id)}
-                <button
-                    type="button"
-                    data-exhibition-mood={m.id}
-                    class="flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap transition-colors sm:px-3.5 sm:text-xs"
-                    style="border-color: {$exhibitionMood === m.id ? controlActiveBorder : controlBorder}; background: {$exhibitionMood === m.id ? controlActiveBg : controlBg}; color: inherit;"
-                    on:click={() => exhibitionMood.set(m.id)}
-                >
-                    <svelte:component this={m.icon} size={13} />
-                    <span>{m.label.replace('Museum ', '').replace('Warm Gallery ', 'Warm ').replace('Midnight ', '')}</span>
-                </button>
-            {/each}
+    <!-- svelte-ignore a11y-no-static-element-interactions -->
+    <div
+        data-tauri-drag-region
+        on:mousedown={startDragAppWindow}
+        class="z-10 flex shrink-0 flex-wrap items-center justify-between gap-2 px-3 py-3 sm:px-6 sm:py-4"
+    >
+        <div class="flex flex-wrap items-center gap-2">
+            <WindowControls tone={isDaylight ? 'auto' : 'dark'} />
+            <div class="flex flex-wrap items-center gap-1.5">
+                {#each MOODS as m (m.id)}
+                    <button
+                        type="button"
+                        data-exhibition-mood={m.id}
+                        class="flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap transition-colors sm:px-3.5 sm:text-xs"
+                        style="border-color: {$exhibitionMood === m.id ? controlActiveBorder : controlBorder}; background: {$exhibitionMood === m.id ? controlActiveBg : controlBg}; color: inherit;"
+                        on:click={() => exhibitionMood.set(m.id)}
+                    >
+                        <svelte:component this={m.icon} size={13} />
+                        <span>{m.label.replace('Museum ', '').replace('Warm Gallery ', 'Warm ').replace('Midnight ', '')}</span>
+                    </button>
+                {/each}
+            </div>
         </div>
 
         <div class="flex items-center gap-1.5 sm:gap-2">
+            <button
+                type="button"
+                data-exhibition-wall-sync
+                class="flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap transition-colors sm:px-3 sm:text-xs"
+                style="border-color: {syncRole !== 'standalone' ? controlActiveBorder : controlBorder}; background: {syncRole !== 'standalone' ? controlActiveBg : controlBg}; color: inherit;"
+                title="Cycle Dual-Display Wall Sync: Standard, Curator Remote, or Wall Display"
+                on:click={cycleSyncRole}
+            >
+                <Monitor size={13} />
+                <span>{syncRole === 'standalone' ? 'Wall Sync' : syncRole === 'remote' ? 'Remote' : 'Wall Display'}</span>
+            </button>
+            <button
+                type="button"
+                data-export-monograph
+                disabled={isExportingMonograph}
+                class="flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap transition-opacity hover:opacity-85 disabled:opacity-50 sm:px-3 sm:text-xs"
+                style="border-color: {controlBorder}; background: {controlBg}; color: inherit;"
+                title="Export self-contained offline HTML exhibition monograph"
+                on:click={exportStaticMonograph}
+            >
+                <BookOpen size={13} />
+                <span class="hidden sm:inline">{isExportingMonograph ? 'Building…' : 'Monograph'}</span>
+            </button>
             <button
                 type="button"
                 class="flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-opacity hover:opacity-85 sm:px-3.5"
@@ -193,7 +349,7 @@
             >
                 {#if autoWalk}<Pause size={13} /> Pause{:else}<Play size={13} /> Auto Walk{/if}
             </button>
-            {#if currentPhoto}
+            {#if currentPhoto && syncRole !== 'wall'}
                 <button
                     type="button"
                     class="hidden items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium whitespace-nowrap transition-opacity hover:opacity-85 sm:flex"

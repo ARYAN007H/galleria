@@ -16,6 +16,8 @@
     import { getCachedThumb } from '../lib/thumbLoader';
     import GridImage from './GridImage.svelte';
     import SignaturePadModal from './SignaturePadModal.svelte';
+    import WindowControls from './WindowControls.svelte';
+    import { startDragAppWindow } from '../lib/windowChrome';
     import {
         FRAME_TEMPLATES,
         renderFramedCanvas,
@@ -26,6 +28,15 @@
         type FrameTemplateId,
         type WatermarkLayer,
     } from '../lib/framing/frameEngine';
+    import {
+        SOFT_PROOF_PROFILES,
+        applySoftProofRgba,
+        PRINT_SIZES,
+        computePrintLayout,
+        type SoftProofProfileId,
+        type PrintSizeId,
+    } from '../lib/framing/softProof';
+    import { encodeTiff16 } from '../lib/editing/exportFormats';
     import {
         Download,
         Plus,
@@ -39,6 +50,7 @@
         SlidersHorizontal,
         Layers,
         Feather,
+        Printer,
     } from 'lucide-svelte';
 
     export let photo: Photo;
@@ -67,7 +79,7 @@
         filmStock: '',
     };
 
-    type AtelierTabId = 'frame' | 'exif' | 'watermark' | 'presets';
+    type AtelierTabId = 'frame' | 'print' | 'exif' | 'watermark' | 'presets';
     let activePanel: AtelierTabId = 'frame';
     let selectedWatermarkId: string | null = null;
     let draggingWatermarkId: string | null = null;
@@ -78,10 +90,19 @@
     let batchFraming = false;
     let batchStatus = '';
 
+    // Print Lab state (soft proofing, out-of-gamut highlight, 300 DPI sizing & crop marks)
+    let printSizeId: PrintSizeId = 'original';
+    let printDpi = 300;
+    let includeBleedAndCropMarks = false;
+    let softProofId: SoftProofProfileId = 'off';
+    let showGamutWarning = false;
+    let outOfGamutPct = 0;
+
     const ATELIER_TABS: Array<{ id: AtelierTabId; label: string }> = [
         { id: 'frame', label: 'Frames' },
+        { id: 'print', label: 'Print' },
         { id: 'exif', label: 'EXIF' },
-        { id: 'watermark', label: 'Watermark' },
+        { id: 'watermark', label: 'Mark' },
         { id: 'presets', label: 'Presets' },
     ];
     const WM_FONTS: Array<WatermarkLayer['fontFamily']> = ['serif', 'sans', 'mono', 'script'];
@@ -115,17 +136,71 @@
         loadPhotoForAtelier(photo, photoSrc);
     }
 
+    function drawPrintCropMarks(ctx: CanvasRenderingContext2D, width: number, height: number) {
+        const bleed = Math.max(18, Math.round(Math.min(width, height) * 0.032));
+        const markLen = Math.max(10, Math.round(bleed * 0.62));
+        const gap = Math.max(4, Math.round(bleed * 0.2));
+
+        ctx.save();
+        // Subtle trim box guide
+        ctx.strokeStyle = 'rgba(220, 38, 38, 0.35)';
+        ctx.lineWidth = Math.max(1, width / 1200);
+        ctx.setLineDash([6, 6]);
+        ctx.strokeRect(bleed, bleed, width - bleed * 2, height - bleed * 2);
+
+        // Archival corner crop marks
+        ctx.setLineDash([]);
+        ctx.strokeStyle = recipe.inkColor || '#17171A';
+        ctx.lineWidth = Math.max(1.25, width / 950);
+
+        const corners: Array<[number, number, number, number]> = [
+            [bleed, bleed, -1, -1],
+            [width - bleed, bleed, 1, -1],
+            [bleed, height - bleed, -1, 1],
+            [width - bleed, height - bleed, 1, 1],
+        ];
+        for (const [cx, cy, dx, dy] of corners) {
+            ctx.beginPath();
+            ctx.moveTo(cx + dx * gap, cy);
+            ctx.lineTo(cx + dx * (gap + markLen), cy);
+            ctx.moveTo(cx, cy + dy * gap);
+            ctx.lineTo(cx, cy + dy * (gap + markLen));
+            ctx.stroke();
+        }
+        ctx.restore();
+    }
+
     function scheduleFrameRender() {
         if (renderRaf || !canvasEl || !sourceImg) return;
         renderRaf = requestAnimationFrame(() => {
             renderRaf = 0;
             if (canvasEl && sourceImg) {
                 renderFramedCanvas(canvasEl, sourceImg, recipe, exif, 1400, loadedLogos);
+                const ctx = canvasEl.getContext('2d', { willReadFrequently: true });
+                if (ctx && softProofId !== 'off') {
+                    const imgData = ctx.getImageData(0, 0, canvasEl.width, canvasEl.height);
+                    const stats = applySoftProofRgba(imgData.data, softProofId, showGamutWarning);
+                    outOfGamutPct = stats.outOfGamutPercent;
+                    ctx.putImageData(imgData, 0, 0);
+                } else {
+                    outOfGamutPct = 0;
+                }
+                if (ctx && includeBleedAndCropMarks) {
+                    drawPrintCropMarks(ctx, canvasEl.width, canvasEl.height);
+                }
             }
         });
     }
 
-    $: if (canvasEl && sourceImg && recipe && exif) {
+    $: printLayout = computePrintLayout(
+        printSizeId,
+        sourceImg?.naturalWidth || photo.width || 3000,
+        sourceImg?.naturalHeight || photo.height || 2000,
+        printDpi,
+        includeBleedAndCropMarks,
+    );
+
+    $: if (canvasEl && sourceImg && recipe && exif && (softProofId || !softProofId) && (showGamutWarning || !showGamutWarning) && (includeBleedAndCropMarks || !includeBleedAndCropMarks)) {
         scheduleFrameRender();
     }
 
@@ -374,15 +449,47 @@
         pushToast(`Saved frame preset "${name}"`, 'success');
     }
 
-    function exportFramedPrint(format: 'png' | 'jpeg') {
+    function exportFramedPrint(format: 'png' | 'jpeg' | 'tiff16') {
         if (!sourceImg) return;
         const exportCanvas = document.createElement('canvas');
-        renderFramedCanvas(exportCanvas, sourceImg, recipe, exif, 2600, loadedLogos);
+        const targetEdge =
+            printSizeId === 'original'
+                ? 2600
+                : Math.min(3600, Math.max(printLayout.totalWidthPx, printLayout.totalHeightPx));
+        renderFramedCanvas(exportCanvas, sourceImg, recipe, exif, targetEdge, loadedLogos);
+        const ctx = exportCanvas.getContext('2d', { willReadFrequently: true });
+        if (ctx && includeBleedAndCropMarks) {
+            drawPrintCropMarks(ctx, exportCanvas.width, exportCanvas.height);
+        }
+
+        const stem = (exif.title || photo.filename).toLowerCase().replace(/[^a-z0-9]+/g, '_');
+
+        if (format === 'tiff16' && ctx) {
+            const imgData = ctx.getImageData(0, 0, exportCanvas.width, exportCanvas.height);
+            const tiffBytes = encodeTiff16(
+                exportCanvas.width,
+                exportCanvas.height,
+                imgData.data,
+                'adobe-rgb',
+                printDpi,
+            );
+            const blob = new Blob([tiffBytes.buffer as ArrayBuffer], { type: 'image/tiff' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `${stem}_${recipe.template}_16bit_adobeRGB.tif`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            pushToast(`Exported 16-bit Adobe RGB TIFF (${printDpi} DPI)`, 'success');
+            return;
+        }
+
         const mime = format === 'png' ? 'image/png' : 'image/jpeg';
         const url = exportCanvas.toDataURL(mime, 0.95);
         const a = document.createElement('a');
         a.href = url;
-        const stem = (exif.title || photo.filename).toLowerCase().replace(/[^a-z0-9]+/g, '_');
         a.download = `${stem}_${recipe.template}.${format === 'jpeg' ? 'jpg' : 'png'}`;
         document.body.appendChild(a);
         a.click();
@@ -474,14 +581,22 @@
     <!-- Center Framed Artwork Stage -->
     <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <!-- Minimal Airy Action Row -->
-        <div class="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 px-3 py-1.5 sm:px-5 lg:h-14">
-            <div class="flex min-w-0 items-baseline gap-2">
-                <h2 class="font-display text-base font-semibold tracking-tight whitespace-nowrap sm:text-lg" style="color: var(--text-primary);">
-                    Frame
-                </h2>
-                <span class="hidden truncate text-xs font-medium sm:inline" style="color: var(--text-tertiary);">
-                    {exif.title} · {recipe.aspect.toUpperCase()}
-                </span>
+        <!-- svelte-ignore a11y-no-static-element-interactions -->
+        <div
+            data-tauri-drag-region
+            on:mousedown={startDragAppWindow}
+            class="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 px-3 py-1.5 sm:px-5 lg:h-14"
+        >
+            <div class="flex min-w-0 items-center gap-2.5">
+                <WindowControls />
+                <div class="flex min-w-0 items-baseline gap-2">
+                    <h2 class="font-display text-base font-semibold tracking-tight whitespace-nowrap sm:text-lg" style="color: var(--text-primary);">
+                        Frame
+                    </h2>
+                    <span class="hidden truncate text-xs font-medium sm:inline" style="color: var(--text-tertiary);">
+                        {exif.title} · {recipe.aspect.toUpperCase()}{#if softProofId !== 'off'} · Proof: {SOFT_PROOF_PROFILES.find((p) => p.id === softProofId)?.shortName}{/if}
+                    </span>
+                </div>
             </div>
 
             <div class="flex shrink-0 items-center gap-1.5 sm:gap-2">
@@ -562,14 +677,14 @@
         class="mx-3 mb-20 flex h-[38vh] shrink-0 flex-col overflow-hidden rounded-3xl border shadow-sm lg:m-3 lg:ml-0 lg:h-auto lg:w-[340px]"
         style="background: var(--bg-elevated); border-color: var(--border-subtle);"
     >
-        <!-- 4 Inspector Tabs -->
+        <!-- 5 Inspector Tabs -->
         <div class="shrink-0 p-3 pb-2">
-            <div class="grid grid-cols-4 gap-1 rounded-2xl p-1" style="background: var(--bg-surface);">
+            <div class="grid grid-cols-5 gap-1 rounded-2xl p-1" style="background: var(--bg-surface);">
                 {#each ATELIER_TABS as tab}
                     <button
                         type="button"
                         data-atelier-tab={tab.id}
-                        class="rounded-xl py-1.5 text-[11.5px] font-semibold transition-all"
+                        class="rounded-xl py-1.5 text-[11px] font-semibold transition-all"
                         style="background: {activePanel === tab.id ? 'var(--bg-elevated)' : 'transparent'}; color: {activePanel === tab.id ? 'var(--accent-text)' : 'var(--text-tertiary)'}; box-shadow: {activePanel === tab.id ? '0 2px 8px rgba(0,0,0,0.06)' : 'none'};"
                         on:click={() => (activePanel = tab.id)}
                     >
@@ -580,7 +695,114 @@
         </div>
 
         <div class="flex-1 space-y-5 overflow-y-auto px-4 pb-5 pt-2">
-            {#if activePanel === 'frame'}
+            {#if activePanel === 'print'}
+                <!-- Print Lab: Paper Soft Proofing, Gamut Check & 300 DPI Physical Sizing -->
+                <div class="space-y-4">
+                    <div>
+                        <span class="mb-2 block text-[11px] font-semibold uppercase tracking-wider" style="color: var(--text-tertiary);">
+                            Paper Soft Proofing
+                        </span>
+                        <div class="space-y-1.5">
+                            {#each SOFT_PROOF_PROFILES as prof (prof.id)}
+                                <button
+                                    type="button"
+                                    data-soft-proof={prof.id}
+                                    class="flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left transition-all"
+                                    style="background: {softProofId === prof.id ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; border-color: {softProofId === prof.id ? 'var(--accent)' : 'transparent'};"
+                                    on:click={() => (softProofId = prof.id)}
+                                >
+                                    <div class="min-w-0 pr-2">
+                                        <div class="truncate text-xs font-semibold" style="color: var(--text-primary);">{prof.name}</div>
+                                        <div class="truncate text-[10.5px]" style="color: var(--text-tertiary);">{prof.description}</div>
+                                    </div>
+                                    <span
+                                        class="h-4 w-4 shrink-0 rounded-full border border-black/15"
+                                        style="background: rgb({Math.round(prof.paperWhite[0] * 255)}, {Math.round(prof.paperWhite[1] * 255)}, {Math.round(prof.paperWhite[2] * 255)});"
+                                    />
+                                </button>
+                            {/each}
+                        </div>
+
+                        {#if softProofId !== 'off'}
+                            <div class="mt-2.5 flex items-center justify-between rounded-xl px-3 py-2" style="background: var(--bg-surface);">
+                                <div>
+                                    <div class="text-xs font-medium" style="color: var(--text-primary);">Out-of-Gamut Overlay</div>
+                                    <div class="font-mono-tech text-[10.5px] tabular-nums" style="color: {outOfGamutPct > 2 ? '#e11d48' : 'var(--text-tertiary)'};">
+                                        {outOfGamutPct.toFixed(1)}% pixels exceed substrate gamut
+                                    </div>
+                                </div>
+                                <input
+                                    type="checkbox"
+                                    checked={showGamutWarning}
+                                    data-gamut-warning-toggle
+                                    on:change={(e) => (showGamutWarning = inputChecked(e))}
+                                    class="h-4 w-4 accent-[var(--accent)]"
+                                />
+                            </div>
+                        {/if}
+                    </div>
+
+                    <div>
+                        <span class="mb-2 block text-[11px] font-semibold uppercase tracking-wider" style="color: var(--text-tertiary);">
+                            Physical Print Size ({printDpi} DPI)
+                        </span>
+                        <div class="grid grid-cols-2 gap-1.5">
+                            {#each PRINT_SIZES as sz (sz.id)}
+                                <button
+                                    type="button"
+                                    data-print-size={sz.id}
+                                    class="rounded-xl border px-2.5 py-2 text-left transition-all"
+                                    style="background: {printSizeId === sz.id ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; border-color: {printSizeId === sz.id ? 'var(--accent)' : 'transparent'};"
+                                    on:click={() => (printSizeId = sz.id)}
+                                >
+                                    <div class="text-xs font-semibold" style="color: var(--text-primary);">{sz.label}</div>
+                                    <div class="font-mono-tech text-[10px]" style="color: var(--text-tertiary);">{sz.metricLabel}</div>
+                                </button>
+                            {/each}
+                        </div>
+
+                        <div class="mt-2.5 space-y-1.5 rounded-xl border p-3" style="background: var(--bg-base); border-color: var(--border-subtle);">
+                            <div class="flex items-center justify-between text-[11px]">
+                                <span style="color: var(--text-tertiary);">Output Dimensions</span>
+                                <span class="font-mono-tech font-medium tabular-nums" style="color: var(--text-primary);">
+                                    {printLayout.totalWidthPx} × {printLayout.totalHeightPx} px
+                                </span>
+                            </div>
+                            <div class="flex items-center justify-between text-[11px]">
+                                <span style="color: var(--text-tertiary);">Effective Density</span>
+                                <span class="font-mono-tech font-semibold tabular-nums" style="color: var(--accent-text);">
+                                    {printLayout.effectiveDpi} DPI · {printLayout.qualityVerdict}
+                                </span>
+                            </div>
+                        </div>
+
+                        <label class="mt-2.5 flex cursor-pointer items-center justify-between rounded-xl px-3 py-2" style="background: var(--bg-surface);">
+                            <div>
+                                <div class="text-xs font-medium" style="color: var(--text-primary);">1/8&quot; Bleed &amp; Crop Marks</div>
+                                <div class="text-[10.5px]" style="color: var(--text-tertiary);">Draws archival trim guides onto print output</div>
+                            </div>
+                            <input
+                                type="checkbox"
+                                checked={includeBleedAndCropMarks}
+                                data-crop-marks-toggle
+                                on:change={(e) => (includeBleedAndCropMarks = inputChecked(e))}
+                                class="h-4 w-4 accent-[var(--accent)]"
+                            />
+                        </label>
+                    </div>
+
+                    <button
+                        type="button"
+                        data-export-tiff16
+                        class="flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-semibold transition-opacity hover:opacity-90"
+                        style="background: var(--accent); color: var(--accent-on);"
+                        on:click={() => exportFramedPrint('tiff16')}
+                    >
+                        <Printer size={14} />
+                        Export 16-Bit Print TIFF (Adobe RGB)
+                    </button>
+                </div>
+            {:else if activePanel === 'frame'}
                 <!-- 8 EXIF Camera Frame Templates -->
                 <div>
                     <span class="mb-2.5 block text-[11px] font-semibold uppercase tracking-wider" style="color: var(--text-tertiary);">

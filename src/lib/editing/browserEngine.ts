@@ -12,6 +12,8 @@ import {
     sampleMaskGrid,
     type SpatialMaskGrid,
 } from './bokehAndMasks';
+import { applyCubeLutRgba, resolveCubeLutById } from './cubeLut';
+import { applySoftProofRgba } from '../framing/softProof';
 
 export interface ContentMaskMaps {
     subject?: SpatialMaskGrid;
@@ -622,6 +624,19 @@ export function renderBrowserDevelop(
             data[idx + 2] = clampByte(b * 255);
             data[idx + 3] = 255;
         }
+    }
+
+    // 6. Optional 3D .cube LUT (trilinear interpolation)
+    if (adj.lutId) {
+        const cubeLut = resolveCubeLutById(adj.lutId);
+        if (cubeLut) {
+            applyCubeLutRgba(data, cubeLut, (adj.lutStrength ?? 100) / 100);
+        }
+    }
+
+    // 7. Optional Print Lab Soft Proofing & Out-of-Gamut Overlay
+    if (adj.softProofProfile && adj.softProofProfile !== 'off') {
+        applySoftProofRgba(data, adj.softProofProfile, Boolean(adj.showGamutWarning));
     }
 
     return { rgba: data, width: outW, height: outH };
