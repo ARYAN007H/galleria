@@ -1,5 +1,7 @@
 pub mod commands;
 pub mod develop;
+pub mod lan_sync_server;
+pub mod models_and_updater;
 mod curation;
 mod db;
 mod scan;
@@ -19,6 +21,8 @@ pub fn run() {
         .setup(|app| {
             commands::setup_state(app.handle());
             app.handle().manage(develop::EditorState::default());
+            app.handle().manage(models_and_updater::TransferCancelState::default());
+            app.handle().manage(lan_sync_server::LanSyncServerState::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -88,6 +92,21 @@ pub fn run() {
             commands::delete_photo_variant,
             commands::get_duplicate_groups,
             commands::run_phash_indexing,
+            commands::get_window_chrome_info,
+            // On-device ONNX models & GitHub Releases auto-updater
+            models_and_updater::get_model_catalog_status,
+            models_and_updater::download_neural_model,
+            models_and_updater::cancel_model_download,
+            models_and_updater::delete_neural_model,
+            models_and_updater::check_for_app_update,
+            models_and_updater::download_app_update,
+            models_and_updater::install_app_update,
+            models_and_updater::get_storage_usage,
+            models_and_updater::prune_app_caches,
+            // Zero-Cloud Wi-Fi LAN Sync Server
+            lan_sync_server::start_lan_sync_server,
+            lan_sync_server::update_lan_sync_bundle,
+            lan_sync_server::stop_lan_sync_server,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

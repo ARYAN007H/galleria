@@ -1,7 +1,12 @@
 <script lang="ts">
     import { onDestroy } from 'svelte';
     import { convertFileSource } from '../lib/stores/ipc';
-    import { isDirectBrowserUrl, requestThumbnail, type ThumbHandle } from '../lib/thumbLoader';
+    import {
+        decodedThumbTracker,
+        isDirectBrowserUrl,
+        requestThumbnail,
+        type ThumbHandle,
+    } from '../lib/thumbLoader';
     import { getCachedThumb } from '../lib/thumbnailCache';
     import { ImageOff } from 'lucide-svelte';
 
@@ -52,8 +57,9 @@
         }
 
         if (isDirectBrowserUrl(srcPath)) {
-            animateFade = false;
-            loaded = true;
+            const alreadyDecoded = decodedThumbTracker.has(srcPath);
+            animateFade = !alreadyDecoded;
+            loaded = alreadyDecoded;
             resolvedSrc = srcPath;
             return;
         }
@@ -78,6 +84,10 @@
             if (activeHandle !== handle) return;
             activeHandle = null;
             if (url) {
+                if (decodedThumbTracker.has(url)) {
+                    animateFade = false;
+                    loaded = true;
+                }
                 resolvedSrc = url;
             } else {
                 triedOriginal = true;
@@ -88,11 +98,13 @@
 
     $: syncSource(path, overrideSrc);
     $: if (imgEl && resolvedSrc && imgEl.complete && imgEl.naturalWidth > 0) {
+        decodedThumbTracker.markDecoded(resolvedSrc);
         loaded = true;
         failed = false;
     }
 
     function handleLoad() {
+        if (resolvedSrc) decodedThumbTracker.markDecoded(resolvedSrc);
         loaded = true;
         failed = false;
     }

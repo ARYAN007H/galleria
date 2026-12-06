@@ -34,11 +34,22 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -63,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import com.galleria.android.data.model.PhotoItem
 import com.galleria.android.security.SecuritySanitizer
 import com.galleria.android.ui.components.FloatingBottomPill
@@ -135,8 +147,39 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        val dataUri = intent.data
+        if (intent.action == Intent.ACTION_VIEW &&
+            dataUri != null &&
+            dataUri.scheme.equals("galleria", ignoreCase = true) &&
+            dataUri.host.equals("recipe", ignoreCase = true)
+        ) {
+            val parsed = com.galleria.android.data.sync.RecipeSyncManager.parseRecipeQrUri(dataUri.toString())
+            if (parsed != null) {
+                viewModel.saveCustomPreset(parsed.name, parsed.settings)
+                viewModel.copySettings(parsed.settings)
+                viewModel.showBanner("Imported QR recipe \"${parsed.name}\"")
+            } else {
+                viewModel.showErrorBanner("QR recipe import", "Unrecognized or corrupted QR code")
+            }
+            return
+        }
+        if (intent.action == Intent.ACTION_VIEW &&
+            dataUri != null &&
+            dataUri.scheme.equals("galleria-sync", ignoreCase = true)
+        ) {
+            val lan = com.galleria.android.data.sync.LanSyncMath.parseLanPairingUri(dataUri.toString())
+            if (lan != null) {
+                viewModel.showBanner("Connecting to ${lan.deviceName}…")
+                lifecycleScope.launch {
+                    viewModel.connectAndSyncLanPeer(lan, lan.host)
+                }
+            } else {
+                viewModel.showErrorBanner("LAN pairing", "Invalid or non-private Wi-Fi pairing link")
+            }
+            return
+        }
         val incomingUri: Uri? = when (intent.action) {
-            Intent.ACTION_VIEW, Intent.ACTION_EDIT -> intent.data
+            Intent.ACTION_VIEW, Intent.ACTION_EDIT -> dataUri
             Intent.ACTION_SEND -> {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
@@ -214,11 +257,17 @@ private fun GalleriaRoot(
     val albumLinks by viewModel.albumLinks.collectAsStateWithLifecycle()
     val exifCache by viewModel.exifCache.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
+    val onDeviceModels by viewModel.onDeviceModels.collectAsStateWithLifecycle()
+    val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
+    val lanSyncState by viewModel.lanSyncState.collectAsStateWithLifecycle()
+    val smartClusters by viewModel.smartClusters.collectAsStateWithLifecycle()
+    val storageUsage by viewModel.storageUsage.collectAsStateWithLifecycle()
 
     val view = LocalView.current
     var showAlbumsSheet by remember { mutableStateOf(false) }
     var showAddToAlbumSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var showQrScanner by remember { mutableStateOf(false) }
     var exhibitionChromeVisible by remember { mutableStateOf(true) }
     var exhibitionWallIsDark by remember { mutableStateOf(tokens.isDark) }
     var detailImmersive by remember { mutableStateOf(false) }
@@ -235,6 +284,7 @@ private fun GalleriaRoot(
     LaunchedEffect(darkroomUri) { if (darkroomUri != null) lastDarkroomUri = darkroomUri }
 
     val useDarkSystemIcons = when {
+        showQrScanner -> false
         darkroomUri != null -> !tokens.isDark
         detailUri != null -> !tokens.isDark && !detailImmersive
         activeTab == TopTab.EXHIBIT -> !exhibitionWallIsDark
@@ -264,13 +314,47 @@ private fun GalleriaRoot(
         viewModel.setPermissionGranted(onCheckPermission())
     }
 
+    val launchApkInstaller: () -> Unit = {
+        val intent = viewModel.createInstallApkIntent()
+        if (intent != null) {
+            runCatching { context.startActivity(intent) }.onFailure { err ->
+                viewModel.showErrorBanner("Open installer", err.message)
+            }
+        } else {
+            viewModel.showErrorBanner("Install update", "Update package not ready or failed integrity check")
+        }
+    }
+
+    val unknownSourcesLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        if (viewModel.refreshUpdateInstallPermission()) {
+            launchApkInstaller()
+        } else {
+            viewModel.showErrorBanner("Install update", "Install unknown apps permission was not granted")
+        }
+    }
+
+    val handleInstallUpdate: () -> Unit = {
+        if (viewModel.refreshUpdateInstallPermission()) {
+            launchApkInstaller()
+        } else {
+            runCatching {
+                unknownSourcesLauncher.launch(viewModel.createUnknownSourcesSettingsIntent())
+            }.onFailure { err ->
+                viewModel.showErrorBanner("Open Android Settings", err.message)
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
         viewModel.setPermissionGranted(onCheckPermission())
     }
 
     LaunchedEffect(statusBanner) {
-        if (statusBanner != null) {
-            delay(2_400)
+        val banner = statusBanner
+        if (banner != null) {
+            delay(if (banner.isError) 4_600 else 2_500)
             viewModel.clearBanner()
         }
     }
@@ -320,7 +404,7 @@ private fun GalleriaRoot(
                         exifCache = exifCache,
                         mediaRepo = viewModel.mediaRepo,
                         onRequestExif = viewModel::loadExifIfNeeded,
-                        onStatusMessage = viewModel::showBanner,
+                        onStatusMessage = { msg -> viewModel.showBanner(msg) },
                         onShareIntent = { chooser -> context.startActivity(chooser) },
                     )
                 }
@@ -328,7 +412,7 @@ private fun GalleriaRoot(
                     com.galleria.android.ui.storyboards.StoryboardsScreen(
                         photos = filteredPhotos,
                         mediaRepo = viewModel.mediaRepo,
-                        onStatusMessage = viewModel::showBanner,
+                        onStatusMessage = { msg -> viewModel.showBanner(msg) },
                     )
                 }
                 TopTab.EXHIBIT -> {
@@ -417,6 +501,17 @@ private fun GalleriaRoot(
             if (activeDarkroomUri != null) {
                 val activePhoto = allPhotos.firstOrNull { it.uriString == activeDarkroomUri }
                 val customPresets by viewModel.customPresets.collectAsStateWithLifecycle()
+                val installedModels = onDeviceModels.filter {
+                    it.status == com.galleria.android.engine.OnDeviceModelStatus.INSTALLED
+                }.map { it.spec.id }.toSet()
+                val depthEngineLabel = when {
+                    "depth-anything-v2-small" in installedModels -> "Depth Anything V2 ONNX"
+                    "modnet-subject-matte" in installedModels -> "MODNet ONNX Matte"
+                    else -> "Halo-Free Occlusion Depth"
+                }
+                val savedDraftForUri = if (appearance.darkroomDraftUri == activeDarkroomUri) {
+                    appearance.darkroomDraftJson.takeIf { it.isNotBlank() }
+                } else null
                 com.galleria.android.ui.darkroom.DarkroomScreen(
                     photoUri = activeDarkroomUri,
                     photoDisplayName = activePhoto?.displayName ?: "photograph.jpg",
@@ -424,17 +519,164 @@ private fun GalleriaRoot(
                     showHistogramDefault = appearance.showHistogramInDarkroom,
                     customPresets = customPresets,
                     mediaRepo = viewModel.mediaRepo,
+                    activeDepthEngineLabel = depthEngineLabel,
+                    savedDraftJson = savedDraftForUri,
+                    onSaveDraft = { draft -> viewModel.saveDarkroomDraft(activeDarkroomUri, draft) },
+                    onClearDraft = { viewModel.clearDarkroomDraft() },
+                    onNavigatePhoto = { delta ->
+                        val list = filteredPhotos
+                        val idx = list.indexOfFirst { it.uriString == activeDarkroomUri }
+                        if (idx >= 0) {
+                            val nextIdx = idx + delta
+                            if (nextIdx in list.indices) {
+                                viewModel.openDarkroom(list[nextIdx].uriString)
+                            }
+                        }
+                    },
                     onSettingsSaved = { updated -> viewModel.saveDevelopSettings(activeDarkroomUri, updated) },
                     onCopyRecipe = viewModel::copySettings,
                     onSaveCustomRecipe = viewModel::saveCustomPreset,
-                    onExportedMessage = viewModel::showBanner,
+                    onExportedMessage = { msg -> viewModel.showBanner(msg) },
+                    onErrorMessage = viewModel::showErrorBanner,
                     onShareIntent = { chooser -> context.startActivity(chooser) },
                     onClose = viewModel::closeDarkroom,
                 )
             }
         }
 
-        // Floating minimal status toast
+        // Fullscreen QR Recipe Scanner overlay (opened from Settings)
+        AnimatedVisibility(
+            visible = showQrScanner,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(150)),
+        ) {
+            com.galleria.android.ui.scanner.QrRecipeScannerScreen(
+                applyActionLabel = "Save Recipe",
+                onImportRecipe = { item ->
+                    viewModel.saveCustomPreset(item.name, item.settings)
+                    viewModel.copySettings(item.settings)
+                    viewModel.showBanner("Saved QR recipe \"${item.name}\"")
+                },
+                onConnectLanSync = viewModel::connectAndSyncLanPeer,
+                onDismiss = { showQrScanner = false },
+            )
+        }
+
+        // Dismissible GitHub Releases Auto-Update Banner (hidden in fullscreen Darkroom/Detail/QR)
+        val showUpdateBanner = appUpdateState.bannerVisible &&
+            detailUri == null &&
+            darkroomUri == null &&
+            !showQrScanner
+        AnimatedVisibility(
+            visible = showUpdateBanner,
+            enter = fadeIn(tween(200)) + slideInVertically(tween(220)) { -it / 2 },
+            exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { -it / 2 },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+        ) {
+            val isDownloading = appUpdateState.status == com.galleria.android.data.update.AppUpdateStatus.DOWNLOADING
+            val isReady = appUpdateState.status == com.galleria.android.data.update.AppUpdateStatus.READY_TO_INSTALL
+            val needsPerm = appUpdateState.status == com.galleria.android.data.update.AppUpdateStatus.NEEDS_INSTALL_PERMISSION
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(tokens.bgGlassStrong)
+                    .border(1.dp, tokens.accent.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.SystemUpdate,
+                        contentDescription = null,
+                        tint = tokens.accent,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = when {
+                                isDownloading -> "Downloading v${appUpdateState.latestVersion} (${appUpdateState.progress}%)"
+                                isReady -> "Galleria v${appUpdateState.latestVersion} ready to install"
+                                needsPerm -> "Allow install for v${appUpdateState.latestVersion}"
+                                else -> "Update v${appUpdateState.latestVersion} available"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = tokens.textPrimary,
+                        )
+                        Text(
+                            text = if (isDownloading) {
+                                "${com.galleria.android.engine.ModelCatalogMath.formatBytes(appUpdateState.downloadedBytes)} / ${com.galleria.android.engine.ModelCatalogMath.formatBytes(appUpdateState.totalBytes)}"
+                            } else {
+                                "Tap Update to download the verified APK"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.textSecondary,
+                        )
+                    }
+                    if (isDownloading) {
+                        TextButton(onClick = { viewModel.cancelAppUpdateDownload() }) {
+                            Text("Cancel")
+                        }
+                    } else if (isReady || needsPerm) {
+                        Button(
+                            onClick = handleInstallUpdate,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = tokens.accent,
+                                contentColor = tokens.accentOn,
+                            ),
+                        ) {
+                            Text(if (needsPerm) "Allow" else "Install")
+                        }
+                    } else {
+                        Button(
+                            onClick = {
+                                viewModel.downloadAppUpdate(onDownloadReady = handleInstallUpdate)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = tokens.accent,
+                                contentColor = tokens.accentOn,
+                            ),
+                        ) {
+                            Text("Update")
+                        }
+                    }
+                    IconButton(
+                        onClick = { viewModel.dismissUpdateBanner() },
+                        modifier = Modifier.size(28.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = "Dismiss update banner",
+                            tint = tokens.textSecondary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+                if (isDownloading) {
+                    LinearProgressIndicator(
+                        progress = { (appUpdateState.progress / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(4.dp)),
+                        color = tokens.accent,
+                        trackColor = tokens.borderSubtle,
+                    )
+                }
+            }
+        }
+
+        // Floating minimal status / clear-reason failure toast
         AnimatedVisibility(
             visible = statusBanner != null,
             enter = fadeIn(),
@@ -442,19 +684,31 @@ private fun GalleriaRoot(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(top = 62.dp),
+                .padding(top = if (showUpdateBanner) 92.dp else 62.dp, start = 16.dp, end = 16.dp),
         ) {
-            Box(
+            val isErr = statusBanner?.isError == true
+            val borderColor = if (isErr) MaterialTheme.colorScheme.error.copy(alpha = 0.7f) else tokens.borderDefault
+            Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(20.dp))
                     .background(tokens.bgGlassStrong)
-                    .border(1.dp, tokens.borderDefault, RoundedCornerShape(20.dp))
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .border(1.dp, borderColor, RoundedCornerShape(20.dp))
+                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (isErr) {
+                    Icon(
+                        Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
                 Text(
-                    text = statusBanner.orEmpty(),
+                    text = statusBanner?.message.orEmpty(),
                     style = MaterialTheme.typography.labelMedium,
-                    color = tokens.textPrimary,
+                    color = if (isErr) MaterialTheme.colorScheme.error else tokens.textPrimary,
                 )
             }
         }
@@ -469,6 +723,7 @@ private fun GalleriaRoot(
             deviceBuckets = deviceBuckets,
             albums = albums,
             albumCounts = albumLinks.mapValues { it.value.size },
+            smartClusters = smartClusters,
             onSelectFilter = viewModel::setFilter,
             onCreateAlbum = { name -> viewModel.createAlbum(name) },
             onDeleteAlbum = viewModel::deleteAlbum,
@@ -551,7 +806,7 @@ private fun GalleriaRoot(
                         emptyList()
                     }
                     if (imported.isEmpty()) {
-                        viewModel.showBanner("Could not parse recipe file")
+                        viewModel.showErrorBanner("Import recipe", "File is not a supported XMP or Galleria JSON recipe")
                     } else {
                         imported.forEach { item -> viewModel.saveCustomPreset(item.name, item.settings) }
                         viewModel.showBanner("Imported ${imported.size} recipe(s)")
@@ -571,26 +826,59 @@ private fun GalleriaRoot(
                         }
                     }
                     val ok = com.galleria.android.data.sync.RecipeSyncManager.writeBundleToUri(context, uri, items)
-                    viewModel.showBanner(if (ok) "Exported ${items.size} recipe(s)" else "Export failed")
+                    if (ok) {
+                        viewModel.showBanner("Exported ${items.size} recipe(s)")
+                    } else {
+                        viewModel.showErrorBanner("Export recipes", "Could not write to selected document")
+                    }
                 }
             }
+        }
+
+        LaunchedEffect(showSettingsSheet) {
+            if (showSettingsSheet) viewModel.refreshStorageUsage()
         }
 
         com.galleria.android.ui.settings.SettingsSheet(
             appearance = appearance,
             customRecipesCount = customPresets.size,
+            onDeviceModels = onDeviceModels,
+            appUpdateState = appUpdateState,
+            lanSyncState = lanSyncState,
+            storageUsage = storageUsage,
             onThemeModeChange = viewModel::setThemeMode,
             onPaletteChange = viewModel::setPalette,
             onDynamicMonetChange = viewModel::setDynamicMonet,
             onShowHistogramChange = viewModel::setShowHistogram,
             onDialHapticsChange = viewModel::setDialHapticsEnabled,
             onDialSoundChange = viewModel::setDialSoundEnabled,
+            onScanQrRecipe = {
+                showSettingsSheet = false
+                showQrScanner = true
+            },
+            onSyncPairedPeer = viewModel::syncWithPairedPeer,
+            onRediscoverLanPeer = viewModel::rediscoverPairedPeer,
+            onConfirmDiscoveredPeer = viewModel::confirmDiscoveredLanPeer,
+            onDismissDiscoveredPeer = viewModel::dismissDiscoveredLanPeer,
+            onUploadPhotosOverLan = { viewModel.uploadRecentPhotosOverLan(10) },
+            onResolveLanConflict = viewModel::resolveLanConflict,
+            onDisconnectLanPeer = viewModel::disconnectLanPeer,
             onImportRecipeFile = {
                 importRecipeLauncher.launch(arrayOf("application/json", "application/rdf+xml", "text/xml", "application/octet-stream", "*/*"))
             },
             onExportRecipesBundle = {
                 exportRecipesLauncher.launch("galleria_recipes.json")
             },
+            onDownloadModel = viewModel::downloadOnDeviceModel,
+            onCancelModelDownload = viewModel::cancelOnDeviceModelDownload,
+            onDeleteModel = viewModel::deleteOnDeviceModel,
+            onClearAppCaches = viewModel::clearAppCaches,
+            onCheckForUpdates = { viewModel.checkForAppUpdates(force = true) },
+            onDownloadUpdate = {
+                viewModel.downloadAppUpdate(onDownloadReady = handleInstallUpdate)
+            },
+            onCancelUpdateDownload = viewModel::cancelAppUpdateDownload,
+            onInstallUpdate = handleInstallUpdate,
             onDismiss = { showSettingsSheet = false },
         )
     }

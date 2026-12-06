@@ -11,6 +11,7 @@
         selectedPhotoIds,
         isIndexing,
         selectLibrary,
+        importNativePhotoFiles,
         importLocalFiles,
         importArchiveZip,
         removeLocalSourceFolder,
@@ -24,11 +25,14 @@
         removeFromAlbum,
         selectAlbum,
         clearActiveAlbum,
+        activeClusterFilter,
         convertFileSource,
+        searchPhotos,
         pushToast,
         type Album,
         type SourceDirectory,
     } from '../lib/store';
+    import { buildTripClusters, buildSubjectClusters, type SmartCluster } from '../lib/albums/smartClusters';
     import GridImage from './GridImage.svelte';
     import { isTauri } from '../lib/tauriMock';
     import {
@@ -127,6 +131,17 @@
           })
         : $photos;
     $: visibleManagePhotos = filteredManagePhotos.slice(0, albumPickerLimit);
+    $: tripClusters = $showLibraryManager ? buildTripClusters($photos) : [];
+    $: subjectClusters = $showLibraryManager ? buildSubjectClusters($photos) : [];
+
+    function openSmartCluster(cluster: SmartCluster) {
+        clearActiveAlbum();
+        searchPhotos('');
+        filters.update((f) => ({ ...f, selectedFolder: null, selectedYear: null, selectedMonth: null }));
+        activeClusterFilter.set({ title: cluster.title, photoIds: cluster.photoIds });
+        pushToast(`Opened "${cluster.title}" (${cluster.count} frames)`, 'info');
+        close();
+    }
 
     onMount(() => {
         loadAlbums();
@@ -163,7 +178,17 @@
         folderInputEl?.click();
     }
 
-    function triggerFilePicker() {
+    async function triggerFilePicker() {
+        if (isTauri) {
+            const res = await importNativePhotoFiles();
+            if (res.importedCount > 0) {
+                pushToast(
+                    `Indexed ${res.folderCount} folder${res.folderCount === 1 ? '' : 's'} containing your selected photos`,
+                    'success',
+                );
+            }
+            return;
+        }
         fileInputEl?.click();
     }
 
@@ -636,6 +661,11 @@
                     <p class="mx-auto mt-1 max-w-md text-xs" style="color: var(--text-secondary);">
                         Files stay private on your device. Every import is verified by magic bytes before entering your library.
                     </p>
+                    {#if isTauri}
+                        <p class="mx-auto mt-1 max-w-md text-[11px]" style="color: var(--text-tertiary);">
+                            Tip: Native folder dialogs hide individual images — select a folder and click Open, or use Add Photos to pick files directly.
+                        </p>
+                    {/if}
 
                     <div class="mt-4 flex flex-wrap items-center justify-center gap-2">
                         <button
@@ -896,6 +926,72 @@
                             </label>
                         {/if}
                     </form>
+
+                    <!-- On-Device Smart Clusters: Trips & Subjects (100% offline) -->
+                    {#if tripClusters.length > 0 || subjectClusters.length > 0}
+                        <section
+                            data-smart-clusters-section
+                            class="mb-5 rounded-[22px] border p-4"
+                            style="background: var(--bg-surface); border-color: var(--border-subtle);"
+                        >
+                            <div class="mb-3 flex items-center justify-between">
+                                <div>
+                                    <h3 class="text-[11px] font-semibold uppercase tracking-[0.14em]" style="color: var(--text-tertiary);">
+                                        Smart Clusters · 100% On-Device
+                                    </h3>
+                                    <p class="mt-0.5 text-[11px]" style="color: var(--text-secondary);">
+                                        Auto-grouped offline from GPS, timestamps, and local scene metadata
+                                    </p>
+                                </div>
+                            </div>
+
+                            {#if subjectClusters.length > 0}
+                                <div class="mb-3 flex flex-wrap gap-2">
+                                    {#each subjectClusters as cluster (cluster.id)}
+                                        <button
+                                            type="button"
+                                            data-smart-cluster={cluster.id}
+                                            class="flex items-center gap-2 rounded-xl border px-3 py-1.5 text-left text-xs transition-colors hover:border-[var(--accent)]"
+                                            style="background: var(--bg-elevated); border-color: var(--border-subtle); color: var(--text-primary);"
+                                            on:click={() => openSmartCluster(cluster)}
+                                        >
+                                            <span class="font-medium">{cluster.title}</span>
+                                            <span class="text-[10px]" style="color: var(--text-tertiary);">{cluster.photoIds.length}</span>
+                                        </button>
+                                    {/each}
+                                </div>
+                            {/if}
+
+                            {#if tripClusters.length > 0}
+                                <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                    {#each tripClusters.slice(0, 6) as trip (trip.id)}
+                                        {@const coverPhoto = $photos.find((p) => p.id === trip.coverPhotoId)}
+                                        <button
+                                            type="button"
+                                            data-trip-cluster={trip.id}
+                                            class="flex items-center gap-3 rounded-xl border p-2 text-left transition-colors hover:border-[var(--accent)]"
+                                            style="background: var(--bg-elevated); border-color: var(--border-subtle);"
+                                            on:click={() => openSmartCluster(trip)}
+                                        >
+                                            <div class="h-10 w-10 shrink-0 overflow-hidden rounded-lg" style="background: var(--bg-surface);">
+                                                {#if coverPhoto}
+                                                    <GridImage path={coverPhoto.path} alt={trip.title} imgClass="h-full w-full object-cover" />
+                                                {/if}
+                                            </div>
+                                            <div class="min-w-0 flex-1">
+                                                <div class="truncate text-xs font-semibold" style="color: var(--text-primary);">
+                                                    {trip.title}
+                                                </div>
+                                                <div class="truncate text-[11px]" style="color: var(--text-tertiary);">
+                                                    {trip.subtitle}
+                                                </div>
+                                            </div>
+                                        </button>
+                                    {/each}
+                                </div>
+                            {/if}
+                        </section>
+                    {/if}
 
                     <!-- Active Album Banner -->
                     {#if $activeAlbumId !== null}

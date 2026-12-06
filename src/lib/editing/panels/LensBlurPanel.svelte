@@ -1,11 +1,15 @@
 <script lang="ts">
     import { createEventDispatcher } from 'svelte';
     import type { AdjustmentState, BokehShape } from '../adjustments';
+    import { neuralPacks, getActiveEngineBadge } from '../../search/semanticSearch';
     import SliderRow from '../SliderRow.svelte';
     import { Crosshair, Sparkles } from 'lucide-svelte';
 
     export let adjustments: AdjustmentState;
     export let focusPickerActive = false;
+
+    $: depthWeightsCached = $neuralPacks.some((p) => p.id === 'depth-bokeh' && p.status === 'installed');
+    $: depthEngineLabel = $neuralPacks.length >= 0 ? getActiveEngineBadge('depth-bokeh').label : 'Halo-Free Occlusion Depth';
 
     const dispatch = createEventDispatcher<{
         change: { key: keyof AdjustmentState; value: unknown } | Partial<AdjustmentState>;
@@ -53,10 +57,15 @@
 </script>
 
 <div class="space-y-3.5">
-    <div class="flex items-center justify-between">
-        <span class="font-mono-tech text-[10px] uppercase tracking-[0.12em]" style="color: var(--text-tertiary);">
-            Lens Blur · Bokeh Engine
-        </span>
+    <div class="flex items-center justify-between gap-2">
+        <div class="min-w-0">
+            <span class="font-mono-tech block text-[10px] uppercase tracking-[0.12em]" style="color: var(--text-tertiary);">
+                Lens Blur · Optical Bokeh
+            </span>
+            <span class="font-mono-tech block truncate text-[9.5px]" style="color: {depthWeightsCached ? 'var(--accent-text)' : 'var(--text-tertiary)'};">
+                {depthEngineLabel}
+            </span>
+        </div>
         <button
             type="button"
             data-lensblur-toggle

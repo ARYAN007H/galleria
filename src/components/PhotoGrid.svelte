@@ -7,6 +7,7 @@
         albums,
         activeAlbumId,
         clearActiveAlbum,
+        activeClusterFilter,
         isIndexing,
         searchQuery,
         appSettings,
@@ -56,6 +57,16 @@
     import { getResponsiveExpressiveRowHeight } from '../lib/stores/libraryImport';
     import DateBreak from './DateBreak.svelte';
     import GridImage from './GridImage.svelte';
+    import FramelessDragBar from './FramelessDragBar.svelte';
+    import { startDragAppWindow, windowControlsVisible } from '../lib/windowChrome';
+    import { prefetchThumbnails } from '../lib/thumbLoader';
+    import { computePrefetchSlice } from '../lib/motion/motionEngine';
+    import { buildBurstStacks } from '../lib/culling/burstStack';
+    import {
+        DEFAULT_SMART_ALBUMS,
+        customSmartAlbums,
+        matchesSmartAlbumRule,
+    } from '../lib/albums/smartAlbums';
     import { getCuratedRecord } from '../lib/tauriMock';
     import {
         defaultExifFilter,
@@ -103,6 +114,9 @@
     }>();
 
     let selectedCategory: string | null = null;
+    let activeSmartAlbumId: string | null = null;
+    let stackBursts = false;
+    let expandedBurstIds: Set<string> = new Set();
     let showPopover = false;
     let showMobileSearch = false;
     let exifFilter: ExifFilterCriteria = { ...defaultExifFilter };
@@ -114,11 +128,25 @@
     let viewportHeight = 860;
     let isScrolling = false;
     let scrollRaf = 0;
+    let lastScrollTop = 0;
+    let scrollDirection: 1 | -1 = 1;
+    let heartPopPhotoId: number | null = null;
+    let heartPopTimer: ReturnType<typeof setTimeout> | null = null;
     let scrollEndTimer: ReturnType<typeof setTimeout> | null = null;
     let resizeTimer: ReturnType<typeof setTimeout> | null = null;
 
     const SCROLL_BUCKET_PX = 140;
     const VIRTUAL_OVERSCAN_PX = 420;
+
+    function triggerTileFavorite(photoId: number) {
+        heartPopPhotoId = photoId;
+        if (heartPopTimer) clearTimeout(heartPopTimer);
+        heartPopTimer = setTimeout(() => {
+            heartPopPhotoId = null;
+            heartPopTimer = null;
+        }, 280);
+        toggleFavorite(photoId);
+    }
 
     function handleScroll() {
         if (!isScrolling) {
@@ -136,7 +164,12 @@
         scrollRaf = requestAnimationFrame(() => {
             scrollRaf = 0;
             if (!scrollContainerEl) return;
-            const nextBucket = quantizeScrollPosition(scrollContainerEl.scrollTop, SCROLL_BUCKET_PX);
+            const currentTop = scrollContainerEl.scrollTop;
+            if (currentTop !== lastScrollTop) {
+                scrollDirection = currentTop >= lastScrollTop ? 1 : -1;
+                lastScrollTop = currentTop;
+            }
+            const nextBucket = quantizeScrollPosition(currentTop, SCROLL_BUCKET_PX);
             const nextVh = scrollContainerEl.clientHeight || 860;
             if (nextBucket !== scrollBucket) scrollBucket = nextBucket;
             if (nextVh !== viewportHeight) viewportHeight = nextVh;
@@ -176,6 +209,7 @@
             if (scrollRaf) cancelAnimationFrame(scrollRaf);
             if (scrollEndTimer) clearTimeout(scrollEndTimer);
             if (resizeTimer) clearTimeout(resizeTimer);
+            if (heartPopTimer) clearTimeout(heartPopTimer);
             setGalleryScrolling(false);
         };
     });
@@ -204,12 +238,25 @@
 
     $: exifActive = isExifFilterActive(exifFilter);
 
-    // O(1) fast path when no extra category/cull/EXIF filter is active (avoids iterating + formatting EXIF for thousands of photos)
-    $: visiblePhotos =
-        selectedCategory === null && $cullFilter === 'all' && !exifActive
+    $: allSmartAlbums = [...DEFAULT_SMART_ALBUMS, ...$customSmartAlbums];
+    $: activeSmartAlbum = activeSmartAlbumId
+        ? allSmartAlbums.find((a) => a.id === activeSmartAlbumId) ?? null
+        : null;
+
+    // O(1) fast path when no extra category/cull/EXIF/SmartAlbum filter is active
+    $: baseVisiblePhotos =
+        selectedCategory === null && $cullFilter === 'all' && !exifActive && !activeSmartAlbum
             ? $filteredPhotos
             : $filteredPhotos.filter((p) => {
                   const rec = getCuratedRecord(p.id);
+                  if (activeSmartAlbum) {
+                      const ok = matchesSmartAlbumRule(p, activeSmartAlbum.rule, {
+                          rating: $photoRatings[p.id] ?? 0,
+                          flag: $photoFlags[p.id] ?? 'none',
+                          hasEdits: Boolean($editedPreviewCache[p.id]),
+                      });
+                      if (!ok) return false;
+                  }
                   if (selectedCategory) {
                       const cat = rec?.category || p.source || p.folderRel || 'Archive';
                       if (cat !== selectedCategory) return false;
@@ -238,15 +285,43 @@
                   );
               });
 
+    $: burstStacks = stackBursts
+        ? buildBurstStacks(baseVisiblePhotos, 8, expandedBurstIds, {
+              ratings: $photoRatings,
+              flags: $photoFlags,
+          })
+        : [];
+    $: visiblePhotos = stackBursts ? burstStacks.map((s) => s.cover) : baseVisiblePhotos;
+    $: burstInfoByPhotoId = stackBursts
+        ? new Map(
+              burstStacks
+                  .filter((s) => s.members.length > 1)
+                  .map((s) => [s.cover.id, { stackId: s.stackId, count: s.members.length, expanded: expandedBurstIds.has(s.stackId) }]),
+          )
+        : new Map<number, { stackId: string; count: number; expanded: boolean }>();
+    $: collapsedBurstCount = stackBursts ? Math.max(0, baseVisiblePhotos.length - visiblePhotos.length) : 0;
+
+    function toggleBurstStack(stackId: string) {
+        const next = new Set(expandedBurstIds);
+        if (next.has(stackId)) next.delete(stackId);
+        else next.add(stackId);
+        expandedBurstIds = next;
+    }
+
     $: activeAlbumObj = $activeAlbumId !== null ? $albums.find((a) => a.id === $activeAlbumId) ?? null : null;
     $: selectedCount = $selectedPhotoIds.size;
     $: hasActiveFilter =
         activeAlbumObj !== null ||
+        activeSmartAlbum !== null ||
+        $activeClusterFilter !== null ||
         selectedCategory !== null ||
         $filters.selectedFolder !== null ||
+        $filters.selectedYear !== null ||
+        $filters.selectedMonth !== null ||
         $cullFilter !== 'all' ||
         $searchQuery.trim().length > 0 ||
-        exifActive;
+        exifActive ||
+        stackBursts;
 
     // Reset scroll cleanly when active view or top-level filter changes
     let lastContextKey = '';
@@ -341,6 +416,47 @@
             : { startIndex: 0, endIndex: 0, topPadding: 0, bottomPadding: 0, totalHeight: 0, columns: 1 };
     $: visibleListPhotos = $galleryViewMode === 'list' ? visiblePhotos.slice(listRange.startIndex, listRange.endIndex) : [];
 
+    // Directional idle lookahead pre-warmer: fetches & GPU-decodes upcoming rows ahead of scroll
+    $: {
+        let lookaheadPaths: string[] = [];
+        if ($galleryViewMode === 'expressive' && expressiveItems.length > 0 && lastExprEnd > lastExprStart) {
+            const slice = computePrefetchSlice(lastExprStart, lastExprEnd, expressiveItems.length, scrollDirection, 4);
+            for (let i = slice.start; i < slice.end; i++) {
+                const it = expressiveItems[i];
+                if (it && !isMosaicDateBreak(it)) {
+                    for (const lp of (it as MosaicRow<Photo>).photos) {
+                        lookaheadPaths.push(lp.photo.path);
+                    }
+                }
+            }
+        } else if ($galleryViewMode === 'wall' && visiblePhotos.length > 0) {
+            const slice = computePrefetchSlice(wallRange.startIndex, wallRange.endIndex, visiblePhotos.length, scrollDirection, 8);
+            lookaheadPaths = visiblePhotos.slice(slice.start, slice.end).map((p) => p.path);
+        } else if ($galleryViewMode === 'contact' && visiblePhotos.length > 0) {
+            const slice = computePrefetchSlice(contactRange.startIndex, contactRange.endIndex, visiblePhotos.length, scrollDirection, 12);
+            lookaheadPaths = visiblePhotos.slice(slice.start, slice.end).map((p) => p.path);
+        } else if ($galleryViewMode === 'list' && visiblePhotos.length > 0) {
+            const slice = computePrefetchSlice(listRange.startIndex, listRange.endIndex, visiblePhotos.length, scrollDirection, 12);
+            lookaheadPaths = visiblePhotos.slice(slice.start, slice.end).map((p) => p.path);
+        } else if ($galleryViewMode === 'mosaic' && visibleMasonryTiles.length > 0 && visiblePhotos.length > 0) {
+            const lastVisibleId = visibleMasonryTiles[visibleMasonryTiles.length - 1]?.photo.id;
+            const anchorIdx = lastVisibleId ? visiblePhotos.findIndex((p) => p.id === lastVisibleId) : -1;
+            if (anchorIdx >= 0) {
+                const slice = computePrefetchSlice(
+                    Math.max(0, anchorIdx - visibleMasonryTiles.length),
+                    anchorIdx + 1,
+                    visiblePhotos.length,
+                    scrollDirection,
+                    12,
+                );
+                lookaheadPaths = visiblePhotos.slice(slice.start, slice.end).map((p) => p.path);
+            }
+        }
+        if (lookaheadPaths.length > 0) {
+            prefetchThumbnails(lookaheadPaths);
+        }
+    }
+
     function asMosaicRow(item: MosaicItem<Photo>): MosaicRow<Photo> {
         return item as MosaicRow<Photo>;
     }
@@ -422,8 +538,12 @@
 
     function clearAllFilters() {
         selectedCategory = null;
+        activeSmartAlbumId = null;
+        stackBursts = false;
+        expandedBurstIds = new Set();
         clearActiveAlbum();
-        filters.update((f) => ({ ...f, selectedFolder: null }));
+        activeClusterFilter.set(null);
+        filters.update((f) => ({ ...f, selectedFolder: null, selectedYear: null, selectedMonth: null }));
         exifFilter = { ...defaultExifFilter };
         cullFilter.set('all');
         searchQuery.set('');
@@ -437,40 +557,45 @@
 <svelte:window on:click={handleWindowClick} />
 
 <div class="relative flex h-full flex-col overflow-hidden" style="background: var(--bg-base);">
+    <FramelessDragBar paddingClass="px-4 sm:px-6 md:px-9" />
     <!-- Single Scrollable Canvas: Airy Apple Photos Header + Virtualized 120fps Photography -->
     <div
         bind:this={scrollContainerEl}
-        class="flex-1 overflow-y-auto px-4 pb-28 pt-5 sm:px-6 md:px-9 md:pt-6 {isScrolling ? 'gallery-scrolling' : ''}"
+        class="flex-1 overflow-y-auto px-4 pb-28 sm:px-6 md:px-9 {$windowControlsVisible ? 'pt-0.5' : 'pt-5 md:pt-6'} {isScrolling ? 'gallery-scrolling' : ''}"
         style="will-change: scroll-position; contain: strict;"
     >
         <!-- Minimal, Quiet Top Title Row -->
-        <header class="mb-5 flex flex-wrap items-center justify-between gap-3 sm:mb-6">
+        <!-- svelte-ignore a11y-no-static-element-interactions -->
+        <header
+            on:mousedown={startDragAppWindow}
+            class="mb-5 flex flex-wrap items-center justify-between gap-3 sm:mb-6"
+        >
             <div class="flex min-w-0 items-baseline gap-2.5 sm:gap-3">
                 <h1
                     class="truncate text-[24px] font-semibold tracking-[-0.03em] leading-none sm:text-[28px]"
                     style="color: var(--text-primary);"
                 >
-                    {activeAlbumObj?.name || selectedCategory || $filters.selectedFolder || 'Photos'}
+                    {$activeClusterFilter?.title || activeSmartAlbum?.name || activeAlbumObj?.name || selectedCategory || $filters.selectedFolder || ($filters.selectedYear !== null ? ($filters.selectedMonth !== null ? `${new Date($filters.selectedYear, $filters.selectedMonth, 1).toLocaleString('en-US', { month: 'long' })} ${$filters.selectedYear}` : String($filters.selectedYear)) : 'Photos')}
                 </h1>
-                <span class="shrink-0 text-sm font-medium tabular-nums" style="color: var(--text-tertiary);">
-                    {visiblePhotos.length}
-                </span>
-                {#if hasActiveFilter}
-                    <button
-                        type="button"
-                        class="ml-1 shrink-0 text-xs font-medium hover:underline"
-                        style="color: var(--accent-text);"
-                        on:click={clearAllFilters}
-                    >
-                        Reset
-                    </button>
-                {/if}
+                    <span class="shrink-0 text-sm font-medium tabular-nums" style="color: var(--text-tertiary);">
+                        {visiblePhotos.length}{#if collapsedBurstCount > 0} · {collapsedBurstCount} stacked{/if}
+                    </span>
+                    {#if hasActiveFilter}
+                        <button
+                            type="button"
+                            class="ml-1 shrink-0 text-xs font-medium hover:underline"
+                            style="color: var(--accent-text);"
+                            on:click={clearAllFilters}
+                        >
+                            Reset
+                        </button>
+                    {/if}
             </div>
 
             <!-- Compact M3 Expressive Utility Cluster -->
             <div class="relative flex items-center gap-1.5 sm:gap-2">
-                <!-- Soft Tonal Search Pill (Desktop/Tablet) -->
-                <div class="relative hidden sm:flex items-center w-44 md:w-52 focus-within:w-60 transition-[width] duration-200">
+                <!-- Soft Tonal Search Pill (Desktop/Tablet — Offline Semantic + EXIF) -->
+                <div class="relative hidden sm:flex items-center w-48 md:w-56 focus-within:w-64 transition-[width] duration-200">
                     <Search
                         size={14}
                         class="pointer-events-none absolute left-3.5"
@@ -479,7 +604,7 @@
                     <input
                         type="text"
                         bind:value={$searchQuery}
-                        placeholder="Search"
+                        placeholder="Search scenes or EXIF…"
                         aria-label="Search photographs"
                         class="h-10 w-full rounded-full pl-9 pr-8 text-[13px] outline-none transition-colors"
                         style="background: var(--bg-surface); color: var(--text-primary);"
@@ -542,7 +667,7 @@
                     type="button"
                     aria-label="View and filter options"
                     aria-expanded={showPopover}
-                    class="flex h-9 w-9 items-center justify-center rounded-full transition-colors sm:h-10 sm:w-10"
+                    class="press-tactile flex h-9 w-9 items-center justify-center rounded-full sm:h-10 sm:w-10"
                     style="background: {showPopover || hasActiveFilter ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; color: {showPopover || hasActiveFilter ? 'var(--accent-text)' : 'var(--text-primary)'};"
                     title="Layout, Filters & Tools"
                     on:click|stopPropagation={() => (showPopover = !showPopover)}
@@ -554,7 +679,7 @@
                 <button
                     type="button"
                     aria-label="Toggle Light and Dark Theme"
-                    class="flex h-9 w-9 items-center justify-center rounded-full transition-colors sm:h-10 sm:w-10"
+                    class="press-tactile flex h-9 w-9 items-center justify-center rounded-full sm:h-10 sm:w-10"
                     style="background: var(--bg-surface); color: var(--text-primary);"
                     title={$appSettings.theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
                     on:click={toggleTheme}
@@ -570,7 +695,7 @@
                 <button
                     type="button"
                     aria-label="Open Studio Settings"
-                    class="flex h-9 w-9 items-center justify-center rounded-full transition-colors sm:h-10 sm:w-10"
+                    class="press-tactile flex h-9 w-9 items-center justify-center rounded-full sm:h-10 sm:w-10"
                     style="background: var(--bg-surface); color: var(--text-primary);"
                     title="Settings"
                     on:click={() => showSettings.set(true)}
@@ -582,7 +707,7 @@
                 {#if showPopover}
                     <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-noninteractive-element-interactions -->
                     <div
-                        class="absolute right-0 top-12 z-[150] max-h-[76vh] w-[min(20rem,calc(100vw-2rem))] overflow-y-auto rounded-3xl border p-4 shadow-2xl"
+                        class="popover-spring absolute right-0 top-12 z-[150] max-h-[76vh] w-[min(20rem,calc(100vw-2rem))] overflow-y-auto rounded-3xl border p-4 shadow-2xl"
                         style="background: var(--bg-elevated); border-color: var(--border-subtle); box-shadow: var(--shadow-lg);"
                         on:click|stopPropagation
                         role="dialog"
@@ -647,11 +772,21 @@
                             </div>
                         </div>
 
-                        <!-- Culling -->
-                        <div class="mb-4 border-t pt-3.5" style="border-color: var(--border-subtle);">
-                            <p class="mb-2 text-[11px] font-semibold tracking-wide" style="color: var(--text-tertiary);">
-                                Culling
-                            </p>
+                        <!-- Culling & Burst Auto-Stacking -->
+                        <div class="mb-4 border-t pt-3.5 space-y-2.5" style="border-color: var(--border-subtle);">
+                            <div class="flex items-center justify-between">
+                                <p class="text-[11px] font-semibold tracking-wide" style="color: var(--text-tertiary);">
+                                    Culling & Bursts
+                                </p>
+                                <button
+                                    type="button"
+                                    class="rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors"
+                                    style="background: {stackBursts ? 'var(--accent)' : 'var(--bg-surface)'}; color: {stackBursts ? 'var(--accent-on)' : 'var(--text-secondary)'};"
+                                    on:click={() => (stackBursts = !stackBursts)}
+                                >
+                                    {stackBursts ? 'Bursts Stacked' : 'Stack Bursts'}
+                                </button>
+                            </div>
                             <div class="grid grid-cols-4 gap-1">
                                 {#each CULL_FILTERS as cf (cf.id)}
                                     <button
@@ -661,6 +796,39 @@
                                         on:click={() => cullFilter.set(cf.id)}
                                     >
                                         {cf.label}
+                                    </button>
+                                {/each}
+                            </div>
+                        </div>
+
+                        <!-- Smart Albums -->
+                        <div class="mb-4 border-t pt-3.5" style="border-color: var(--border-subtle);">
+                            <div class="mb-2 flex items-center justify-between">
+                                <p class="text-[11px] font-semibold tracking-wide" style="color: var(--text-tertiary);">
+                                    Smart Albums
+                                </p>
+                                <button
+                                    type="button"
+                                    class="text-[11px] font-medium hover:underline"
+                                    style="color: var(--accent-text);"
+                                    on:click={() => {
+                                        showPopover = false;
+                                        showChronicleAtlas.set(true);
+                                    }}
+                                >
+                                    Atlas & Gear →
+                                </button>
+                            </div>
+                            <div class="flex flex-wrap gap-1.5">
+                                {#each allSmartAlbums as sa (sa.id)}
+                                    <button
+                                        type="button"
+                                        class="rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors"
+                                        style="background: {activeSmartAlbumId === sa.id ? 'var(--accent)' : 'var(--bg-surface)'}; color: {activeSmartAlbumId === sa.id ? 'var(--accent-on)' : 'var(--text-secondary)'};"
+                                        title={sa.description}
+                                        on:click={() => (activeSmartAlbumId = activeSmartAlbumId === sa.id ? null : sa.id)}
+                                    >
+                                        {sa.name}
                                     </button>
                                 {/each}
                             </div>
@@ -913,7 +1081,7 @@
                             >
                                 <button
                                     type="button"
-                                    class="block h-full w-full text-left focus-visible:outline-none"
+                                    class="tile-press block h-full w-full text-left focus-visible:outline-none"
                                     on:click={(e) => handleTileClick(e, photo)}
                                 >
                                     <GridImage
@@ -921,7 +1089,7 @@
                                         overrideSrc={$editedPreviewCache[photo.id] ?? null}
                                         alt={rec?.title || photo.filename}
                                         fallbackLabel={photo.filename}
-                                        imgClass="gallery-tile-img block h-full w-full object-cover transition-transform duration-200 ease-out group-hover:scale-[1.03]"
+                                        imgClass="gallery-tile-img block h-full w-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.032]"
                                     />
                                 </button>
 
@@ -931,6 +1099,21 @@
                                     >
                                         <Play size={10} fill="currentColor" /> Video
                                     </span>
+                                {/if}
+
+                                {#if stackBursts}
+                                    {@const bInfo = burstInfoByPhotoId.get(photo.id)}
+                                    {#if bInfo}
+                                        <button
+                                            type="button"
+                                            data-burst-stack-toggle={bInfo.stackId}
+                                            class="absolute left-3 bottom-3 z-10 flex items-center gap-1 rounded-full bg-black/80 px-2.5 py-1 font-mono-tech text-[10px] font-semibold text-white shadow hover:bg-black"
+                                            title={bInfo.expanded ? 'Collapse burst stack' : 'Expand burst stack'}
+                                            on:click|stopPropagation={() => toggleBurstStack(bInfo.stackId)}
+                                        >
+                                            <span>{bInfo.count} shots · {bInfo.expanded ? 'Collapse' : 'Expand'}</span>
+                                        </button>
+                                    {/if}
                                 {/if}
 
                                 <!-- Top-left Select Circle (zero backdrop-blur for 120fps WebKitGTK) -->
@@ -971,13 +1154,15 @@
                                     {/if}
                                     <button
                                         type="button"
-                                        class="flex h-8 w-8 items-center justify-center rounded-full bg-black/70 transition-transform hover:scale-105 hover:bg-black/85"
+                                        class="press-tactile flex h-8 w-8 items-center justify-center rounded-full bg-black/70 hover:scale-105 hover:bg-black/85"
                                         style="color: {photo.isFavorite ? '#FF5E7E' : '#FFFFFF'};"
                                         title="Favorite"
                                         aria-label="Toggle Favorite"
-                                        on:click|stopPropagation={() => toggleFavorite(photo.id)}
+                                        on:click|stopPropagation={() => triggerTileFavorite(photo.id)}
                                     >
-                                        <Heart size={13} fill={photo.isFavorite ? 'currentColor' : 'none'} />
+                                        <span class={heartPopPhotoId === photo.id ? 'heart-pop inline-flex' : 'inline-flex'}>
+                                            <Heart size={13} fill={photo.isFavorite ? 'currentColor' : 'none'} />
+                                        </span>
                                     </button>
                                 </div>
 
@@ -1016,7 +1201,7 @@
                     >
                         <button
                             type="button"
-                            class="block h-full w-full text-left focus-visible:outline-none"
+                            class="tile-press block h-full w-full text-left focus-visible:outline-none"
                             on:click={(e) => handleTileClick(e, photo)}
                         >
                             <GridImage
@@ -1024,7 +1209,7 @@
                                 overrideSrc={$editedPreviewCache[photo.id] ?? null}
                                 alt={rec?.title || photo.filename}
                                 fallbackLabel={photo.filename}
-                                imgClass="gallery-tile-img block h-full w-full object-cover transition-transform duration-200 ease-out group-hover:scale-[1.025]"
+                                imgClass="gallery-tile-img block h-full w-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.028]"
                             />
                         </button>
 
@@ -1032,6 +1217,21 @@
                             <span class="pointer-events-none absolute left-3 bottom-3 flex items-center gap-1 rounded-full bg-black/75 px-2.5 py-1 text-[10px] font-semibold text-white">
                                 <Play size={10} fill="currentColor" /> Video
                             </span>
+                        {/if}
+
+                        {#if stackBursts}
+                            {@const bInfo = burstInfoByPhotoId.get(photo.id)}
+                            {#if bInfo}
+                                <button
+                                    type="button"
+                                    data-burst-stack-toggle={bInfo.stackId}
+                                    class="absolute left-3 bottom-3 z-10 flex items-center gap-1 rounded-full bg-black/80 px-2.5 py-1 font-mono-tech text-[10px] font-semibold text-white shadow hover:bg-black"
+                                    title={bInfo.expanded ? 'Collapse burst stack' : 'Expand burst stack'}
+                                    on:click|stopPropagation={() => toggleBurstStack(bInfo.stackId)}
+                                >
+                                    <span>{bInfo.count} shots · {bInfo.expanded ? 'Collapse' : 'Expand'}</span>
+                                </button>
+                            {/if}
                         {/if}
 
                         <!-- Top-left Select Circle -->
@@ -1107,22 +1307,40 @@
                         {@const rec = getCuratedRecord(photo.id)}
                         {@const exif = formatPhotoExif(photo, rec)}
                         <article class="group flex flex-col" style="contain: layout style;">
-                            <button
-                                type="button"
+                            <div
                                 class="relative overflow-hidden rounded-[22px] p-6 text-left transition-transform duration-300 group-hover:-translate-y-0.5"
                                 style="background: var(--bg-elevated); box-shadow: var(--shadow-md);"
-                                on:click={() => dispatch('openDetail', photo)}
                             >
-                                <div class="aspect-[4/3] w-full overflow-hidden rounded-xl bg-black/5">
-                                    <GridImage
-                                        path={photo.path}
-                                        overrideSrc={$editedPreviewCache[photo.id] ?? null}
-                                        alt={rec?.title || photo.filename}
-                                        fallbackLabel={photo.filename}
-                                        imgClass="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
-                                    />
+                                <div class="relative aspect-[4/3] w-full overflow-hidden rounded-xl bg-black/5">
+                                    <button
+                                        type="button"
+                                        class="h-full w-full text-left"
+                                        on:click={() => dispatch('openDetail', photo)}
+                                    >
+                                        <GridImage
+                                            path={photo.path}
+                                            overrideSrc={$editedPreviewCache[photo.id] ?? null}
+                                            alt={rec?.title || photo.filename}
+                                            fallbackLabel={photo.filename}
+                                            imgClass="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
+                                        />
+                                    </button>
+                                    {#if stackBursts}
+                                        {@const bInfo = burstInfoByPhotoId.get(photo.id)}
+                                        {#if bInfo}
+                                            <button
+                                                type="button"
+                                                data-burst-stack-toggle={bInfo.stackId}
+                                                class="absolute left-3 bottom-3 z-10 flex items-center gap-1 rounded-full bg-black/80 px-2.5 py-1 font-mono-tech text-[10px] font-semibold text-white shadow hover:bg-black"
+                                                title={bInfo.expanded ? 'Collapse burst stack' : 'Expand burst stack'}
+                                                on:click|stopPropagation={() => toggleBurstStack(bInfo.stackId)}
+                                            >
+                                                <span>{bInfo.count} shots · {bInfo.expanded ? 'Collapse' : 'Expand'}</span>
+                                            </button>
+                                        {/if}
+                                    {/if}
                                 </div>
-                            </button>
+                            </div>
 
                             <div class="mt-3.5 flex items-baseline justify-between gap-4 px-2">
                                 <div class="min-w-0">
@@ -1174,18 +1392,34 @@
                                     <span>{String(idx + 1).padStart(2, '0')}A</span>
                                     <span class="text-white/45">{rec?.filmStock || photo.source || 'RAW'}</span>
                                 </div>
-                                <button
-                                    type="button"
-                                    class="aspect-[3/2] overflow-hidden rounded-xl border border-white/10 bg-black transition-colors group-hover:border-[#7EB2FF]/70"
-                                    on:click={() => dispatch('openDetail', photo)}
-                                >
-                                    <GridImage
-                                        path={photo.path}
-                                        overrideSrc={$editedPreviewCache[photo.id] ?? null}
-                                        alt={rec?.title || photo.filename}
-                                        fallbackLabel={photo.filename}
-                                    />
-                                </button>
+                                <div class="relative aspect-[3/2] overflow-hidden rounded-xl border border-white/10 bg-black transition-colors group-hover:border-[#7EB2FF]/70">
+                                    <button
+                                        type="button"
+                                        class="h-full w-full"
+                                        on:click={() => dispatch('openDetail', photo)}
+                                    >
+                                        <GridImage
+                                            path={photo.path}
+                                            overrideSrc={$editedPreviewCache[photo.id] ?? null}
+                                            alt={rec?.title || photo.filename}
+                                            fallbackLabel={photo.filename}
+                                        />
+                                    </button>
+                                    {#if stackBursts}
+                                        {@const bInfo = burstInfoByPhotoId.get(photo.id)}
+                                        {#if bInfo}
+                                            <button
+                                                type="button"
+                                                data-burst-stack-toggle={bInfo.stackId}
+                                                class="absolute left-2 bottom-2 z-10 flex items-center gap-1 rounded-full bg-black/85 px-2 py-0.5 font-mono-tech text-[9.5px] font-semibold text-white shadow hover:bg-black"
+                                                title={bInfo.expanded ? 'Collapse burst stack' : 'Expand burst stack'}
+                                                on:click|stopPropagation={() => toggleBurstStack(bInfo.stackId)}
+                                            >
+                                                <span>{bInfo.count} · {bInfo.expanded ? 'Collapse' : 'Expand'}</span>
+                                            </button>
+                                        {/if}
+                                    {/if}
+                                </div>
                                 <div class="mt-2 flex items-center justify-between text-[11px] text-white/75">
                                     <span class="truncate">{rec?.title || photo.filename}</span>
                                     <button

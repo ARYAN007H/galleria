@@ -13,20 +13,64 @@
         type Photo,
     } from '../lib/store';
     import { getCuratedRecord } from '../lib/tauriMock';
-    import { X, Star, Flag, Slash, SlidersHorizontal, Frame } from 'lucide-svelte';
+    import { formatPhotoExif } from '../lib/virtualGrid';
+    import { X, Star, Flag, Slash, SlidersHorizontal, Frame, ZoomIn, ZoomOut } from 'lucide-svelte';
 
     const dispatch = createEventDispatcher<{
         develop: Photo;
         frame: Photo;
     }>();
 
+    let syncedZoom = 1;
+    let panX = 0;
+    let panY = 0;
+    let draggingPan = false;
+    let panStart = { x: 0, y: 0, px: 0, py: 0 };
+
     $: comparedPhotos = $surveyPhotoIds
         .map((id) => $photos.find((p) => p.id === id))
         .filter((p): p is Photo => Boolean(p))
         .slice(0, 4);
 
+    function toggleSyncedZoom() {
+        if (syncedZoom > 1.05) {
+            syncedZoom = 1;
+            panX = 0;
+            panY = 0;
+        } else {
+            syncedZoom = 2.2;
+        }
+    }
+
+    function startSyncedPan(e: PointerEvent) {
+        if (syncedZoom <= 1.05) return;
+        draggingPan = true;
+        panStart = { x: e.clientX, y: e.clientY, px: panX, py: panY };
+    }
+
+    function moveSyncedPan(e: PointerEvent) {
+        if (!draggingPan) return;
+        const limit = Math.max(0, ((syncedZoom - 1) / (2 * syncedZoom)) * 100);
+        panX = Math.max(-limit, Math.min(limit, panStart.px + (e.clientX - panStart.x) * 0.14));
+        panY = Math.max(-limit, Math.min(limit, panStart.py + (e.clientY - panStart.y) * 0.14));
+    }
+
+    function endSyncedPan() {
+        draggingPan = false;
+    }
+
     function close() {
+        syncedZoom = 1;
+        panX = 0;
+        panY = 0;
         showSurveyCompare.set(false);
+    }
+
+    function handleKeydown(e: KeyboardEvent) {
+        if ($showSurveyCompare && e.key === 'Escape') {
+            e.preventDefault();
+            close();
+        }
     }
 
     function removeFromSurvey(id: number) {
@@ -37,6 +81,8 @@
         return $editedPreviewCache[p.id] || convertFileSource(p.path);
     }
 </script>
+
+<svelte:window on:pointermove={moveSyncedPan} on:pointerup={endSyncedPan} on:keydown={handleKeydown} />
 
 {#if $showSurveyCompare}
     <div
@@ -55,18 +101,32 @@
                     Survey Compare
                 </h2>
                 <span class="font-mono-tech text-xs" style="color: var(--text-tertiary);">
-                    {comparedPhotos.length} frames · Side-by-Side Culling
+                    {comparedPhotos.length} frames · Synced Culling Loupe
                 </span>
             </div>
-            <button
-                type="button"
-                class="flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors hover:opacity-90"
-                style="border-color: var(--border-default); color: var(--text-primary);"
-                on:click={close}
-            >
-                <X size={14} />
-                Done
-            </button>
+            <div class="flex items-center gap-2">
+                <button
+                    type="button"
+                    class="flex items-center gap-1.5 rounded-lg border px-3 py-1.5 font-mono-tech text-xs font-medium whitespace-nowrap transition-colors"
+                    style="background: {syncedZoom > 1.05 ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; border-color: {syncedZoom > 1.05 ? 'var(--accent)' : 'var(--border-default)'}; color: var(--text-primary);"
+                    on:click={toggleSyncedZoom}
+                >
+                    {#if syncedZoom > 1.05}
+                        <ZoomOut size={13} /> Synced 220%
+                    {:else}
+                        <ZoomIn size={13} /> Synced 1:1 Loupe
+                    {/if}
+                </button>
+                <button
+                    type="button"
+                    class="flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors hover:opacity-90"
+                    style="border-color: var(--border-default); color: var(--text-primary);"
+                    on:click={close}
+                >
+                    <X size={14} />
+                    Done
+                </button>
+            </div>
         </header>
 
         <div
@@ -75,17 +135,26 @@
         >
             {#each comparedPhotos as photo (photo.id)}
                 {@const rec = getCuratedRecord(photo.id)}
+                {@const exif = formatPhotoExif(photo, rec)}
                 {@const rating = $photoRatings[photo.id] ?? 0}
                 {@const flag = $photoFlags[photo.id] ?? 'none'}
                 <div
                     class="flex flex-col overflow-hidden rounded-xl border"
                     style="background: var(--bg-elevated); border-color: {flag === 'pick' ? 'var(--accent)' : 'var(--border-subtle)'};"
                 >
-                    <div class="relative flex flex-1 items-center justify-center overflow-hidden bg-black/40 p-3">
+                    <!-- svelte-ignore a11y-no-static-element-interactions -->
+                    <div
+                        class="relative flex flex-1 items-center justify-center overflow-hidden bg-black/40 p-3"
+                        style="cursor: {syncedZoom > 1.05 ? (draggingPan ? 'grabbing' : 'grab') : 'zoom-in'};"
+                        on:pointerdown={startSyncedPan}
+                        on:dblclick={toggleSyncedZoom}
+                    >
                         <img
                             src={getSrc(photo)}
                             alt={rec?.title || photo.filename}
-                            class="max-h-[58vh] max-w-full rounded object-contain"
+                            draggable="false"
+                            class="max-h-[58vh] max-w-full rounded object-contain transition-transform duration-150 ease-out"
+                            style="transform: scale({syncedZoom}) translate({panX}%, {panY}%);"
                         />
                         {#if comparedPhotos.length > 2}
                             <button
@@ -108,7 +177,7 @@
                                 {rec?.title || photo.filename}
                             </p>
                             <p class="font-mono-tech mt-0.5 truncate text-[11px]" style="color: var(--text-secondary);">
-                                {rec ? `${rec.camera} · ${rec.focalLength} · ${rec.aperture} · ${rec.shutterSpeed} · ISO ${rec.iso}` : `${photo.width}×${photo.height}`}
+                                {exif.subtitle || (photo.width && photo.height ? `${photo.width}×${photo.height}` : photo.filename)}
                             </p>
                         </div>
 

@@ -12,6 +12,7 @@ import {
     sampleMaskGrid,
     type SpatialMaskGrid,
 } from './bokehAndMasks';
+import { applyCubeLutRgba, resolveCubeLutById } from './cubeLut';
 
 export interface ContentMaskMaps {
     subject?: SpatialMaskGrid;
@@ -623,6 +624,17 @@ export function renderBrowserDevelop(
             data[idx + 3] = 255;
         }
     }
+
+    // 6. Optional 3D .cube LUT (trilinear interpolation)
+    if (adj.lutId) {
+        const cubeLut = resolveCubeLutById(adj.lutId);
+        if (cubeLut) {
+            applyCubeLutRgba(data, cubeLut, (adj.lutStrength ?? 100) / 100);
+        }
+    }
+
+    // Note: Print Lab Soft Proofing & Gamut Warning are strictly display-only overlays
+    // applied onto the preview canvas copy in PhotoEditor so they never bake into exports or saves.
 
     return { rgba: data, width: outW, height: outH };
 }

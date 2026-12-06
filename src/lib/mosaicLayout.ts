@@ -235,9 +235,9 @@ function dpJustifiedLayout<T extends PhotoLike>(
         prefixAR[i + 1] = prefixAR[i] + aspects[i];
     }
 
-    const minH = targetH * 0.5;
+    const minH = targetH * 0.68;
     const maxH = targetH * 2.5;
-    const MAX_PHOTOS_PER_ROW = 16;
+    const MAX_PHOTOS_PER_ROW = Math.max(4, Math.min(8, Math.round(containerWidth / 210)));
 
     for (let j = 1; j <= n; j++) {
         // Try possible row starts i for row ending at j (bounded for O(N) performance on 10k+ libraries)
@@ -252,7 +252,9 @@ function dpJustifiedLayout<T extends PhotoLike>(
             if (rowH > maxH) continue;
 
             const deviation = rowH - targetH;
-            const rowCost = deviation * deviation;
+            // Prefer generous gallery rows over cramped tiny strips
+            const weightedDev = rowH < targetH ? deviation * 1.7 : deviation;
+            const rowCost = weightedDev * weightedDev;
             const totalCost = cost[i] + rowCost;
 
             if (totalCost < cost[j]) {

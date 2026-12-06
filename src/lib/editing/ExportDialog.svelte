@@ -1,7 +1,9 @@
 <script lang="ts">
     import { createEventDispatcher } from 'svelte';
     import type { ExportImageOptions } from './imageProcessor';
-    import { X, Download, Frame, FileCode2, SplitSquareHorizontal, Film } from 'lucide-svelte';
+    import { COLOR_SPACE_LABELS, type ExportColorSpace } from './exportFormats';
+    import { isTauriEnvironment } from '../tauriMock';
+    import { X, Download, Frame, FileCode2, SplitSquareHorizontal, Film, Layers } from 'lucide-svelte';
 
     export let photoFilename = 'photograph.jpg';
     export let exporting = false;
@@ -11,6 +13,7 @@
     const dispatch = createEventDispatcher<{
         close: void;
         export: ExportImageOptions;
+        queueExport: ExportImageOptions;
         exportXmp: void;
         sendToAtelier: void;
         exportBeforeAfterCard: void;
@@ -22,23 +25,41 @@
     let maxLongEdge = 0; // 0 = original resolution
     let bitDepth: 8 | 16 = 8;
     let hdr = hdrEnabled;
+    let colorSpace: ExportColorSpace = 'display-p3';
+    let writeXmp = false;
 
     const FORMATS: Array<{ id: ExportImageOptions['format']; label: string; desc: string }> = [
         { id: 'jpeg', label: 'JPEG', desc: 'Universal web & print' },
-        { id: 'png', label: 'PNG', desc: 'Lossless 8/16-bit' },
+        { id: 'png', label: 'PNG', desc: 'Lossless 8-bit' },
         { id: 'webp', label: 'WebP', desc: 'Compact high fidelity' },
         { id: 'tiff', label: 'TIFF', desc: 'Archival 16-bit master' },
         { id: 'avif', label: 'AVIF', desc: 'Next-gen HDR color' },
     ];
 
-    function handleExport() {
-        dispatch('export', {
+    const COLOR_SPACES: ExportColorSpace[] = ['srgb', 'display-p3', 'adobe-rgb'];
+
+    $: if (format !== 'tiff' && bitDepth !== 8) {
+        bitDepth = 8;
+    }
+
+    function buildOptions(): ExportImageOptions {
+        return {
             format,
             quality,
             maxLongEdge,
-            bitDepth: format === 'tiff' || format === 'png' || format === 'avif' ? bitDepth : 8,
+            bitDepth: format === 'tiff' ? bitDepth : 8,
             hdr,
-        });
+            colorSpace,
+            writeXmp,
+        };
+    }
+
+    function handleExport() {
+        dispatch('export', buildOptions());
+    }
+
+    function handleQueueExport() {
+        dispatch('queueExport', buildOptions());
     }
 </script>
 
@@ -61,7 +82,7 @@
                     Export Master
                 </h2>
                 <p class="font-mono-tech truncate text-[11px]" style="color: var(--text-tertiary);">
-                    {photoFilename} · LightCraft v0.21
+                    {photoFilename} · Color-Managed Pipeline
                 </p>
             </div>
             <button
@@ -75,7 +96,7 @@
             </button>
         </header>
 
-        <div class="space-y-4 p-5">
+        <div class="space-y-3.5 p-5 max-h-[72vh] overflow-y-auto">
             <!-- Format Selector -->
             <div>
                 <span class="font-mono-tech mb-2 block text-[10px] uppercase tracking-[0.12em]" style="color: var(--text-tertiary);">
@@ -85,9 +106,13 @@
                     {#each FORMATS as f (f.id)}
                         <button
                             type="button"
+                            data-export-format={f.id}
                             class="rounded-xl border py-2 text-center font-mono-tech text-[11px] font-semibold transition-colors"
                             style="background: {format === f.id ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; border-color: {format === f.id ? 'var(--accent)' : 'var(--border-subtle)'}; color: {format === f.id ? 'var(--accent-text)' : 'var(--text-secondary)'};"
-                            on:click={() => (format = f.id)}
+                            on:click={() => {
+                                format = f.id;
+                                bitDepth = f.id === 'tiff' ? 16 : 8;
+                            }}
                         >
                             {f.label}
                         </button>
@@ -95,13 +120,41 @@
                 </div>
             </div>
 
-            {#if format === 'jpeg' || format === 'webp' || format === 'avif'}
+            <!-- Color Space Selector -->
+            <div>
+                <span class="font-mono-tech mb-1.5 block text-[10px] uppercase tracking-[0.12em]" style="color: var(--text-tertiary);">
+                    Color Space Profile
+                </span>
+                <div class="grid grid-cols-3 gap-1.5">
+                    {#each COLOR_SPACES as cs (cs)}
+                        <button
+                            type="button"
+                            class="rounded-xl border px-2 py-1.5 text-left transition-colors"
+                            style="background: {colorSpace === cs ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; border-color: {colorSpace === cs ? 'var(--accent)' : 'var(--border-subtle)'}; color: var(--text-primary);"
+                            on:click={() => (colorSpace = cs)}
+                        >
+                            <div class="font-mono-tech text-[11px] font-semibold">
+                                {cs === 'srgb' ? 'sRGB' : cs === 'display-p3' ? 'Display P3' : 'Adobe RGB'}
+                            </div>
+                            <div class="truncate text-[9.5px]" style="color: var(--text-tertiary);">
+                                {COLOR_SPACE_LABELS[cs].gamut}
+                            </div>
+                        </button>
+                    {/each}
+                </div>
+            </div>
+
+            {#if format === 'jpeg' || format === 'avif' || (format === 'webp' && !isTauriEnvironment())}
                 <div>
                     <div class="mb-1 flex items-center justify-between text-xs">
                         <span style="color: var(--text-secondary);">Compression Quality</span>
-                        <span class="font-mono-tech" style="color: var(--text-primary);">{quality}%</span>
+                        <span class="font-mono-tech tabular-nums" style="color: var(--text-primary);">{quality}%</span>
                     </div>
                     <input type="range" min="60" max="100" bind:value={quality} class="studio-range" />
+                </div>
+            {:else if format === 'webp' && isTauriEnvironment()}
+                <div class="rounded-xl border px-3 py-2 text-[11px]" style="background: var(--bg-surface); border-color: var(--border-subtle); color: var(--text-secondary);">
+                    Desktop WebP exports use lossless compression to preserve full tonal fidelity.
                 </div>
             {/if}
 
@@ -114,6 +167,8 @@
                     <div class="grid grid-cols-2 gap-1">
                         <button
                             type="button"
+                            data-bit-depth="8"
+                            aria-pressed={bitDepth === 8}
                             class="rounded-xl border py-1.5 font-mono-tech text-xs"
                             style="background: {bitDepth === 8 ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; border-color: {bitDepth === 8 ? 'var(--accent)' : 'var(--border-subtle)'}; color: var(--text-primary);"
                             on:click={() => (bitDepth = 8)}
@@ -122,9 +177,15 @@
                         </button>
                         <button
                             type="button"
-                            class="rounded-xl border py-1.5 font-mono-tech text-xs"
-                            style="background: {bitDepth === 16 ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; border-color: {bitDepth === 16 ? 'var(--accent)' : 'var(--border-subtle)'}; color: var(--text-primary);"
-                            on:click={() => (bitDepth = 16)}
+                            data-bit-depth="16"
+                            aria-pressed={bitDepth === 16}
+                            disabled={format !== 'tiff'}
+                            title={format === 'tiff' ? '16-bit uncompressed archival RGB TIFF' : '16-bit depth is available for archival TIFF exports'}
+                            class="rounded-xl border py-1.5 font-mono-tech text-xs disabled:opacity-40"
+                            style="background: {bitDepth === 16 && format === 'tiff' ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; border-color: {bitDepth === 16 && format === 'tiff' ? 'var(--accent)' : 'var(--border-subtle)'}; color: var(--text-primary);"
+                            on:click={() => {
+                                if (format === 'tiff') bitDepth = 16;
+                            }}
                         >
                             16-bit
                         </button>
@@ -148,18 +209,28 @@
                 </div>
             </div>
 
-            <div class="flex items-center justify-between rounded-2xl border px-3.5 py-2.5" style="background: var(--bg-surface); border-color: var(--border-subtle);">
-                <div>
-                    <div class="text-xs font-medium" style="color: var(--text-primary);">HDR Gain Map Output</div>
-                    <div class="text-[10.5px]" style="color: var(--text-tertiary);">Preserve extended highlight headroom</div>
-                </div>
+            <div class="grid grid-cols-2 gap-2">
                 <button
                     type="button"
-                    class="rounded-full border px-3 py-1 font-mono-tech text-[10px] font-semibold"
-                    style="background: {hdr ? 'var(--accent)' : 'transparent'}; border-color: {hdr ? 'var(--accent)' : 'var(--border-default)'}; color: {hdr ? 'var(--accent-on)' : 'var(--text-secondary)'};"
+                    class="flex items-center justify-between rounded-2xl border px-3 py-2 text-left"
+                    style="background: var(--bg-surface); border-color: {hdr ? 'var(--accent)' : 'var(--border-subtle)'};"
                     on:click={() => (hdr = !hdr)}
                 >
-                    {hdr ? 'HDR ON' : 'SDR'}
+                    <span class="text-xs font-medium" style="color: var(--text-primary);">HDR Gain Map</span>
+                    <span class="font-mono-tech text-[10px] font-semibold" style="color: {hdr ? 'var(--accent-text)' : 'var(--text-tertiary)'};">
+                        {hdr ? 'ON' : 'SDR'}
+                    </span>
+                </button>
+                <button
+                    type="button"
+                    class="flex items-center justify-between rounded-2xl border px-3 py-2 text-left"
+                    style="background: var(--bg-surface); border-color: {writeXmp ? 'var(--accent)' : 'var(--border-subtle)'};"
+                    on:click={() => (writeXmp = !writeXmp)}
+                >
+                    <span class="text-xs font-medium" style="color: var(--text-primary);">Write .xmp</span>
+                    <span class="font-mono-tech text-[10px] font-semibold" style="color: {writeXmp ? 'var(--accent-text)' : 'var(--text-tertiary)'};">
+                        {writeXmp ? 'ON' : 'OFF'}
+                    </span>
                 </button>
             </div>
 
@@ -199,10 +270,10 @@
             class="flex flex-wrap items-center justify-between gap-2 border-t px-5 py-3.5"
             style="border-color: var(--border-subtle);"
         >
-            <div class="flex items-center gap-2">
+            <div class="flex items-center gap-1.5">
                 <button
                     type="button"
-                    class="flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs"
+                    class="flex items-center gap-1 rounded-full border px-2.5 py-1.5 text-xs whitespace-nowrap"
                     style="border-color: var(--border-default); color: var(--text-secondary);"
                     title="Export non-destructive XMP sidecar"
                     on:click={() => dispatch('exportXmp')}
@@ -212,12 +283,22 @@
                 </button>
                 <button
                     type="button"
-                    class="flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs"
+                    class="flex items-center gap-1 rounded-full border px-2.5 py-1.5 text-xs whitespace-nowrap"
                     style="border-color: var(--border-default); color: var(--text-primary);"
                     on:click={() => dispatch('sendToAtelier')}
                 >
                     <Frame size={13} />
-                    Frame Print
+                    Frame
+                </button>
+                <button
+                    type="button"
+                    class="flex items-center gap-1 rounded-full border px-2.5 py-1.5 text-xs whitespace-nowrap"
+                    style="border-color: var(--border-default); color: var(--text-primary);"
+                    title="Enqueue in background batch exporter"
+                    on:click={handleQueueExport}
+                >
+                    <Layers size={13} />
+                    Queue
                 </button>
             </div>
 
@@ -229,7 +310,7 @@
                 on:click={handleExport}
             >
                 <Download size={13} />
-                {exporting ? 'Exporting…' : `Export ${format.toUpperCase()}`}
+                {exporting ? 'Exporting…' : `Export ${format === 'tiff' ? '16-bit TIFF' : format.toUpperCase()}`}
             </button>
         </footer>
     </div>

@@ -10,6 +10,14 @@
         android:maxSdkVersion="32" />
     <!-- Access original GPS/EXIF location tags when viewing EXIF metadata -->
     <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
+    <!-- Optional Camera permission for scanning Desktop Darkroom QR Recipe Cards -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature
+        android:name="android.hardware.camera.any"
+        android:required="false" />
+    <!-- Optional user-initiated downloads for on-device ONNX models & GitHub Releases auto-updater -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:name=".GalleriaApplication"
@@ -49,6 +57,24 @@
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="image/*" />
+            </intent-filter>
+
+            <!-- Deep link so scanning a Desktop Recipe Card or LAN Sync QR opens directly -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="recipe"
+                    android:scheme="galleria" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="v1"
+                    android:scheme="galleria-sync" />
             </intent-filter>
         </activity>
 

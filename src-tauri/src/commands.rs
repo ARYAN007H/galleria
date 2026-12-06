@@ -1435,3 +1435,59 @@ pub async fn run_phash_indexing(state: State<'_, AppState>) -> Result<u64, Strin
     }
     Ok(n)
 }
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowChromeInfo {
+    pub os: String,
+    pub is_tiling_wm: bool,
+    pub desktop_env: String,
+    pub prefer_window_controls: bool,
+}
+
+#[tauri::command]
+pub fn get_window_chrome_info() -> WindowChromeInfo {
+    let os = std::env::consts::OS.to_string();
+    let desktop_env = std::env::var("XDG_CURRENT_DESKTOP")
+        .or_else(|_| std::env::var("DESKTOP_SESSION"))
+        .unwrap_or_default();
+
+    let is_tiling_wm = if os == "linux" {
+        let lower = desktop_env.to_lowercase();
+        let has_tiling_env = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").is_ok()
+            || std::env::var("SWAYSOCK").is_ok()
+            || std::env::var("I3SOCK").is_ok()
+            || std::env::var("NIRI_SOCKET").is_ok();
+        let tiling_names = [
+            "hyprland",
+            "sway",
+            "i3",
+            "bspwm",
+            "river",
+            "niri",
+            "dwm",
+            "qtile",
+            "awesome",
+            "xmonad",
+            "herbstluftwm",
+            "leftwm",
+        ];
+        has_tiling_env || tiling_names.iter().any(|name| lower.contains(name))
+    } else {
+        false
+    };
+
+    let prefer_window_controls = match os.as_str() {
+        "windows" | "macos" => true,
+        "linux" => !is_tiling_wm,
+        _ => false,
+    };
+
+    WindowChromeInfo {
+        os,
+        is_tiling_wm,
+        desktop_env,
+        prefer_window_controls,
+    }
+}
+

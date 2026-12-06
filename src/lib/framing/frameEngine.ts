@@ -209,12 +209,15 @@ export function computeFrameLayout(
     srcH: number,
     recipe: FrameRecipe,
     targetLongEdge = 1600,
+    customAspectRatio?: number,
 ): FrameLayoutBox {
     const safeW = Math.max(1, srcW);
     const safeH = Math.max(1, srcH);
     const srcRatio = safeW / safeH;
+    const hasCustomRatio =
+        typeof customAspectRatio === 'number' && Number.isFinite(customAspectRatio) && customAspectRatio > 0.1;
 
-    if (recipe.template === 'none' && recipe.aspect === 'original') {
+    if (recipe.template === 'none' && recipe.aspect === 'original' && !hasCustomRatio) {
         const scale = targetLongEdge / Math.max(safeW, safeH);
         const canvasW = Math.round(safeW * scale);
         const canvasH = Math.round(safeH * scale);
@@ -244,7 +247,7 @@ export function computeFrameLayout(
     let canvasW: number;
     let canvasH: number;
 
-    if (recipe.aspect === 'original') {
+    if (recipe.aspect === 'original' && !hasCustomRatio) {
         // Wrap around the photo's natural aspect ratio
         const innerW = srcRatio >= 1 ? targetLongEdge * (1 - borderFrac * 2) : targetLongEdge * (1 - borderFrac * 2 - chinFrac) * srcRatio;
         const innerH = innerW / srcRatio;
@@ -264,7 +267,9 @@ export function computeFrameLayout(
         };
     }
 
-    const targetRatio = aspectMap[recipe.aspect];
+    const targetRatio = hasCustomRatio
+        ? (customAspectRatio as number)
+        : aspectMap[recipe.aspect as Exclude<FrameAspectPreset, 'original'>];
     if (targetRatio >= 1) {
         canvasW = targetLongEdge;
         canvasH = Math.round(targetLongEdge / targetRatio);
@@ -364,10 +369,11 @@ export function renderFramedCanvas(
     exif: FrameExifMeta,
     targetLongEdge = 1600,
     loadedLogos?: Record<string, HTMLImageElement>,
+    customAspectRatio?: number,
 ): FrameLayoutBox {
     const srcW = source instanceof HTMLImageElement ? source.naturalWidth : source.width;
     const srcH = source instanceof HTMLImageElement ? source.naturalHeight : source.height;
-    const box = computeFrameLayout(srcW, srcH, recipe, targetLongEdge);
+    const box = computeFrameLayout(srcW, srcH, recipe, targetLongEdge, customAspectRatio);
 
     canvas.width = box.canvasW;
     canvas.height = box.canvasH;

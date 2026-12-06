@@ -1146,72 +1146,112 @@ object KotlinFallbackDevelopEngine {
 
         val small = IntArray(bw * bh)
         val smallSpec = FloatArray(bw * bh)
+        val smallDefocus = FloatArray(bw * bh)
         val bokehBoost = (lb.bokehBoost / 100f).coerceIn(0f, 1f)
+        val fx = lb.focusX.coerceIn(0f, 1f)
+        val fy = lb.focusY.coerceIn(0f, 1f)
+        val focusRad = (0.10f + (lb.focalRange / 100f) * 0.42f).coerceIn(0.08f, 0.75f)
+        val focusSal = if (lb.aiFocus && subjectMap != null) sampleMaskGrid(subjectMap, fx, fy) else 0.5f
+
+        fun computeDefocus(nx: Float, ny: Float): Float {
+            val spatialDist = hypot(nx - fx, ny - fy)
+            val dist = if (lb.aiFocus && subjectMap != null) {
+                val sal = sampleMaskGrid(subjectMap, nx, ny)
+                val bgSignal = (1f - sal).coerceIn(0f, 1f)
+                val salDiff = abs(sal - focusSal)
+                val depthTerm = if (focusSal >= 0.45f) {
+                    (bgSignal * 0.76f + salDiff * 0.24f)
+                } else {
+                    (salDiff * 0.80f + spatialDist * 0.20f)
+                }
+                depthTerm * 0.82f + spatialDist * 0.26f
+            } else {
+                spatialDist
+            }
+            val t = ((dist - focusRad * 0.44f) / (focusRad * 0.88f)).coerceIn(0f, 1f)
+            return t * t * (3f - 2f * t)
+        }
+
         for (sy in 0 until bh) {
+            val ny = sy.toFloat() / max(bh - 1, 1)
             val srcY = ((sy.toFloat() / bh) * h).toInt().coerceIn(0, h - 1)
             val srcRow = srcY * w
             val dstRow = sy * bw
             for (sx in 0 until bw) {
+                val nx = sx.toFloat() / max(bw - 1, 1)
                 val srcX = ((sx.toFloat() / bw) * w).toInt().coerceIn(0, w - 1)
                 val c = pixels[srcRow + srcX]
-                small[dstRow + sx] = c
+                val idx = dstRow + sx
+                small[idx] = c
+                smallDefocus[idx] = computeDefocus(nx, ny)
                 if (bokehBoost > 0.01f) {
                     val r = ((c shr 16) and 0xFF) / 255f
                     val g = ((c shr 8) and 0xFF) / 255f
                     val b = (c and 0xFF) / 255f
                     val l = 0.2126f * r + 0.7152f * g + 0.0722f * b
-                    smallSpec[dstRow + sx] = if (l > 0.68f) {
+                    smallSpec[idx] = if (l > 0.68f) {
                         val hi = (l - 0.68f) / 0.32f
                         1f + hi * hi * bokehBoost * 4.6f
                     } else {
                         1f
                     }
                 } else {
-                    smallSpec[dstRow + sx] = 1f
+                    smallSpec[idx] = 1f
                 }
             }
         }
 
         val maxCap = if (draft) 8 else 13
-        val maxRadius = (((lb.amount / 100f) * min(bw, bh) * 0.042f).roundToInt())
+        val maxRadius = (((lb.amount / 100f) * min(bw, bh) * 0.044f).roundToInt())
             .coerceIn(2, min(maxCap, min(bw, bh) / 3).coerceAtLeast(2))
+        val nearRadius = (maxRadius * 0.46f).roundToInt().coerceAtLeast(2)
         val stride = if (draft) (if (maxRadius > 5) 2 else 1) else (if (maxRadius > 7) 2 else 1)
-        val kernel = buildBokehKernel(lb.bokehShape, maxRadius, stride)
-        val blurred = IntArray(bw * bh)
+        val kernelFar = buildBokehKernel(lb.bokehShape, maxRadius, stride)
+        val kernelNear = buildBokehKernel(lb.bokehShape, nearRadius, 1)
+        val blurredNear = IntArray(bw * bh)
+        val blurredFar = IntArray(bw * bh)
 
-        // Direct 2D aperture kernel convolution so circle / bubble / pentagon / ring / catseye
-        // each render a distinct, physically plausible optical point-spread function.
-        for (by in 0 until bh) {
-            val dstRow = by * bw
-            for (bx in 0 until bw) {
-                var accR = 0f
-                var accG = 0f
-                var accB = 0f
-                var accW = 0f
-                for (tap in kernel) {
-                    val sx = (bx + tap.dx).coerceIn(0, bw - 1)
-                    val sy = (by + tap.dy).coerceIn(0, bh - 1)
-                    val sIdx = sy * bw + sx
-                    val c = small[sIdx]
-                    val wt = tap.weight * smallSpec[sIdx]
-                    accR += ((c shr 16) and 0xFF) * wt
-                    accG += ((c shr 8) and 0xFF) * wt
-                    accB += (c and 0xFF) * wt
-                    accW += wt
+        // Occlusion-weighted aperture kernel convolution: sharp foreground taps are suppressed
+        // when blurring background pixels so subjects never bleed halos into the bokeh.
+        fun convolveOcclusionAware(kernel: List<BokehTap>, out: IntArray) {
+            for (by in 0 until bh) {
+                val dstRow = by * bw
+                for (bx in 0 until bw) {
+                    val cIdx = dstRow + bx
+                    val centerDefocus = smallDefocus[cIdx]
+                    if (centerDefocus < 0.015f) {
+                        out[cIdx] = small[cIdx]
+                        continue
+                    }
+                    var accR = 0f
+                    var accG = 0f
+                    var accB = 0f
+                    var accW = 0f
+                    for (tap in kernel) {
+                        val sx = (bx + tap.dx).coerceIn(0, bw - 1)
+                        val sy = (by + tap.dy).coerceIn(0, bh - 1)
+                        val sIdx = sy * bw + sx
+                        val tapDefocus = smallDefocus[sIdx]
+                        val bgOcclusion = 0.04f + 0.96f * tapDefocus
+                        val c = small[sIdx]
+                        val wt = tap.weight * bgOcclusion * smallSpec[sIdx]
+                        accR += ((c shr 16) and 0xFF) * wt
+                        accG += ((c shr 8) and 0xFF) * wt
+                        accB += (c and 0xFF) * wt
+                        accW += wt
+                    }
+                    val inv = 1f / accW.coerceAtLeast(1e-4f)
+                    out[cIdx] = (0xFF shl 24) or
+                        ((accR * inv).roundToInt().coerceIn(0, 255) shl 16) or
+                        ((accG * inv).roundToInt().coerceIn(0, 255) shl 8) or
+                        (accB * inv).roundToInt().coerceIn(0, 255)
                 }
-                val inv = 1f / accW.coerceAtLeast(1e-4f)
-                blurred[dstRow + bx] = (0xFF shl 24) or
-                    ((accR * inv).roundToInt().coerceIn(0, 255) shl 16) or
-                    ((accG * inv).roundToInt().coerceIn(0, 255) shl 8) or
-                    (accB * inv).roundToInt().coerceIn(0, 255)
             }
         }
 
-        // Bilinear depth blend around focus point (focusX, focusY) with saliency-aware Auto Focus
-        val fx = lb.focusX.coerceIn(0f, 1f)
-        val fy = lb.focusY.coerceIn(0f, 1f)
-        val focusRad = (0.10f + (lb.focalRange / 100f) * 0.42f).coerceIn(0.08f, 0.75f)
-        val focusSal = if (lb.aiFocus && subjectMap != null) sampleMaskGrid(subjectMap, fx, fy) else 0.5f
+        convolveOcclusionAware(kernelNear, blurredNear)
+        convolveOcclusionAware(kernelFar, blurredFar)
+
         val invW = 1f / max(w - 1, 1)
         val invH = 1f / max(h - 1, 1)
         val maxBx = (bw - 1).toFloat()
@@ -1228,43 +1268,54 @@ object KotlinFallbackDevelopEngine {
             val bRow1 = by1 * bw
             for (x in 0 until w) {
                 val nx = x * invW
-                val spatialDist = hypot(nx - fx, ny - fy)
-                val dist = if (lb.aiFocus && subjectMap != null) {
-                    val sal = sampleMaskGrid(subjectMap, nx, ny)
-                    val salBlur = (1f - sal) * 0.55f + abs(sal - focusSal) * 0.35f
-                    salBlur * 0.72f + spatialDist * 0.42f
-                } else {
-                    spatialDist
-                }
-                val t = ((dist - focusRad * 0.52f) / (focusRad * 0.85f)).coerceIn(0f, 1f)
-                val mix = t * t * (3f - 2f * t)
-                if (mix > 0.005f) {
+                val mix = computeDefocus(nx, ny)
+                if (mix > 0.008f) {
                     val bxF = nx * maxBx
                     val bx0 = bxF.toInt().coerceIn(0, bw - 1)
                     val bx1 = min(bx0 + 1, bw - 1)
                     val tx = bxF - bx0
-                    val c00 = blurred[bRow0 + bx0]
-                    val c10 = blurred[bRow0 + bx1]
-                    val c01 = blurred[bRow1 + bx0]
-                    val c11 = blurred[bRow1 + bx1]
                     val w00 = (1f - tx) * (1f - ty)
                     val w10 = tx * (1f - ty)
                     val w01 = (1f - tx) * ty
                     val w11 = tx * ty
-                    val br = ((c00 shr 16) and 0xFF) * w00 + ((c10 shr 16) and 0xFF) * w10 +
-                        ((c01 shr 16) and 0xFF) * w01 + ((c11 shr 16) and 0xFF) * w11
-                    val bg = ((c00 shr 8) and 0xFF) * w00 + ((c10 shr 8) and 0xFF) * w10 +
-                        ((c01 shr 8) and 0xFF) * w01 + ((c11 shr 8) and 0xFF) * w11
-                    val bb = (c00 and 0xFF) * w00 + (c10 and 0xFF) * w10 +
-                        (c01 and 0xFF) * w01 + (c11 and 0xFF) * w11
+
+                    // Smooth two-tier optical CoC transition: sharp -> near bokeh -> full far bokeh
+                    val farRatio = ((mix - 0.35f) / 0.65f).coerceIn(0f, 1f)
+                    val nearBlend = (mix * 1.45f).coerceIn(0f, 1f)
+
+                    val n00 = blurredNear[bRow0 + bx0]
+                    val n10 = blurredNear[bRow0 + bx1]
+                    val n01 = blurredNear[bRow1 + bx0]
+                    val n11 = blurredNear[bRow1 + bx1]
+                    val nr = ((n00 shr 16) and 0xFF) * w00 + ((n10 shr 16) and 0xFF) * w10 +
+                        ((n01 shr 16) and 0xFF) * w01 + ((n11 shr 16) and 0xFF) * w11
+                    val ng = ((n00 shr 8) and 0xFF) * w00 + ((n10 shr 8) and 0xFF) * w10 +
+                        ((n01 shr 8) and 0xFF) * w01 + ((n11 shr 8) and 0xFF) * w11
+                    val nb = (n00 and 0xFF) * w00 + (n10 and 0xFF) * w10 +
+                        (n01 and 0xFF) * w01 + (n11 and 0xFF) * w11
+
+                    val f00 = blurredFar[bRow0 + bx0]
+                    val f10 = blurredFar[bRow0 + bx1]
+                    val f01 = blurredFar[bRow1 + bx0]
+                    val f11 = blurredFar[bRow1 + bx1]
+                    val fr = ((f00 shr 16) and 0xFF) * w00 + ((f10 shr 16) and 0xFF) * w10 +
+                        ((f01 shr 16) and 0xFF) * w01 + ((f11 shr 16) and 0xFF) * w11
+                    val fg = ((f00 shr 8) and 0xFF) * w00 + ((f10 shr 8) and 0xFF) * w10 +
+                        ((f01 shr 8) and 0xFF) * w01 + ((f11 shr 8) and 0xFF) * w11
+                    val fb = (f00 and 0xFF) * w00 + (f10 and 0xFF) * w10 +
+                        (f01 and 0xFF) * w01 + (f11 and 0xFF) * w11
+
+                    val br = nr + (fr - nr) * farRatio
+                    val bg = ng + (fg - ng) * farRatio
+                    val bb = nb + (fb - nb) * farRatio
 
                     val origC = pixels[row + x]
                     val or = (origC shr 16) and 0xFF
                     val og = (origC shr 8) and 0xFF
                     val ob = origC and 0xFF
-                    val rr = (or + (br - or) * mix).roundToInt().coerceIn(0, 255)
-                    val rg = (og + (bg - og) * mix).roundToInt().coerceIn(0, 255)
-                    val rb = (ob + (bb - ob) * mix).roundToInt().coerceIn(0, 255)
+                    val rr = (or + (br - or) * nearBlend).roundToInt().coerceIn(0, 255)
+                    val rg = (og + (bg - og) * nearBlend).roundToInt().coerceIn(0, 255)
+                    val rb = (ob + (bb - ob) * nearBlend).roundToInt().coerceIn(0, 255)
                     pixels[row + x] = (0xFF shl 24) or (rr shl 16) or (rg shl 8) or rb
                 }
             }

@@ -3,8 +3,10 @@
 // paged loader with idle-time hydration and the in-memory cap.
 
 import { writable, derived, get } from 'svelte/store'
-import { invokeCommand as invoke, pickDirectory, showMessageBox } from './ipc'
+import { invokeCommand as invoke, pickDirectory, pickMediaFiles, showMessageBox } from './ipc'
+import { isTauri } from '../tauriMock'
 import { appSettings, type ExpressiveTier } from './settings'
+import { scoreSemanticPhotoMatch } from '../search/semanticSearch'
 
 export type SortBy = 'date-desc' | 'date-asc' | 'name-asc' | 'name-desc' | 'size-desc' | 'size-asc'
 export type SidebarSection = 'all' | 'recents' | 'favorites' | 'videos' | 'source' | 'trash' | 'album' | 'albums' | 'tag'
@@ -76,6 +78,7 @@ export const sourceDirectories = writable<SourceDirectory[]>([])
 export const activeSource = writable<string | null>(null) // null = all sources
 export const activeAlbumId = writable<number | null>(null)
 export const albumPhotoMap = writable<Record<number, number[]>>({})
+export const activeClusterFilter = writable<{ title: string; photoIds: number[] } | null>(null)
 export const totalPhotoCount = writable<number>(0)
 
 export const sortBy = writable<SortBy>('date-desc')
@@ -87,6 +90,69 @@ export const filters = writable<FilterState>({
     selectedMonth: null,
     selectedMediaTypes: ['photo', 'video']
 })
+
+// ── Last-Folder / Last-View Smart Persistence ──
+// Remembers the exact folder/section/album the user was viewing when closing Galleria
+// and restores it cleanly on next launch (validating that the folder still exists).
+let folderPersistenceReady = false
+
+filters.subscribe(($f) => {
+    if (!folderPersistenceReady) return
+    const cur = get(appSettings)
+    if (cur.lastSelectedFolder !== $f.selectedFolder) {
+        appSettings.update((s) => ({ ...s, lastSelectedFolder: $f.selectedFolder }))
+    }
+})
+
+activeSection.subscribe(($sec) => {
+    if (!folderPersistenceReady) return
+    const cur = get(appSettings)
+    if (cur.lastActiveSection !== $sec) {
+        appSettings.update((s) => ({ ...s, lastActiveSection: $sec }))
+    }
+})
+
+activeAlbumId.subscribe(($albId) => {
+    if (!folderPersistenceReady) return
+    const cur = get(appSettings)
+    if (cur.lastActiveAlbumId !== $albId) {
+        appSettings.update((s) => ({ ...s, lastActiveAlbumId: $albId }))
+    }
+})
+
+/**
+ * Restore the last active folder/section/album if it still exists in the loaded library.
+ */
+export function restoreLastOpenedLocation(): void {
+    const saved = get(appSettings)
+    const validSections: SidebarSection[] = ['all', 'recents', 'favorites', 'videos', 'source', 'trash', 'album', 'albums', 'tag']
+
+    if (saved.lastSelectedFolder) {
+        const allPhotos = get(photos)
+        const dirs = get(sourceDirectories)
+        const folderExists =
+            dirs.some((d) => d.name === saved.lastSelectedFolder || d.rootPath === saved.lastSelectedFolder) ||
+            allPhotos.some((p) => p.folderRel === saved.lastSelectedFolder || p.source === saved.lastSelectedFolder)
+        if (folderExists) {
+            filters.update((f) => ({ ...f, selectedFolder: saved.lastSelectedFolder }))
+        } else {
+            appSettings.update((s) => ({ ...s, lastSelectedFolder: null }))
+        }
+    }
+
+    if (saved.lastActiveSection && validSections.includes(saved.lastActiveSection as SidebarSection)) {
+        const sec = saved.lastActiveSection as SidebarSection
+        if (sec !== 'trash') {
+            activeSection.set(sec)
+        }
+    }
+
+    if (saved.lastActiveAlbumId !== null) {
+        activeAlbumId.set(saved.lastActiveAlbumId)
+    }
+
+    folderPersistenceReady = true
+}
 
 // ── Derived stores ──
 
@@ -103,9 +169,15 @@ function getTimestamp(photo: Photo): number {
 }
 
 export const filteredPhotos = derived(
-    [photos, filters, searchQuery, sortBy, activeSection, activeSource, activeAlbumId, albumPhotoMap, sourceDirectories],
-    ([$photos, $filters, $searchQuery, $sortBy, $activeSection, $activeSource, $activeAlbumId, $albumPhotoMap, $sourceDirectories]) => {
+    [photos, filters, searchQuery, sortBy, activeSection, activeSource, activeAlbumId, albumPhotoMap, sourceDirectories, activeClusterFilter],
+    ([$photos, $filters, $searchQuery, $sortBy, $activeSection, $activeSource, $activeAlbumId, $albumPhotoMap, $sourceDirectories, $activeClusterFilter]) => {
         let filtered = $photos
+
+        // Smart Cluster filter (exact photoIds membership)
+        if ($activeClusterFilter && $activeClusterFilter.photoIds.length > 0) {
+            const clusterIds = new Set($activeClusterFilter.photoIds)
+            filtered = filtered.filter(p => clusterIds.has(p.id))
+        }
 
         // Non-destructive album filter (preserves local & cloud imported photos in store)
         if ($activeAlbumId !== null) {
@@ -135,15 +207,25 @@ export const filteredPhotos = derived(
             filtered = filtered.filter(p => getTimestamp(p) >= cutoff)
         }
 
-        // Search filter
-        if ($searchQuery) {
-            const query = $searchQuery.toLowerCase()
-            filtered = filtered.filter(p =>
-                p.filename.toLowerCase().includes(query) ||
-                p.path.toLowerCase().includes(query) ||
-                p.folderRel.toLowerCase().includes(query) ||
-                (p.source || '').toLowerCase().includes(query)
-            )
+        // Offline Keyword + Semantic Search filter
+        let semanticScores: Map<number, number> | null = null
+        if ($searchQuery && $searchQuery.trim()) {
+            const trimmed = $searchQuery.trim()
+            const query = trimmed.toLowerCase()
+            semanticScores = new Map<number, number>()
+            filtered = filtered.filter(p => {
+                const direct =
+                    p.filename.toLowerCase().includes(query) ||
+                    p.path.toLowerCase().includes(query) ||
+                    p.folderRel.toLowerCase().includes(query) ||
+                    (p.source || '').toLowerCase().includes(query)
+                const sem = scoreSemanticPhotoMatch(p, trimmed)
+                if (direct || sem > 0) {
+                    semanticScores!.set(p.id, (direct ? 20 : 0) + sem)
+                    return true
+                }
+                return false
+            })
         }
 
         // Media type filter
@@ -183,8 +265,12 @@ export const filteredPhotos = derived(
             })
         }
 
-        // Sort — uses cached timestamps instead of creating Date objects per comparison
+        // Sort — semantic relevance first when searching, otherwise cached timestamps
         filtered = [...filtered].sort((a, b) => {
+            if (semanticScores) {
+                const diff = (semanticScores.get(b.id) ?? 0) - (semanticScores.get(a.id) ?? 0)
+                if (Math.abs(diff) > 0.1) return diff
+            }
             switch ($sortBy) {
                 case 'date-desc':
                     return getTimestamp(b) - getTimestamp(a)
@@ -332,7 +418,53 @@ export async function selectLibrary() {
         }
     } catch (err) {
         console.error('Failed to select library:', err)
-        await showMessageBox(String(err), { title: 'Import Error', kind: 'error' })
+        const { reportFailure } = await import('./studio')
+        reportFailure('Select photo folder', err)
+    }
+}
+
+/**
+ * Native desktop multi-file picker that indexes the parent folder(s) of picked photos
+ * directly into SQLite so imports survive restarts (instead of ephemeral blob: URLs).
+ */
+export async function importNativePhotoFiles(): Promise<{ importedCount: number; folderCount: number }> {
+    try {
+        const selectedPaths = await pickMediaFiles('Select Photos or Videos to Add')
+        if (!selectedPaths || selectedPaths.length === 0) {
+            return { importedCount: 0, folderCount: 0 }
+        }
+        const parentDirs = new Set<string>()
+        for (const p of selectedPaths) {
+            const normalized = p.replace(/[\\/]+$/, '')
+            const lastSep = Math.max(normalized.lastIndexOf('/'), normalized.lastIndexOf('\\'))
+            if (lastSep > 0) {
+                parentDirs.add(normalized.slice(0, lastSep))
+            }
+        }
+        if (parentDirs.size === 0) {
+            return { importedCount: 0, folderCount: 0 }
+        }
+        isIndexing.set(true)
+        for (const dir of parentDirs) {
+            libraryPath.set(dir)
+            await invoke<any>('select_and_index', { path: dir })
+        }
+        await loadAllPhotos()
+        try {
+            const libs = await invoke<any[]>('get_libraries')
+            if (libs) {
+                const localDirs = get(sourceDirectories).filter((d) => d.rootPath.startsWith('local://'))
+                sourceDirectories.set([...localDirs, ...normalizeLibraries(libs)])
+            }
+        } catch { /* ignore */ }
+        return { importedCount: selectedPaths.length, folderCount: parentDirs.size }
+    } catch (err) {
+        console.error('Failed to import native photo files:', err)
+        const { reportFailure } = await import('./studio')
+        reportFailure('Add photos to library', err)
+        return { importedCount: 0, folderCount: 0 }
+    } finally {
+        isIndexing.set(false)
     }
 }
 
@@ -354,7 +486,7 @@ export async function indexLibrary() {
     try {
         isIndexing.set(true)
         const path = get(libraryPath)
-        if (!path) throw new Error('No library path set')
+        if (!path) throw new Error('No folder path was selected')
 
         await invoke<any>('select_and_index', { path })
 
@@ -371,7 +503,8 @@ export async function indexLibrary() {
         } catch { /* ignore */ }
     } catch (err) {
         console.error('Failed to index library:', err)
-        await showMessageBox(String(err), { title: 'Indexing Error', kind: 'error' })
+        const { reportFailure } = await import('./studio')
+        reportFailure('Scan photo folder', err)
     } finally {
         isIndexing.set(false)
     }
@@ -673,7 +806,20 @@ export async function initAutoScan() {
     try {
         // Restore session from persisted DB — initializes Rust AppState.db + library_roots
         // This is instant: no filesystem scanning, just opens the SQLite file
-        const libraries = await invoke<any[]>('restore_session').catch(() => [])
+        let libraries = await invoke<any[]>('restore_session').catch(() => [])
+
+        // Fresh desktop install: auto-scan standard Pictures/Photos folders so users don't land on an empty grid
+        if (isTauri && (!libraries || libraries.length === 0)) {
+            try {
+                isIndexing.set(true)
+                await invoke<any>('scan_default_directories')
+                libraries = await invoke<any[]>('get_libraries').catch(() => [])
+            } catch (scanErr) {
+                console.warn('Default directory auto-scan skipped:', scanErr)
+            } finally {
+                isIndexing.set(false)
+            }
+        }
 
         if (libraries && libraries.length > 0) {
             const normalized = normalizeLibraries(libraries)
@@ -681,9 +827,13 @@ export async function initAutoScan() {
             libraryPath.set(normalized[0].rootPath)
             await loadAllPhotos()
         }
-        // If no libraries in DB, EmptyState is shown until user imports
+        // Smart reopen: restore the exact folder/album the user was browsing before closing
+        restoreLastOpenedLocation()
     } catch (err) {
         console.error('Failed to initialize:', err)
+        restoreLastOpenedLocation()
+        const { reportFailure } = await import('./studio')
+        reportFailure('Restore photo library', err)
     }
 
     // Auto-detect performance mode (always run, even when libraries were restored!)
@@ -795,6 +945,8 @@ export async function loadAllPhotos() {
         scheduleIdleHydration()
     } catch (err) {
         console.error('Failed to load photos:', err)
+        const { reportFailure } = await import('./studio')
+        reportFailure('Load photos', err)
     }
 }
 
@@ -809,6 +961,8 @@ export async function loadTrashPhotos() {
         scheduleIdleHydration()
     } catch (err) {
         console.error('Failed to load trash:', err)
+        const { reportFailure } = await import('./studio')
+        reportFailure('Load Trash', err)
     }
 }
 

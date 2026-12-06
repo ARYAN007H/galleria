@@ -8,6 +8,7 @@
         convertFileSource,
         appSettings,
         applyDynamicAccentOverride,
+        pushToast,
         type Photo,
         type ExhibitionMood,
     } from '../lib/store';
@@ -15,6 +16,9 @@
     import { getCuratedRecord } from '../lib/tauriMock';
     import { getCenteredWindow, formatPhotoExif } from '../lib/virtualGrid';
     import { getCachedThumb } from '../lib/thumbLoader';
+    import FramelessDragBar from './FramelessDragBar.svelte';
+    import { startDragAppWindow, windowControlsVisible } from '../lib/windowChrome';
+    import { generateStaticMonographHtml, type MonographPlate } from '../lib/exhibition/monographExporter';
     import {
         ChevronLeft,
         ChevronRight,
@@ -26,6 +30,8 @@
         Lamp,
         Moon,
         ImageOff,
+        Monitor,
+        BookOpen,
     } from 'lucide-svelte';
 
     const dispatch = createEventDispatcher<{
@@ -38,6 +44,12 @@
     let ambientRgb = '201, 162, 91';
     let imgFailed = false;
     let plateLoaded = false;
+
+    // Dual-Display / TV Exhibition Sync over BroadcastChannel
+    type ExhibitionSyncRole = 'standalone' | 'wall' | 'remote';
+    let syncRole: ExhibitionSyncRole = 'standalone';
+    let wallChannel: BroadcastChannel | null = null;
+    let isExportingMonograph = false;
 
     function humanizeTitle(name: string): string {
         return name
@@ -65,6 +77,17 @@
         plateLoaded = false;
         const sampleSrc = thumbSrc || imgSrc;
         sampleAmbientColor(sampleSrc);
+        if (typeof Image !== 'undefined' && $photos.length > 1) {
+            const len = $photos.length;
+            for (const offset of [-1, 1]) {
+                const neighbor = $photos[($exhibitionIndex + offset + len) % len];
+                if (neighbor) {
+                    const pre = new Image();
+                    pre.decoding = 'async';
+                    pre.src = $editedPreviewCache[neighbor.id] || convertFileSource(neighbor.path);
+                }
+            }
+        }
         if ($appSettings.dynamicPhotoTint) {
             applyPhotoDynamicTint(sampleSrc, $appSettings.theme).then((tokens) => {
                 if (tokens && $appSettings.dynamicPhotoTint) {
@@ -87,7 +110,7 @@
                 const c = document.createElement('canvas');
                 c.width = 16;
                 c.height = 16;
-                const ctx = c.getContext('2d');
+                const ctx = c.getContext('2d', { willReadFrequently: true });
                 if (!ctx) return;
                 ctx.drawImage(img, 0, 0, 16, 16);
                 const data = ctx.getImageData(0, 0, 16, 16).data;
@@ -136,13 +159,161 @@
         }
     }
 
+    function broadcastWallState(idx: number, mood: ExhibitionMood) {
+        if (syncRole === 'remote' && wallChannel) {
+            wallChannel.postMessage({ type: 'galleria-wall-sync', index: idx, mood });
+        }
+    }
+
+    function cycleSyncRole() {
+        const order: ExhibitionSyncRole[] = ['standalone', 'remote', 'wall'];
+        const nextRole = order[(order.indexOf(syncRole) + 1) % order.length];
+        syncRole = nextRole;
+        if (syncRole === 'remote') {
+            broadcastWallState($exhibitionIndex, $exhibitionMood);
+            pushToast('Curator Remote active — controlling synced Wall Display windows', 'info');
+        } else if (syncRole === 'wall') {
+            pushToast('Wall Display active — listening for Curator Remote cues', 'info');
+        } else {
+            pushToast('Standard Exhibition mode', 'info');
+        }
+    }
+
+    $: if (syncRole === 'remote') {
+        broadcastWallState($exhibitionIndex, $exhibitionMood);
+    }
+
+    async function blobToDataUrl(blob: Blob): Promise<string> {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+            reader.onerror = () => reject(new Error('FileReader failed'));
+            reader.readAsDataURL(blob);
+        });
+    }
+
+    async function imageToEmbeddedDataUrl(src: string): Promise<string> {
+        if (!src) return '';
+        if (src.startsWith('data:image/')) return src;
+
+        const canvasAttempt = await new Promise<string | null>((resolve) => {
+            const img = new Image();
+            if (!src.startsWith('blob:') && !src.startsWith('data:')) img.crossOrigin = 'anonymous';
+            img.onload = () => {
+                try {
+                    const maxSide = 1200;
+                    const scale = Math.min(1, maxSide / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+                    const w = Math.max(1, Math.round(img.naturalWidth * scale));
+                    const h = Math.max(1, Math.round(img.naturalHeight * scale));
+                    const c = document.createElement('canvas');
+                    c.width = w;
+                    c.height = h;
+                    const ctx = c.getContext('2d');
+                    if (!ctx) return resolve(null);
+                    ctx.drawImage(img, 0, 0, w, h);
+                    const dataUrl = c.toDataURL('image/jpeg', 0.85);
+                    c.width = 0;
+                    c.height = 0;
+                    resolve(dataUrl);
+                } catch {
+                    resolve(null);
+                }
+            };
+            img.onerror = () => resolve(null);
+            img.src = src;
+        });
+
+        if (canvasAttempt) return canvasAttempt;
+
+        // Fallback for Tauri asset:// or blob: URLs where crossOrigin canvas readback was blocked
+        try {
+            const resp = await fetch(src);
+            if (resp.ok) {
+                const blob = await resp.blob();
+                const dataUrl = await blobToDataUrl(blob);
+                if (dataUrl.startsWith('data:image/')) return dataUrl;
+            }
+        } catch {
+            // Fall back to empty string rather than emitting a broken local asset:// URL
+        }
+        return src.startsWith('https://') || src.startsWith('http://') ? src : '';
+    }
+
+    async function exportStaticMonograph() {
+        if (isExportingMonograph || $photos.length === 0) return;
+        isExportingMonograph = true;
+        try {
+            const MAX_MONOGRAPH_PLATES = 64;
+            const samplePhotos = $photos.slice(0, MAX_MONOGRAPH_PLATES);
+            const plates: MonographPlate[] = [];
+            for (const p of samplePhotos) {
+                const r = getCuratedRecord(p.id);
+                const info = formatPhotoExif(p, r);
+                const src = $editedPreviewCache[p.id] || convertFileSource(p.path);
+                const embedded = await imageToEmbeddedDataUrl(src);
+                const exifParts = [
+                    info.camera !== '—' ? info.camera : '',
+                    info.lens !== '—' ? info.lens : '',
+                    info.exposure !== '—' ? info.exposure : '',
+                    (r?.iso ?? p.iso) ? `ISO ${r?.iso ?? p.iso}` : '',
+                ].filter(Boolean);
+                plates.push({
+                    title: r?.title || humanizeTitle(p.filename),
+                    caption: r?.artistNote || r?.location || '',
+                    exifLine: exifParts.join(' · '),
+                    imageDataUrl: embedded,
+                });
+            }
+
+            const html = generateStaticMonographHtml({
+                title: 'Galleria Monograph',
+                subtitle: `${plates.length} Curated Plates · Offline Exhibition`,
+                curatorNote: 'Exported from Galleria Expressive — navigate with arrow keys or spacebar.',
+                mood: $exhibitionMood === 'warm-spot' ? 'warm' : $exhibitionMood,
+                plates,
+            });
+            const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'galleria-monograph.html';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            const capNote =
+                $photos.length > MAX_MONOGRAPH_PLATES
+                    ? ` (capped at first ${MAX_MONOGRAPH_PLATES} of ${$photos.length} frames)`
+                    : '';
+            pushToast(`Exported offline Monograph (${plates.length} plates${capNote})`, 'success');
+        } finally {
+            isExportingMonograph = false;
+        }
+    }
+
     onMount(() => {
         window.addEventListener('keydown', handleKeydown);
+        if (typeof BroadcastChannel !== 'undefined') {
+            wallChannel = new BroadcastChannel('galleria-exhibition-wall');
+            wallChannel.onmessage = (ev) => {
+                if (syncRole !== 'wall') return;
+                const data = ev.data as { type?: string; index?: number; mood?: ExhibitionMood } | null;
+                if (data?.type !== 'galleria-wall-sync') return;
+                if (typeof data.index === 'number' && data.index >= 0 && data.index < $photos.length) {
+                    exhibitionIndex.set(data.index);
+                }
+                if (data.mood) {
+                    exhibitionMood.set(data.mood);
+                }
+            };
+        }
     });
 
     onDestroy(() => {
         window.removeEventListener('keydown', handleKeydown);
         if (timer) clearInterval(timer);
+        wallChannel?.close();
+        wallChannel = null;
         applyDynamicAccentOverride(null);
     });
 
@@ -167,24 +338,52 @@
 </script>
 
 <div class="relative flex h-full flex-col overflow-hidden transition-colors duration-500" style={roomStyle}>
+    <FramelessDragBar tone={isDaylight ? 'auto' : 'dark'} paddingClass="px-3 sm:px-6" />
     <!-- Quiet Exhibition Lighting Controls -->
-    <div class="z-10 flex shrink-0 flex-wrap items-center justify-between gap-2 px-3 py-3 sm:px-6 sm:py-4">
+    <!-- svelte-ignore a11y-no-static-element-interactions -->
+    <div
+        on:mousedown={startDragAppWindow}
+        class="z-10 flex shrink-0 flex-wrap items-center justify-between gap-2 px-3 sm:px-6 {$windowControlsVisible ? 'pt-0.5 pb-2.5 sm:pb-3' : 'py-3 sm:py-4'}"
+    >
         <div class="flex flex-wrap items-center gap-1.5">
-            {#each MOODS as m (m.id)}
-                <button
-                    type="button"
-                    data-exhibition-mood={m.id}
-                    class="flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap transition-colors sm:px-3.5 sm:text-xs"
-                    style="border-color: {$exhibitionMood === m.id ? controlActiveBorder : controlBorder}; background: {$exhibitionMood === m.id ? controlActiveBg : controlBg}; color: inherit;"
-                    on:click={() => exhibitionMood.set(m.id)}
-                >
-                    <svelte:component this={m.icon} size={13} />
-                    <span>{m.label.replace('Museum ', '').replace('Warm Gallery ', 'Warm ').replace('Midnight ', '')}</span>
-                </button>
-            {/each}
+                {#each MOODS as m (m.id)}
+                    <button
+                        type="button"
+                        data-exhibition-mood={m.id}
+                        class="press-tactile flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap sm:px-3.5 sm:text-xs"
+                        style="border-color: {$exhibitionMood === m.id ? controlActiveBorder : controlBorder}; background: {$exhibitionMood === m.id ? controlActiveBg : controlBg}; color: inherit;"
+                        on:click={() => exhibitionMood.set(m.id)}
+                    >
+                        <svelte:component this={m.icon} size={13} />
+                        <span>{m.label.replace('Museum ', '').replace('Warm Gallery ', 'Warm ').replace('Midnight ', '')}</span>
+                    </button>
+                {/each}
         </div>
 
         <div class="flex items-center gap-1.5 sm:gap-2">
+            <button
+                type="button"
+                data-exhibition-wall-sync
+                class="flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap transition-colors sm:px-3 sm:text-xs"
+                style="border-color: {syncRole !== 'standalone' ? controlActiveBorder : controlBorder}; background: {syncRole !== 'standalone' ? controlActiveBg : controlBg}; color: inherit;"
+                title="Cycle Dual-Display Wall Sync: Standard, Curator Remote, or Wall Display"
+                on:click={cycleSyncRole}
+            >
+                <Monitor size={13} />
+                <span>{syncRole === 'standalone' ? 'Wall Sync' : syncRole === 'remote' ? 'Remote' : 'Wall Display'}</span>
+            </button>
+            <button
+                type="button"
+                data-export-monograph
+                disabled={isExportingMonograph}
+                class="flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap transition-opacity hover:opacity-85 disabled:opacity-50 sm:px-3 sm:text-xs"
+                style="border-color: {controlBorder}; background: {controlBg}; color: inherit;"
+                title="Export self-contained offline HTML exhibition monograph"
+                on:click={exportStaticMonograph}
+            >
+                <BookOpen size={13} />
+                <span class="hidden sm:inline">{isExportingMonograph ? 'Building…' : 'Monograph'}</span>
+            </button>
             <button
                 type="button"
                 class="flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-opacity hover:opacity-85 sm:px-3.5"
@@ -193,7 +392,7 @@
             >
                 {#if autoWalk}<Pause size={13} /> Pause{:else}<Play size={13} /> Auto Walk{/if}
             </button>
-            {#if currentPhoto}
+            {#if currentPhoto && syncRole !== 'wall'}
                 <button
                     type="button"
                     class="hidden items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium whitespace-nowrap transition-opacity hover:opacity-85 sm:flex"
@@ -230,37 +429,37 @@
             </button>
 
             <!-- Archival Matted Frame Hanging on the Wall -->
-            <div
-                class="relative max-h-[48vh] max-w-[82vw] rounded-sm p-3.5 transition-shadow duration-500 sm:max-h-[60vh] sm:p-7 lg:max-h-[62vh] lg:max-w-[64vw] lg:p-8"
-                style="background: #F6F3EC; box-shadow: 0 32px 84px rgba(0,0,0,0.42), 0 4px 12px rgba(0,0,0,0.18);"
-            >
-                <div class="relative overflow-hidden border border-black/10">
-                    {#if imgFailed}
-                        <div class="flex h-64 w-80 flex-col items-center justify-center gap-2 bg-neutral-200 px-6 text-center text-neutral-600">
-                            <ImageOff size={24} />
-                            <span class="text-xs font-medium">Unable to load {currentPhoto.filename}</span>
-                        </div>
-                    {:else}
-                        {#if thumbSrc && !plateLoaded}
+            {#key currentPhoto.id}
+                <div
+                    class="plate-enter relative max-h-[48vh] max-w-[82vw] rounded-sm p-3.5 transition-shadow duration-500 sm:max-h-[60vh] sm:p-7 lg:max-h-[62vh] lg:max-w-[64vw] lg:p-8"
+                    style="background: #F6F3EC; box-shadow: 0 32px 84px rgba(0,0,0,0.42), 0 4px 12px rgba(0,0,0,0.18);"
+                >
+                    <div class="relative overflow-hidden border border-black/10">
+                        {#if imgFailed}
+                            <div class="flex h-64 w-80 flex-col items-center justify-center gap-2 bg-neutral-200 px-6 text-center text-neutral-600">
+                                <ImageOff size={24} />
+                                <span class="text-xs font-medium">Unable to load {currentPhoto.filename}</span>
+                            </div>
+                        {:else}
+                            {#if thumbSrc && !plateLoaded}
+                                <img
+                                    src={thumbSrc}
+                                    alt={artworkTitle}
+                                    class="block max-h-[38vh] max-w-full object-contain sm:max-h-[48vh] lg:max-h-[52vh]"
+                                />
+                            {/if}
                             <img
-                                src={thumbSrc}
-                                alt=""
-                                aria-hidden="true"
-                                class="pointer-events-none absolute inset-0 h-full w-full object-contain"
+                                src={imgSrc}
+                                alt={artworkTitle}
+                                decoding="async"
+                                class="{thumbSrc && !plateLoaded ? 'absolute inset-0 h-full w-full opacity-0' : 'block max-h-[38vh] max-w-full opacity-100 sm:max-h-[48vh] lg:max-h-[52vh]'} object-contain transition-opacity duration-150"
+                                on:load={() => (plateLoaded = true)}
+                                on:error={() => (imgFailed = true)}
                             />
                         {/if}
-                        <img
-                            src={imgSrc}
-                            alt={artworkTitle}
-                            decoding="async"
-                            class="block max-h-[38vh] max-w-full object-contain transition-opacity duration-150 sm:max-h-[48vh] lg:max-h-[52vh]"
-                            style="opacity: {plateLoaded || !thumbSrc ? 1 : 0.01};"
-                            on:load={() => (plateLoaded = true)}
-                            on:error={() => (imgFailed = true)}
-                        />
-                    {/if}
+                    </div>
                 </div>
-            </div>
+            {/key}
 
             <!-- Museum Wall Placard -->
             <aside class="w-full max-w-xs space-y-2 text-left sm:space-y-3">

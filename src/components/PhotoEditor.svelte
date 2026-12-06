@@ -4,14 +4,25 @@
         photos,
         invokeCommand,
         convertFileSource,
+        pickSaveFile,
         copyDevelopSettings,
         developClipboard,
         setEditedPreview,
+        setPhotoAdjustments,
+        photoAdjustments,
         editedPreviewCache,
         pushToast,
+        reportFailure,
         consumeHeroOrigin,
         type Photo,
     } from '../lib/store';
+    import {
+        saveDarkroomDraft,
+        loadDarkroomDraft,
+        clearDarkroomDraft,
+        hasSubstantiveDraftDiff,
+        type DarkroomDraft,
+    } from '../lib/editor/draftRecovery';
     import { getCuratedRecord } from '../lib/tauriMock';
     import {
         defaultAdjustments,
@@ -32,6 +43,7 @@
         processImage,
         autoEnhance,
         exportImage,
+        renderBrowserExportFrame,
         writeXmpSidecar,
         type HistogramData,
         type ExportImageOptions,
@@ -39,6 +51,7 @@
     import { evalMaskWeight, type ContentMaskMaps } from '../lib/editing/browserEngine';
     import { computeSkyMap, computeSubjectSaliencyMap } from '../lib/editing/bokehAndMasks';
     import { getCachedThumb } from '../lib/thumbLoader';
+    import { createRafCoalescer } from '../lib/motion/motionEngine';
     import {
         applyClippingOverlay,
         computeLoupeZoom,
@@ -65,7 +78,22 @@
     import CropOverlay from '../lib/editing/CropOverlay.svelte';
     import MaskingOverlay from '../lib/editing/MaskingOverlay.svelte';
     import ExportDialog from '../lib/editing/ExportDialog.svelte';
+    import RecipeCardModal from '../lib/editing/RecipeCardModal.svelte';
+    import FramelessDragBar from './FramelessDragBar.svelte';
     import GridImage from './GridImage.svelte';
+    import { startDragAppWindow, windowControlsVisible } from '../lib/windowChrome';
+    import {
+        encodeTiff16,
+        convertRgba8ToColorSpace,
+        injectJpegIccProfile,
+        injectPngIccProfile,
+        type ExportFileFormat,
+    } from '../lib/editing/exportFormats';
+    import { enqueueExportJobs } from '../lib/stores/exportQueue';
+    import { applyCubeLutRgba, resolveCubeLutById } from '../lib/editing/cubeLut';
+    import { applySoftProofRgba } from '../lib/framing/softProof';
+    import { isTauriEnvironment } from '../lib/tauriMock';
+    import { computeFittedStageSize, hasActiveCropGeometry } from '../lib/editor/stageGeometry';
 
     import {
         ArrowLeft,
@@ -129,6 +157,104 @@
     let isExporting = false;
     let recordingWipe = false;
     let showExportDialog = false;
+    let showRecipeCardModal = false;
+    let pendingDraft: DarkroomDraft | null = null;
+
+    // Tactile Gestures: Hold-to-Compare, Horizontal Swipe, Two-Finger Pinch
+    let holdCompareTimer: ReturnType<typeof setTimeout> | null = null;
+    let holdingOriginal = false;
+    let swipeStart: { x: number; y: number; time: number } | null = null;
+    let pinchStartDist = 0;
+    let pinchStartZoom = 1;
+
+    interface VirtualCopyRecord {
+        id: string;
+        name: string;
+        updatedAt: number;
+        adjustments: AdjustmentState;
+    }
+    let virtualCopies: VirtualCopyRecord[] = [];
+    let activeVirtualCopyId = 'master';
+    let masterAdjustmentsSnapshot: AdjustmentState = cloneAdjustments(defaultAdjustments);
+
+    function vcStorageKey(pid: number) {
+        return `galleria-vc-v1-${pid}`;
+    }
+
+    function loadVirtualCopies(pid: number) {
+        activeVirtualCopyId = 'master';
+        if (typeof window === 'undefined') {
+            virtualCopies = [];
+            return;
+        }
+        try {
+            const raw = localStorage.getItem(vcStorageKey(pid));
+            const parsed = raw ? safeJsonParse<VirtualCopyRecord[]>(raw) : null;
+            virtualCopies = Array.isArray(parsed) ? parsed : [];
+        } catch {
+            virtualCopies = [];
+        }
+    }
+
+    function saveVirtualCopies(pid: number, copies: VirtualCopyRecord[]) {
+        if (typeof window === 'undefined') return;
+        try {
+            localStorage.setItem(vcStorageKey(pid), JSON.stringify(copies));
+        } catch {
+            // ignore
+        }
+    }
+
+    function handleCreateVirtualCopy(e: CustomEvent<string>) {
+        if (activeVirtualCopyId === 'master') {
+            masterAdjustmentsSnapshot = cloneAdjustments(adjustments);
+        }
+        const vc: VirtualCopyRecord = {
+            id: `vc-${Date.now().toString(36)}`,
+            name: e.detail,
+            updatedAt: Date.now(),
+            adjustments: cloneAdjustments(adjustments),
+        };
+        virtualCopies = [...virtualCopies, vc];
+        activeVirtualCopyId = vc.id;
+        saveVirtualCopies(photo.id, virtualCopies);
+        pushToast(`Created virtual copy “${vc.name}”`, 'success');
+    }
+
+    function handleSelectVirtualCopy(e: CustomEvent<string>) {
+        const targetId = e.detail;
+        if (targetId === activeVirtualCopyId) return;
+        // Persist edits on the outgoing branch before switching
+        if (activeVirtualCopyId === 'master') {
+            masterAdjustmentsSnapshot = cloneAdjustments(adjustments);
+        } else {
+            virtualCopies = virtualCopies.map((v) =>
+                v.id === activeVirtualCopyId ? { ...v, updatedAt: Date.now(), adjustments: cloneAdjustments(adjustments) } : v
+            );
+            saveVirtualCopies(photo.id, virtualCopies);
+        }
+        activeVirtualCopyId = targetId;
+        if (targetId === 'master') {
+            adjustments = cloneAdjustments(masterAdjustmentsSnapshot);
+        } else {
+            const found = virtualCopies.find((v) => v.id === targetId);
+            if (found) adjustments = cloneAdjustments(found.adjustments);
+        }
+        pushHistory(adjustments, targetId === 'master' ? 'Switch to Master' : 'Switch Virtual Copy');
+        runDevelopRender(false);
+    }
+
+    function handleDeleteVirtualCopy(e: CustomEvent<string>) {
+        const targetId = e.detail;
+        virtualCopies = virtualCopies.filter((v) => v.id !== targetId);
+        saveVirtualCopies(photo.id, virtualCopies);
+        if (activeVirtualCopyId === targetId) {
+            activeVirtualCopyId = 'master';
+            adjustments = cloneAdjustments(masterAdjustmentsSnapshot);
+            runDevelopRender(false);
+        }
+        pushToast('Removed virtual copy', 'info');
+    }
 
     let compareMode: 'off' | 'original' | 'split' = 'off';
     let splitPct = 50;
@@ -137,7 +263,14 @@
     let canvasEl: HTMLCanvasElement;
     let origCanvasEl: HTMLCanvasElement;
     let rubylithCanvasEl: HTMLCanvasElement;
+    let stageContainerEl: HTMLDivElement;
     let stageFrameEl: HTMLDivElement;
+    let stageBoxW = 0;
+    let stageBoxH = 0;
+    let thumbNaturalW = 0;
+    let thumbNaturalH = 0;
+    let stageResizeObserver: ResizeObserver | null = null;
+    let lastSavedAdjustments: AdjustmentState = cloneAdjustments(defaultAdjustments);
     let currentPhotoId = -1;
     let paintingBrush = false;
     let draggingFocus = false;
@@ -145,7 +278,23 @@
     let renderSeq = 0;
     let initSeq = 0;
 
-    let lastRenderedRgba: Uint8ClampedArray | null = null;
+    $: activeCanvasAspect =
+        lastRenderedW > 0 && lastRenderedH > 0
+            ? lastRenderedW / lastRenderedH
+            : thumbNaturalW > 0 && thumbNaturalH > 0
+              ? thumbNaturalW / thumbNaturalH
+              : photo?.width && photo?.height && photo.height > 0
+                ? photo.width / photo.height
+                : 4 / 3;
+    $: fittedStage =
+        stageBoxW > 0 && stageBoxH > 0
+            ? computeFittedStageSize(stageBoxW, stageBoxH, activeCanvasAspect, 16, 16)
+            : null;
+    $: stageSizeStyle = fittedStage
+        ? `width: ${fittedStage.width}px; height: ${fittedStage.height}px;`
+        : '';
+
+    let lastRenderedRgba: Uint8ClampedArray<ArrayBuffer> | null = null;
     let lastRenderedW = 0;
     let lastRenderedH = 0;
     let webglRenderer: WebGLDevelopRenderer | null = null;
@@ -161,6 +310,7 @@
     $: isBrushActive = activeTool === 'mask' && selectedMask?.type === 'brush';
     $: if (photo && photo.id !== currentPhotoId) {
         currentPhotoId = photo.id;
+        loadVirtualCopies(photo.id);
         initForPhoto(photo);
     }
 
@@ -221,6 +371,8 @@
             const w = img.naturalWidth;
             const h = img.naturalHeight;
             if (w <= 0 || h <= 0) return;
+            thumbNaturalW = w;
+            thumbNaturalH = h;
             canvasEl.width = w;
             canvasEl.height = h;
             const ctx = canvasEl.getContext('2d');
@@ -245,6 +397,8 @@
         lastRenderedRgba = null;
         lastRenderedW = 0;
         lastRenderedH = 0;
+        thumbNaturalW = 0;
+        thumbNaturalH = 0;
         loupe = { zoom: 1, panX: 0, panY: 0 };
         clearHistory();
 
@@ -267,6 +421,8 @@
                 if (parsed && isDevelopSettings(parsed)) {
                     initial = applyDevelopSettings(parsed);
                 }
+            } else if ($photoAdjustments[target.id]) {
+                initial = { ...initial, ...$photoAdjustments[target.id] };
             }
 
             if (initialRecipeId) {
@@ -278,7 +434,16 @@
             }
 
             adjustments = initial;
+            lastSavedAdjustments = cloneAdjustments(initial);
             initHistory(initial);
+
+            // Crash-safe Draft Recovery: check if an unsaved draft exists for this photo
+            const existingDraft = loadDarkroomDraft(target.id);
+            if (existingDraft && hasSubstantiveDraftDiff(existingDraft.adjustments, initial)) {
+                pendingDraft = existingDraft;
+            } else {
+                pendingDraft = null;
+            }
 
             if (isUnmodifiedState(initial)) {
                 // Single 1600px render populates BOTH origCanvasEl and canvasEl (cuts open time in half!)
@@ -437,10 +602,14 @@
         const effectiveAdj = stateOverride ?? previewAdjustments ?? adjustments;
         const applyCrop = activeTool !== 'crop';
 
-        // 120fps WebGL2 fast path during live slider scrubbing on hardware GPUs
+        // 120fps WebGL2 fast path in browser mode only — on Tauri desktop use unified Rust LightCraft
+        // color science across both draft scrubs and full renders so colors never shift on release or tab switch.
         if (
+            !isTauriEnvironment() &&
             draft &&
             applyCrop &&
+            !effectiveAdj.lutId &&
+            (!effectiveAdj.softProofProfile || effectiveAdj.softProofProfile === 'off') &&
             webglRenderer?.isAvailable &&
             canUseWebGLFastPath(effectiveAdj)
         ) {
@@ -464,9 +633,23 @@
         loadError = false;
         lastRenderedW = res.imageData.width;
         lastRenderedH = res.imageData.height;
+        // Keep lastRenderedRgba strictly CLEAN (LUT applied, NO soft-proof/gamut/clipping overlays)
+        // so saved previews, exports, and Before/After cards never inherit display overlays.
         lastRenderedRgba = new Uint8ClampedArray(res.imageData.data);
 
-        const displayBuf = new Uint8ClampedArray(res.imageData.data);
+        // In native Tauri mode, browserEngine didn't run — apply 3D LUT post-pass onto the clean frame
+        if (isTauriEnvironment() && effectiveAdj.lutId) {
+            const lut = resolveCubeLutById(effectiveAdj.lutId);
+            if (lut) applyCubeLutRgba(lastRenderedRgba, lut, (effectiveAdj.lutStrength ?? 100) / 100);
+        }
+
+        // Display-only overlays (soft-proofing, gamut warning, clipping markers) operate on a separate copy
+        const softProofActive = Boolean(effectiveAdj.softProofProfile && effectiveAdj.softProofProfile !== 'off');
+        const needsDisplayCopy = softProofActive || showShadowClipping || showHighlightClipping;
+        const displayBuf = needsDisplayCopy ? new Uint8ClampedArray(lastRenderedRgba) : lastRenderedRgba;
+        if (softProofActive && effectiveAdj.softProofProfile && effectiveAdj.softProofProfile !== 'off') {
+            applySoftProofRgba(displayBuf, effectiveAdj.softProofProfile, Boolean(effectiveAdj.showGamutWarning));
+        }
         const clipStats = applyClippingOverlay(displayBuf, {
             showShadows: showShadowClipping,
             showHighlights: showHighlightClipping,
@@ -491,7 +674,11 @@
 
     function repaintClippingOverlayOnly() {
         if (!lastRenderedRgba || !canvasEl || lastRenderedW <= 0 || lastRenderedH <= 0) return;
+        const effectiveAdj = previewAdjustments ?? adjustments;
         const displayBuf = new Uint8ClampedArray(lastRenderedRgba);
+        if (effectiveAdj.softProofProfile && effectiveAdj.softProofProfile !== 'off') {
+            applySoftProofRgba(displayBuf, effectiveAdj.softProofProfile, Boolean(effectiveAdj.showGamutWarning));
+        }
         const stats = applyClippingOverlay(displayBuf, {
             showShadows: showShadowClipping,
             showHighlights: showHighlightClipping,
@@ -529,6 +716,15 @@
         loupe = computeLoupeZoom(loupe, targetZoom, cursorX, cursorY);
     }
 
+    function stepLoupeZoom(delta: number) {
+        const next = Math.max(1, Math.min(4, Number((loupe.zoom + delta).toFixed(2))));
+        setLoupeZoom(next < 1.05 ? 1 : next, 0.5, 0.5);
+    }
+
+    function resetLoupeZoom() {
+        loupe = { zoom: 1, panX: 0, panY: 0 };
+    }
+
     function cycleLoupeZoom(cursorX = 0.5, cursorY = 0.5) {
         if (loupe.zoom < 1.5) setLoupeZoom(2, cursorX, cursorY);
         else setLoupeZoom(1, 0.5, 0.5);
@@ -550,26 +746,46 @@
         };
     }
 
+    // Coalesce 120Hz-240Hz slider drags into at most 1 draft develop render per vsync frame
+    const scrubRenderCoalescer = createRafCoalescer<boolean>(() => {
+        runDevelopRender(true);
+    });
+
     function handleScrub(e: CustomEvent<AdjustmentPatchEvent>) {
         adjustments = applyPatch(e.detail).next;
-        runDevelopRender(true);
+        if (!adjustments.lensBlurEnabled && activeTool === 'lensblur') {
+            activeTool = 'adjust';
+            draggingFocus = false;
+        }
+        scrubRenderCoalescer.schedule(true);
     }
 
     function handleChange(e: CustomEvent<AdjustmentPatchEvent>) {
+        scrubRenderCoalescer.cancel();
         const { next, label } = applyPatch(e.detail);
         adjustments = next;
+        if (!adjustments.lensBlurEnabled && activeTool === 'lensblur') {
+            activeTool = 'adjust';
+            draggingFocus = false;
+        }
         pushHistory(adjustments, label);
         runDevelopRender(false);
     }
 
     function handleReplaceState(e: CustomEvent<AdjustmentState>) {
+        scrubRenderCoalescer.cancel();
         previewAdjustments = null;
         adjustments = cloneAdjustments(e.detail);
+        if (!adjustments.lensBlurEnabled && activeTool === 'lensblur') {
+            activeTool = 'adjust';
+            draggingFocus = false;
+        }
         pushHistory(adjustments, 'Apply Recipe');
         runDevelopRender(false);
     }
 
     function handlePreviewState(e: CustomEvent<AdjustmentState | null>) {
+        if (!e.detail && !previewAdjustments) return;
         previewAdjustments = e.detail ? cloneAdjustments(e.detail) : null;
         runDevelopRender(Boolean(previewAdjustments));
     }
@@ -600,6 +816,8 @@
                 await runDevelopRender(false);
                 pushToast('Applied Auto Tone & White Balance', 'success');
             }
+        } catch (err) {
+            reportFailure('Auto Enhance', err);
         } finally {
             autoEnhancing = false;
         }
@@ -648,37 +866,277 @@
                 photoId: photo.id,
                 paramsJson: JSON.stringify(toDevelopSettings(adjustments)),
             });
-            if (canvasEl && canvasEl.width > 0) {
-                setEditedPreview(photo.id, canvasEl.toDataURL('image/jpeg', 0.9));
+            setPhotoAdjustments(photo.id, cloneAdjustments(adjustments));
+            const clean = getCleanAfterCanvas();
+            if (clean && clean.width > 0) {
+                setEditedPreview(photo.id, clean.toDataURL('image/jpeg', 0.9));
             }
+            clearDarkroomDraft(photo.id);
+            lastSavedAdjustments = cloneAdjustments(adjustments);
+            pendingDraft = null;
             pushToast('Saved edits', 'success');
         } catch (err) {
-            console.error(err);
-            pushToast('Failed to save edits', 'error');
+            reportFailure('Save edits', err);
         } finally {
             isSaving = false;
         }
     }
 
+    interface ExportSnapshot {
+        photoPath: string;
+        photoFilename: string;
+        adjustments: AdjustmentState;
+        destPathOverride?: string;
+    }
+
+    function buildDefaultExportPath(sourcePath: string, filename: string): string {
+        const lastSep = Math.max(sourcePath.lastIndexOf('/'), sourcePath.lastIndexOf('\\'));
+        if (lastSep > 0) {
+            const sep = sourcePath.includes('\\') && !sourcePath.includes('/') ? '\\' : '/';
+            return `${sourcePath.slice(0, lastSep)}${sep}${filename}`;
+        }
+        return filename;
+    }
+
+    async function performMasterExport(
+        opts: ExportImageOptions,
+        snapshot?: ExportSnapshot,
+    ): Promise<{ cancelled?: boolean; actualFormatLabel: string }> {
+        const snap: ExportSnapshot = snapshot ?? {
+            photoPath: photo.path,
+            photoFilename: photo.filename,
+            adjustments: cloneAdjustments(adjustments),
+        };
+        const ext = opts.format === 'jpeg' ? 'jpg' : opts.format === 'tiff' ? 'tif' : opts.format;
+        const stem = snap.photoFilename.replace(/\.[^.]+$/, '');
+        const colorSpace = opts.colorSpace ?? 'srgb';
+        let outFilename = `${stem}_galleria_${colorSpace}.${ext}`;
+        let actualFormatLabel = opts.format === 'tiff' ? '16-bit TIFF' : opts.format.toUpperCase();
+
+        if (!isTauriEnvironment()) {
+            const rendered =
+                (await renderBrowserExportFrame(snap.photoPath, snap.adjustments, opts.maxLongEdge)) ??
+                (lastRenderedRgba && lastRenderedW > 0 && lastRenderedH > 0
+                    ? { rgba: lastRenderedRgba, width: lastRenderedW, height: lastRenderedH }
+                    : null);
+            if (!rendered) {
+                throw new Error('Could not decode source image for export');
+            }
+
+            if (opts.format === 'tiff') {
+                const tiffBytes = encodeTiff16(
+                    rendered.width,
+                    rendered.height,
+                    rendered.rgba,
+                    colorSpace,
+                    300,
+                );
+                const blob = new Blob([tiffBytes.buffer as ArrayBuffer], { type: 'image/tiff' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = outFilename;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 4000);
+            } else {
+                const exportRgba = convertRgba8ToColorSpace(rendered.rgba, colorSpace);
+                const clean = document.createElement('canvas');
+                clean.width = rendered.width;
+                clean.height = rendered.height;
+                const cctx = clean.getContext('2d');
+                cctx?.putImageData(new ImageData(exportRgba, rendered.width, rendered.height), 0, 0);
+
+                let mime =
+                    opts.format === 'png'
+                        ? 'image/png'
+                        : opts.format === 'webp'
+                          ? 'image/webp'
+                          : opts.format === 'avif'
+                            ? 'image/avif'
+                            : 'image/jpeg';
+
+                const quality = Math.min(1, Math.max(0.5, opts.quality / 100));
+                let dataUrl = clean.toDataURL(mime, quality);
+
+                // Detect browsers without canvas AVIF/WebP encoding so we never write mismatched bytes
+                if (opts.format === 'avif' && !dataUrl.startsWith('data:image/avif')) {
+                    const webpUrl = clean.toDataURL('image/webp', quality);
+                    if (webpUrl.startsWith('data:image/webp')) {
+                        dataUrl = webpUrl;
+                        outFilename = `${stem}_galleria_${colorSpace}.webp`;
+                        actualFormatLabel = 'WebP (browser AVIF unavailable)';
+                    } else {
+                        dataUrl = clean.toDataURL('image/png');
+                        outFilename = `${stem}_galleria_${colorSpace}.png`;
+                        actualFormatLabel = 'PNG (browser AVIF unavailable)';
+                    }
+                } else if (opts.format === 'webp' && !dataUrl.startsWith('data:image/webp')) {
+                    dataUrl = clean.toDataURL('image/png');
+                    outFilename = `${stem}_galleria_${colorSpace}.png`;
+                    actualFormatLabel = 'PNG (browser WebP unavailable)';
+                }
+
+                let downloadHref = dataUrl;
+                let revokeUrl: string | null = null;
+                if (dataUrl.startsWith('data:image/jpeg;base64,') || dataUrl.startsWith('data:image/png;base64,')) {
+                    const isPng = dataUrl.startsWith('data:image/png;base64,');
+                    const bin = atob(dataUrl.slice(dataUrl.indexOf(',') + 1));
+                    const rawBytes = new Uint8Array(bin.length);
+                    for (let bi = 0; bi < bin.length; bi++) rawBytes[bi] = bin.charCodeAt(bi);
+                    const tagged = isPng
+                        ? injectPngIccProfile(rawBytes, colorSpace)
+                        : injectJpegIccProfile(rawBytes, colorSpace);
+                    const blob = new Blob([tagged.buffer as ArrayBuffer], {
+                        type: isPng ? 'image/png' : 'image/jpeg',
+                    });
+                    revokeUrl = URL.createObjectURL(blob);
+                    downloadHref = revokeUrl;
+                }
+
+                clean.width = 0;
+                clean.height = 0;
+
+                const a = document.createElement('a');
+                a.href = downloadHref;
+                a.download = outFilename;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                if (revokeUrl) {
+                    setTimeout(() => URL.revokeObjectURL(revokeUrl as string), 4000);
+                }
+            }
+        } else {
+            let destPath = snap.destPathOverride ?? null;
+            if (!destPath) {
+                const defaultPath = buildDefaultExportPath(snap.photoPath, outFilename);
+                destPath = await pickSaveFile('Export Photograph', defaultPath, [
+                    { name: `${actualFormatLabel} Image`, extensions: [ext] },
+                ]);
+                if (!destPath) {
+                    return { cancelled: true, actualFormatLabel };
+                }
+            }
+            await exportImage(snap.photoPath, snap.adjustments, opts, destPath);
+        }
+
+        if (opts.writeXmp) {
+            await writeXmpSidecar(snap.photoPath, snap.adjustments, { filename: snap.photoFilename });
+        }
+        return { actualFormatLabel };
+    }
+
     async function handleExport(e: CustomEvent<ExportImageOptions>) {
         isExporting = true;
         try {
-            const ext = e.detail.format === 'jpeg' ? 'jpg' : e.detail.format;
-            const stem = photo.filename.replace(/\.[^.]+$/, '');
-            await exportImage(photo.path, adjustments, e.detail, `${stem}_galleria_01.${ext}`);
+            const res = await performMasterExport(e.detail);
+            if (res.cancelled) return;
             showExportDialog = false;
-            pushToast(`Exported ${e.detail.format.toUpperCase()}`, 'success');
+            pushToast(
+                `Exported ${res.actualFormatLabel} (${e.detail.colorSpace ?? 'srgb'})`,
+                'success',
+            );
         } catch (err) {
             console.error(err);
-            pushToast('Export failed', 'error');
+            reportFailure('Export photograph', err);
         } finally {
             isExporting = false;
         }
     }
 
+    async function handleQueueExport(e: CustomEvent<ExportImageOptions>) {
+        const opts = { ...e.detail };
+        const ext = opts.format === 'jpeg' ? 'jpg' : opts.format === 'tiff' ? 'tif' : opts.format;
+        const stem = photo.filename.replace(/\.[^.]+$/, '');
+        const colorSpace = opts.colorSpace ?? 'display-p3';
+        const outFilename = `${stem}_galleria_${colorSpace}.${ext}`;
+
+        // On desktop, prompt destination once before queuing so background execution never stalls or writes to CWD
+        let destPathOverride: string | undefined;
+        if (isTauriEnvironment()) {
+            const picked = await pickSaveFile(
+                'Choose Destination for Queued Export',
+                buildDefaultExportPath(photo.path, outFilename),
+                [{ name: `${opts.format.toUpperCase()} Image`, extensions: [ext] }],
+            );
+            if (!picked) return;
+            destPathOverride = picked;
+        }
+
+        // Snapshot state now so closing Darkroom or switching photos never corrupts queued jobs
+        const snapshot: ExportSnapshot = {
+            photoPath: photo.path,
+            photoFilename: photo.filename,
+            adjustments: cloneAdjustments(adjustments),
+            destPathOverride,
+        };
+        const jobFormat: ExportFileFormat =
+            opts.format === 'tiff'
+                ? 'tiff16'
+                : opts.format === 'png'
+                  ? 'png'
+                  : opts.format === 'webp'
+                    ? 'webp'
+                    : opts.format === 'avif'
+                      ? 'avif'
+                      : 'jpeg';
+        enqueueExportJobs([
+            {
+                photoId: photo.id,
+                filename: snapshot.photoFilename,
+                format: jobFormat,
+                colorSpace,
+                writeXmp: Boolean(opts.writeXmp),
+                execute: async () => {
+                    await performMasterExport(opts, snapshot);
+                },
+            },
+        ]);
+        showExportDialog = false;
+        pushToast(`Queued ${snapshot.photoFilename} in Batch Exporter`, 'info');
+    }
+
     async function handleExportXmp() {
-        await writeXmpSidecar(photo.path, adjustments);
-        pushToast('Exported XMP sidecar', 'success');
+        try {
+            await writeXmpSidecar(photo.path, adjustments, { filename: photo.filename });
+            pushToast('Exported standard Adobe .xmp sidecar', 'success');
+        } catch (err) {
+            reportFailure('Export XMP sidecar', err);
+        }
+    }
+
+    function restorePendingDraft() {
+        if (!pendingDraft) return;
+        adjustments = cloneAdjustments(pendingDraft.adjustments);
+        pushHistory(adjustments, 'Restored Unsaved Draft');
+        pendingDraft = null;
+        runDevelopRender(false);
+        pushToast('Restored unsaved Darkroom draft', 'success');
+    }
+
+    function discardPendingDraft() {
+        clearDarkroomDraft(photo.id);
+        pendingDraft = null;
+    }
+
+    function navigateRelativePhoto(delta: number) {
+        const idx = $photos.findIndex((p) => p.id === photo.id);
+        const next = $photos[idx + delta];
+        if (next) dispatch('selectPhoto', next);
+    }
+
+    function handleImportRecipe(
+        e: CustomEvent<{ name: string; adjustments: Partial<AdjustmentState>; lutId?: string | null }>
+    ) {
+        adjustments = {
+            ...cloneAdjustments(defaultAdjustments),
+            ...e.detail.adjustments,
+            lutId: e.detail.lutId ?? null,
+        };
+        pushHistory(adjustments, `Import Recipe: ${e.detail.name}`);
+        runDevelopRender(false);
     }
 
     function getCleanAfterCanvas(): HTMLCanvasElement {
@@ -760,9 +1218,12 @@
         dispatch('openAtelier', photo);
     }
 
-    function setTool(tool: EditorTool) {
+    async function setTool(tool: EditorTool) {
         const prev = activeTool;
         activeTool = tool;
+        if (tool !== 'lensblur') {
+            draggingFocus = false;
+        }
         if (tool === 'crop') {
             loupe = { zoom: 1, panX: 0, panY: 0 };
         }
@@ -774,12 +1235,12 @@
                     lensBlurEnabled: true,
                     lensBlurAmount: adjustments.lensBlurAmount > 0 ? adjustments.lensBlurAmount : 38,
                 };
-                runDevelopRender(false);
+                await runDevelopRender(false);
             }
         }
-        if (prev === 'crop' || tool === 'crop') {
-            renderOriginalCanvas(photo.path, adjustments, tool !== 'crop');
-            runDevelopRender(false);
+        if ((prev === 'crop' || tool === 'crop') && hasActiveCropGeometry(adjustments)) {
+            await renderOriginalCanvas(photo.path, adjustments, tool !== 'crop');
+            await runDevelopRender(false);
         }
         renderRubylithCanvas();
     }
@@ -846,10 +1307,54 @@
     }
 
     function handleCanvasWheel(e: WheelEvent) {
+        if (e.ctrlKey || e.metaKey) {
+            // Trackpad pinch-to-zoom or Ctrl+Wheel Loupe zoom
+            e.preventDefault();
+            const pt = getCanvasNormCoords(e);
+            const factor = e.deltaY < 0 ? 1.15 : 0.87;
+            const nextZoom = Math.max(1, Math.min(4, Number((loupe.zoom * factor).toFixed(2))));
+            loupe = computeLoupeZoom(loupe, nextZoom < 1.05 ? 1 : nextZoom, pt?.x ?? 0.5, pt?.y ?? 0.5);
+            return;
+        }
         if (!isBrushActive) return;
         e.preventDefault();
         const delta = e.deltaY < 0 ? 1.2 : -1.2;
         maskBrushSize = Math.max(1.5, Math.min(25, Number((maskBrushSize + delta).toFixed(1))));
+    }
+
+    function handleCanvasTouchStart(e: TouchEvent) {
+        if (e.touches.length === 2) {
+            const dx = e.touches[0].clientX - e.touches[1].clientX;
+            const dy = e.touches[0].clientY - e.touches[1].clientY;
+            pinchStartDist = Math.hypot(dx, dy);
+            pinchStartZoom = loupe.zoom;
+        }
+    }
+
+    function handleCanvasTouchMove(e: TouchEvent) {
+        if (e.touches.length === 2 && pinchStartDist > 10) {
+            e.preventDefault();
+            const dx = e.touches[0].clientX - e.touches[1].clientX;
+            const dy = e.touches[0].clientY - e.touches[1].clientY;
+            const ratio = Math.hypot(dx, dy) / pinchStartDist;
+            const nextZoom = Math.max(1, Math.min(4, Number((pinchStartZoom * ratio).toFixed(2))));
+            loupe = computeLoupeZoom(loupe, nextZoom < 1.05 ? 1 : nextZoom, 0.5, 0.5);
+        }
+    }
+
+    function handleCanvasTouchEnd(e: TouchEvent) {
+        if (e.touches.length < 2) pinchStartDist = 0;
+    }
+
+    function clearHoldCompare() {
+        if (holdCompareTimer) {
+            clearTimeout(holdCompareTimer);
+            holdCompareTimer = null;
+        }
+        if (holdingOriginal) {
+            holdingOriginal = false;
+            if (compareMode === 'original') compareMode = 'off';
+        }
     }
 
     function handleCanvasPointerDown(e: PointerEvent) {
@@ -857,6 +1362,19 @@
         if ((spaceHeld || activeTool === 'adjust') && loupe.zoom > 1.01) {
             panningLoupe = true;
             panStart = { x: e.clientX, y: e.clientY, panX: loupe.panX, panY: loupe.panY };
+            return;
+        }
+
+        // In default adjust mode at 1x zoom: support press-and-hold Before/After + horizontal swipe between frames
+        if (activeTool === 'adjust' && loupe.zoom <= 1.01 && e.button === 0) {
+            swipeStart = { x: e.clientX, y: e.clientY, time: Date.now() };
+            clearHoldCompare();
+            holdCompareTimer = setTimeout(() => {
+                if (swipeStart && compareMode === 'off') {
+                    holdingOriginal = true;
+                    compareMode = 'original';
+                }
+            }, 280);
             return;
         }
 
@@ -977,7 +1495,17 @@
         }
     }
 
-    function handleCanvasPointerUp() {
+    function handleCanvasPointerUp(e?: PointerEvent) {
+        if (swipeStart && e && !holdingOriginal) {
+            const dx = e.clientX - swipeStart.x;
+            const dy = e.clientY - swipeStart.y;
+            const dt = Date.now() - swipeStart.time;
+            if (dt < 450 && Math.abs(dx) > 72 && Math.abs(dx) > Math.abs(dy) * 1.6) {
+                navigateRelativePhoto(dx < 0 ? 1 : -1);
+            }
+        }
+        swipeStart = null;
+        clearHoldCompare();
         if (panningLoupe) panningLoupe = false;
         if (draggingSplit) draggingSplit = false;
         if (draggingFocus) {
@@ -1011,6 +1539,15 @@
         } else if (lower === 'z' && !e.metaKey && !e.ctrlKey) {
             e.preventDefault();
             cycleLoupeZoom(0.5, 0.5);
+        } else if ((e.key === '+' || e.key === '=') && !e.altKey) {
+            e.preventDefault();
+            stepLoupeZoom(0.5);
+        } else if (e.key === '-' && !e.altKey) {
+            e.preventDefault();
+            stepLoupeZoom(-0.5);
+        } else if (e.key === '0' && !e.altKey) {
+            e.preventDefault();
+            resetLoupeZoom();
         } else if (lower === 'o' && !e.metaKey && !e.ctrlKey && activeTool === 'mask') {
             e.preventDefault();
             toggleMaskOverlay();
@@ -1023,8 +1560,12 @@
         } else if (e.key === ' ' && loupe.zoom > 1.01) {
             e.preventDefault();
             spaceHeld = true;
-        } else if (e.key === 'Escape' && activeTool !== 'adjust') {
-            setTool('adjust');
+        } else if (e.key === 'Escape') {
+            if (activeTool !== 'adjust') {
+                setTool('adjust');
+            } else if (loupe.zoom > 1.01) {
+                resetLoupeZoom();
+            }
         }
     }
 
@@ -1038,13 +1579,30 @@
         window.addEventListener('keyup', handleKeyup);
         window.addEventListener('pointermove', handleCanvasPointerMove);
         window.addEventListener('pointerup', handleCanvasPointerUp);
+        if (stageContainerEl && typeof ResizeObserver !== 'undefined') {
+            const measure = () => {
+                if (!stageContainerEl) return;
+                stageBoxW = stageContainerEl.clientWidth;
+                stageBoxH = stageContainerEl.clientHeight;
+            };
+            measure();
+            stageResizeObserver = new ResizeObserver(measure);
+            stageResizeObserver.observe(stageContainerEl);
+        }
     });
 
     onDestroy(() => {
+        clearHoldCompare();
+        if (photo && hasSubstantiveDraftDiff(adjustments, lastSavedAdjustments)) {
+            saveDarkroomDraft(photo.id, photo.filename, adjustments);
+        }
+        stageResizeObserver?.disconnect();
+        stageResizeObserver = null;
         window.removeEventListener('keydown', handleKeydown);
         window.removeEventListener('keyup', handleKeyup);
         window.removeEventListener('pointermove', handleCanvasPointerMove);
         window.removeEventListener('pointerup', handleCanvasPointerUp);
+        scrubRenderCoalescer.cancel();
         if (maskScrubRaf) cancelAnimationFrame(maskScrubRaf);
         webglRenderer?.dispose();
         webglRenderer = null;
@@ -1062,8 +1620,13 @@
 
 <!-- Dedicated Neutral Darkroom Surface (Apple Photos Edit aesthetic — single ultra-clean header) -->
 <div class="darkroom-surface flex h-full flex-col overflow-hidden" style="background: var(--bg-base); color: var(--text-primary);">
+    <FramelessDragBar tone="dark" paddingClass="px-3 sm:px-5" />
     <!-- Single Minimalist Top Bar (Zero Duplicate Tools!) -->
-    <header class="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-2 px-3 py-2 sm:px-5 sm:gap-3">
+    <!-- svelte-ignore a11y-no-static-element-interactions -->
+    <header
+        on:mousedown={startDragAppWindow}
+        class="flex shrink-0 flex-wrap items-center justify-between gap-2 px-3 sm:px-5 sm:gap-3 {$windowControlsVisible ? 'min-h-11 pt-0.5 pb-1.5' : 'min-h-14 py-2'}"
+    >
         <!-- Left: Circular Back + Quiet Title -->
         <div class="flex min-w-0 items-center gap-2.5 sm:gap-3">
             <button
@@ -1113,22 +1676,42 @@
                 Split
             </button>
             <span class="mx-0.5 h-3.5 w-px" style="background: var(--border-subtle);" />
-            <button
-                type="button"
-                data-loupe-zoom
-                class="flex items-center gap-1 rounded-full px-2.5 py-1 font-mono-tech text-[11px] font-medium whitespace-nowrap transition-colors"
-                style="background: {loupe.zoom > 1.01 ? 'var(--accent-subtle)' : 'transparent'}; color: {loupe.zoom > 1.01 ? 'var(--accent-text)' : 'var(--text-secondary)'};"
-                title="Toggle 200% Loupe Zoom (Z) · Hold Space to pan"
-                on:click={() => cycleLoupeZoom(0.5, 0.5)}
-            >
-                {#if loupe.zoom > 1.01}
+            <div class="flex items-center gap-0.5">
+                <button
+                    type="button"
+                    data-loupe-zoom-out
+                    disabled={loupe.zoom <= 1.01}
+                    class="flex h-7 w-7 items-center justify-center rounded-full transition-opacity disabled:opacity-30 hover:bg-white/5"
+                    style="color: var(--text-secondary);"
+                    title="Zoom Out (-)"
+                    aria-label="Zoom out"
+                    on:click={() => stepLoupeZoom(-0.5)}
+                >
                     <ZoomOut size={12} />
-                    {Math.round(loupe.zoom * 100)}%
-                {:else}
+                </button>
+                <button
+                    type="button"
+                    data-loupe-zoom
+                    class="flex items-center gap-1 rounded-full px-2 py-1 font-mono-tech text-[11px] font-medium whitespace-nowrap transition-colors"
+                    style="background: {loupe.zoom > 1.01 ? 'var(--accent-subtle)' : 'transparent'}; color: {loupe.zoom > 1.01 ? 'var(--accent-text)' : 'var(--text-secondary)'};"
+                    title={loupe.zoom > 1.01 ? 'Reset to Fit (0 or Z)' : 'Toggle 200% Loupe Zoom (Z)'}
+                    on:click={() => cycleLoupeZoom(0.5, 0.5)}
+                >
+                    {loupe.zoom > 1.01 ? `${Math.round(loupe.zoom * 100)}%` : 'Fit'}
+                </button>
+                <button
+                    type="button"
+                    data-loupe-zoom-in
+                    disabled={loupe.zoom >= 3.99}
+                    class="flex h-7 w-7 items-center justify-center rounded-full transition-opacity disabled:opacity-30 hover:bg-white/5"
+                    style="color: var(--text-secondary);"
+                    title="Zoom In (+)"
+                    aria-label="Zoom in"
+                    on:click={() => stepLoupeZoom(0.5)}
+                >
                     <ZoomIn size={12} />
-                    Fit
-                {/if}
-            </button>
+                </button>
+            </div>
             <span class="mx-0.5 h-3.5 w-px" style="background: var(--border-subtle);" />
             <button
                 type="button"
@@ -1187,18 +1770,50 @@
         </div>
     </header>
 
-    <!-- Main Studio Body: Stacks cleanly on mobile/tablet, side-by-side on desktop -->
-    <div class="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden px-3 pb-3 sm:px-4 lg:flex-row lg:gap-3">
+    <!-- Main Studio Body: Tight flush layout with zero wasted bottom space -->
+    <div class="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden px-2.5 pb-2 sm:px-3.5 lg:flex-row lg:gap-3">
         <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            {#if pendingDraft}
+                <div
+                    data-draft-recovery-banner
+                    class="mx-2 mb-1 flex shrink-0 items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-xs"
+                    style="background: var(--accent-subtle); border-color: var(--accent); color: var(--text-primary);"
+                >
+                    <span class="truncate">Unsaved Darkroom draft found from an earlier session.</span>
+                    <div class="flex shrink-0 items-center gap-1.5">
+                        <button
+                            type="button"
+                            class="rounded-full px-2.5 py-0.5 text-[11px] font-medium"
+                            style="background: var(--bg-elevated); color: var(--text-secondary);"
+                            on:click={discardPendingDraft}
+                        >
+                            Discard
+                        </button>
+                        <button
+                            type="button"
+                            data-restore-draft-btn
+                            class="rounded-full px-3 py-0.5 text-[11px] font-semibold"
+                            style="background: var(--accent); color: var(--accent-on);"
+                            on:click={restorePendingDraft}
+                        >
+                            Restore Draft
+                        </button>
+                    </div>
+                </div>
+            {/if}
             <!-- Canvas Stage -->
-            <div class="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-2 sm:p-4">
+            <div
+                bind:this={stageContainerEl}
+                class="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-1.5 sm:p-2.5"
+            >
                 <div
                     bind:this={stageFrameEl}
-                    class="relative inline-flex max-h-full max-w-full items-center justify-center overflow-hidden rounded-xl shadow-[0_24px_64px_rgba(0,0,0,0.65)]"
-                    style={heroStyle}
+                    data-darkroom-stage-frame
+                    class="relative flex items-center justify-center overflow-hidden rounded-xl shadow-[0_24px_64px_rgba(0,0,0,0.65)]"
+                    style="{stageSizeStyle} {heroStyle}"
                 >
                     <div
-                        class="relative inline-flex items-center justify-center transition-transform duration-150 ease-out"
+                        class="relative h-full w-full transition-transform duration-150 ease-out"
                         style="transform: scale({loupe.zoom}) translate({loupe.panX * 100}%, {loupe.panY * 100}%); transform-origin: center center;"
                     >
                         <canvas
@@ -1207,8 +1822,11 @@
                             on:pointerdown={handleCanvasPointerDown}
                             on:dblclick={handleCanvasDblClick}
                             on:wheel={handleCanvasWheel}
-                            class="block max-h-[46vh] max-w-full sm:max-h-[52vh] lg:max-h-[calc(100vh-174px)]"
-                            style="cursor: {panningLoupe ? 'grabbing' : (spaceHeld || (activeTool === 'adjust' && loupe.zoom > 1.01)) ? 'grab' : activeTool === 'heal' || activeTool === 'lensblur' ? 'crosshair' : isBrushActive ? 'none' : 'default'}; opacity: {compareMode === 'original' || loadError ? 0 : 1};"
+                            on:touchstart={handleCanvasTouchStart}
+                            on:touchmove={handleCanvasTouchMove}
+                            on:touchend={handleCanvasTouchEnd}
+                            class="block h-full w-full object-contain"
+                            style="cursor: {panningLoupe ? 'grabbing' : (spaceHeld || (activeTool === 'adjust' && loupe.zoom > 1.01)) ? 'grab' : activeTool === 'heal' || activeTool === 'lensblur' ? 'crosshair' : isBrushActive ? 'none' : 'default'}; opacity: {compareMode === 'original' || loadError ? 0 : 1}; touch-action: none;"
                         />
 
                         <!-- Rubylith Mask Coverage Overlay (O key) -->
@@ -1401,9 +2019,18 @@
                     </div>
                 {:else if loupe.zoom > 1.01}
                     <div
-                        class="pointer-events-none absolute bottom-2 left-1/2 z-[50] -translate-x-1/2 rounded-full bg-black/70 px-3 py-1 text-[11px] text-white/90 backdrop-blur-md"
+                        class="absolute bottom-2 left-1/2 z-[50] flex -translate-x-1/2 items-center gap-2 rounded-full bg-black/75 px-3 py-1 text-[11px] text-white/95 shadow-lg backdrop-blur-md"
                     >
-                        {Math.round(loupe.zoom * 100)}% Loupe · Drag to pan · Press Z to fit
+                        <span>{Math.round(loupe.zoom * 100)}% Loupe · Drag to pan</span>
+                        <button
+                            type="button"
+                            data-loupe-reset-fit
+                            class="rounded-full px-2 py-0.5 text-[10.5px] font-semibold transition-opacity hover:opacity-90"
+                            style="background: var(--accent); color: var(--accent-on);"
+                            on:click={resetLoupeZoom}
+                        >
+                            Reset to Fit
+                        </button>
                     </div>
                 {/if}
 
@@ -1433,14 +2060,14 @@
                 {/if}
             </div>
 
-            <!-- Windowed Rounded Bottom Filmstrip (bounded to <= 35 thumbnails for 120fps) -->
-            <div class="hidden h-14 shrink-0 items-center justify-center gap-2 overflow-x-auto px-3 py-1 sm:flex lg:h-16">
+            <!-- Compact Windowed Rounded Bottom Filmstrip (flush with bottom edge, bounded to <= 35 thumbnails) -->
+            <div class="hidden h-14 shrink-0 items-center justify-center gap-1.5 overflow-x-auto px-2 py-0.5 sm:flex">
                 {#each filmstripPhotos as item (item.id)}
                     {@const isCurr = item.id === photo.id}
                     <button
                         type="button"
-                        class="relative h-12 w-16 shrink-0 overflow-hidden rounded-xl transition-transform duration-150"
-                        style="box-shadow: {isCurr ? '0 0 0 2.5px var(--accent)' : 'none'}; opacity: {isCurr ? 1 : 0.55}; transform: {isCurr ? 'scale(1.04)' : 'scale(1)'};"
+                        class="relative h-11 w-14 shrink-0 overflow-hidden rounded-lg transition-transform duration-150"
+                        style="box-shadow: {isCurr ? '0 0 0 2px var(--accent)' : 'none'}; opacity: {isCurr ? 1 : 0.58}; transform: {isCurr ? 'scale(1.04)' : 'scale(1)'};"
                         title={item.filename}
                         on:click={() => dispatch('selectPhoto', item)}
                     >
@@ -1473,6 +2100,8 @@
             bind:healSize
             bind:healFeather
             bind:healOpacity
+            {virtualCopies}
+            {activeVirtualCopyId}
             photoId={photo.id}
             photoFilename={rec?.title || photo.filename}
             on:scrub={handleScrub}
@@ -1494,6 +2123,10 @@
             on:toggleShadowClip={toggleShadowClipping}
             on:toggleHighlightClip={toggleHighlightClipping}
             on:toggleMaskOverlay={toggleMaskOverlay}
+            on:openQrRecipeCard={() => (showRecipeCardModal = true)}
+            on:createVirtualCopy={handleCreateVirtualCopy}
+            on:selectVirtualCopy={handleSelectVirtualCopy}
+            on:deleteVirtualCopy={handleDeleteVirtualCopy}
         />
     </div>
 
@@ -1505,10 +2138,22 @@
             {recordingWipe}
             on:close={() => (showExportDialog = false)}
             on:export={handleExport}
+            on:queueExport={handleQueueExport}
             on:exportXmp={handleExportXmp}
             on:sendToAtelier={handleSendToAtelier}
             on:exportBeforeAfterCard={handleExportBeforeAfterCard}
             on:exportBeforeAfterWipe={handleExportBeforeAfterWipe}
+        />
+    {/if}
+
+    {#if showRecipeCardModal}
+        <RecipeCardModal
+            recipeName={filterPresets.find((p) => p.id === adjustments.activePresetId)?.name || rec?.title || 'Galleria Look'}
+            subtitle={exifInfo.subtitle}
+            {adjustments}
+            previewCanvas={canvasEl}
+            on:close={() => (showRecipeCardModal = false)}
+            on:importRecipe={handleImportRecipe}
         />
     {/if}
 </div>

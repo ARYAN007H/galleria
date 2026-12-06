@@ -71,20 +71,49 @@ export const photoFlags = writable<Record<number, CullFlag>>(
 );
 photoFlags.subscribe((v) => writeJson('galleria_flags', v));
 
-export function setPhotoRating(photoId: number, stars: number): void {
+export const photoMetaUpdatedAt = writable<Record<number, number>>(
+    readJson<Record<number, number>>('galleria_meta_updated_at', {}),
+);
+photoMetaUpdatedAt.subscribe((v) => writeJson('galleria_meta_updated_at', v));
+
+export const photoAdjustments = writable<Record<number, Partial<AdjustmentState>>>(
+    readJson<Record<number, Partial<AdjustmentState>>>('galleria_photo_adjustments', {}),
+);
+photoAdjustments.subscribe((v) => writeJson('galleria_photo_adjustments', v));
+
+function touchPhotoMetaTimestamp(photoId: number, updatedAt?: number): void {
+    const ts = typeof updatedAt === 'number' && Number.isFinite(updatedAt) && updatedAt > 0
+        ? Math.floor(updatedAt)
+        : Date.now();
+    photoMetaUpdatedAt.update((m) => ({ ...m, [photoId]: ts }));
+}
+
+export function setPhotoAdjustments(
+    photoId: number,
+    adjustments: Partial<AdjustmentState>,
+    updatedAt?: number,
+): void {
+    photoAdjustments.update((m) => ({ ...m, [photoId]: { ...adjustments } }));
+    touchPhotoMetaTimestamp(photoId, updatedAt);
+}
+
+export function setPhotoRating(photoId: number, stars: number, updatedAt?: number): void {
     const clamped = Math.max(0, Math.min(5, Math.round(stars)));
     photoRatings.update((m) => ({ ...m, [photoId]: clamped }));
+    touchPhotoMetaTimestamp(photoId, updatedAt);
 }
 
-export function setPhotoFlag(photoId: number, flag: CullFlag): void {
+export function setPhotoFlag(photoId: number, flag: CullFlag, updatedAt?: number): void {
     photoFlags.update((m) => ({ ...m, [photoId]: flag }));
+    touchPhotoMetaTimestamp(photoId, updatedAt);
 }
 
-export function togglePhotoFlag(photoId: number, flag: 'pick' | 'reject'): void {
+export function togglePhotoFlag(photoId: number, flag: 'pick' | 'reject', updatedAt?: number): void {
     photoFlags.update((m) => ({
         ...m,
         [photoId]: m[photoId] === flag ? 'none' : flag,
     }));
+    touchPhotoMetaTimestamp(photoId, updatedAt);
 }
 
 // Survey Compare (2-4 photographs side by side)
@@ -216,29 +245,50 @@ export const ambientWallHex = writable<string>('#26231F');
 export interface ToastItem {
     id: number;
     message: string;
+    detail?: string;
     tone: 'info' | 'success' | 'warning' | 'error';
 }
 
 let nextToastId = 1;
 export const toasts = writable<ToastItem[]>([]);
 
-export const MAX_VISIBLE_TOASTS = 2;
+export const MAX_VISIBLE_TOASTS = 3;
 
 export function pushToast(
     message: string,
     tone: ToastItem['tone'] = 'info',
-    durationMs = 2800,
+    durationMs?: number,
+    detail?: string,
 ): void {
     const id = nextToastId++;
+    const resolvedDuration = durationMs ?? (tone === 'error' ? 5600 : tone === 'warning' ? 4200 : 2800);
     toasts.update((list) => {
         const deduped = list.filter((t) => t.message !== message);
-        return [...deduped.slice(-(MAX_VISIBLE_TOASTS - 1)), { id, message, tone }];
+        return [...deduped.slice(-(MAX_VISIBLE_TOASTS - 1)), { id, message, detail, tone }];
     });
     if (typeof window !== 'undefined') {
         window.setTimeout(() => {
             toasts.update((list) => list.filter((t) => t.id !== id));
-        }, durationMs);
+        }, resolvedDuration);
     }
+}
+
+/**
+ * Format any thrown error into a clear, user-readable reason and show an error toast.
+ */
+export function formatErrorReason(err: unknown): string {
+    if (typeof err === 'string' && err.trim()) return err.trim();
+    if (err instanceof Error && err.message.trim()) return err.message.trim();
+    if (err && typeof err === 'object' && 'message' in err && typeof (err as { message?: unknown }).message === 'string') {
+        const msg = ((err as { message: string }).message).trim();
+        if (msg) return msg;
+    }
+    return 'An unexpected error occurred. Check permissions or disk access and try again.';
+}
+
+export function reportFailure(action: string, err: unknown): void {
+    const reason = formatErrorReason(err);
+    pushToast(`${action} failed`, 'error', 6000, reason);
 }
 
 export function dismissToast(id: number): void {

@@ -32,6 +32,9 @@
     import { computeLoupeZoom, clampLoupePan, type LoupeState } from '../lib/editing/darkroomTools';
     import { formatPhotoExif } from '../lib/virtualGrid';
     import { getCachedThumb } from '../lib/thumbLoader';
+    import { computeFocusPeakingOverlay } from '../lib/culling/burstStack';
+    import { startDragAppWindow, windowControlsVisible } from '../lib/windowChrome';
+    import FramelessDragBar from './FramelessDragBar.svelte';
     import {
         X,
         ChevronLeft,
@@ -49,6 +52,8 @@
         ZoomIn,
         ZoomOut,
         ImageOff,
+        Focus,
+        FastForward,
     } from 'lucide-svelte';
 
     const dispatch = createEventDispatcher<{
@@ -68,10 +73,86 @@
     let imgFailed = false;
     let fullImgLoaded = false;
 
-    // 100%/200% Loupe Zoom & Pan
+    // 100%/200% Loupe Zoom & Pan + Touch/Trackpad Gestures + Focus-Peaking + Auto-Advance Culling
     let loupe: LoupeState = { zoom: 1, panX: 0, panY: 0 };
     let panning = false;
     let panStart = { x: 0, y: 0, panX: 0, panY: 0 };
+    let gestureSwipeStart: { x: number; y: number; time: number } | null = null;
+    let focusPeakingEnabled = false;
+    let autoAdvanceCulling = false;
+    let focusSharpPercent = 0;
+    let focusCanvasEl: HTMLCanvasElement;
+    let navDirection: 'next' | 'prev' | null = null;
+    let navDirectionTimer: ReturnType<typeof setTimeout> | null = null;
+    let heartPopTick = 0;
+    let starPopIndex = 0;
+
+    async function drawFocusPeakFromElement(img: HTMLImageElement): Promise<boolean> {
+        if (!focusCanvasEl || !img.complete || img.naturalWidth === 0) return false;
+        const scale = Math.min(1, 680 / Math.max(1, img.naturalWidth, img.naturalHeight));
+        const w = Math.max(8, Math.round(img.naturalWidth * scale));
+        const h = Math.max(8, Math.round(img.naturalHeight * scale));
+        focusCanvasEl.width = w;
+        focusCanvasEl.height = h;
+        const ctx = focusCanvasEl.getContext('2d', { willReadFrequently: true });
+        if (!ctx) return false;
+        ctx.drawImage(img, 0, 0, w, h);
+        const imgData = ctx.getImageData(0, 0, w, h);
+        const peak = computeFocusPeakingOverlay(imgData.data, w, h, { threshold: 72 });
+        focusSharpPercent = peak.sharpPercent;
+        ctx.clearRect(0, 0, w, h);
+        ctx.putImageData(new ImageData(new Uint8ClampedArray(peak.overlay), w, h), 0, 0);
+        return true;
+    }
+
+    async function renderFocusPeakOverlay() {
+        if (!focusCanvasEl || !focusPeakingEnabled) return;
+        if (heroImgEl && heroImgEl.complete && heroImgEl.naturalWidth > 0) {
+            try {
+                if (await drawFocusPeakFromElement(heroImgEl)) return;
+            } catch {
+                // Fall through to CORS-clean thumbnail/reloaded image
+            }
+        }
+        const fallback = thumbFallbackSrc || imgSrc;
+        if (!fallback) return;
+        const probe = new Image();
+        if (!fallback.startsWith('blob:') && !fallback.startsWith('data:')) {
+            probe.crossOrigin = 'anonymous';
+        }
+        probe.onload = async () => {
+            if (!focusPeakingEnabled) return;
+            try {
+                await drawFocusPeakFromElement(probe);
+            } catch {
+                const ctx = focusCanvasEl?.getContext('2d', { willReadFrequently: true });
+                if (ctx && focusCanvasEl) ctx.clearRect(0, 0, focusCanvasEl.width, focusCanvasEl.height);
+                pushToast('Focus Peaking unavailable for this image source (cross-origin protected)', 'info');
+            }
+        };
+        probe.src = fallback;
+    }
+
+    function toggleFocusPeaking() {
+        focusPeakingEnabled = !focusPeakingEnabled;
+        if (focusPeakingEnabled) {
+            tick().then(() => void renderFocusPeakOverlay());
+            pushToast('Focus Peaking ON — sharp edges highlighted in amber', 'info');
+        } else {
+            focusSharpPercent = 0;
+            pushToast('Focus Peaking OFF', 'info');
+        }
+    }
+
+    function toggleAutoAdvance() {
+        autoAdvanceCulling = !autoAdvanceCulling;
+        pushToast(
+            autoAdvanceCulling
+                ? 'Auto-Next ON — advances automatically after rating (1–5) or flagging (P/X)'
+                : 'Auto-Next OFF',
+            'info',
+        );
+    }
 
     $: currentPhoto = $selectedPhoto;
     $: isVideo = currentPhoto?.mediaType === 'video';
@@ -89,8 +170,20 @@
             lastHeroId = currentPhoto.id;
             imgFailed = false;
             fullImgLoaded = false;
+            focusSharpPercent = 0;
             loupe = { zoom: 1, panX: 0, panY: 0 };
             runHeroFlip(currentPhoto.id);
+            // Warm adjacent prev/next full images so arrow navigation has zero white flash
+            if (typeof Image !== 'undefined') {
+                for (const offset of [-1, 1]) {
+                    const neighbor = $filteredPhotos[currentIdx + offset];
+                    if (neighbor && neighbor.mediaType !== 'video') {
+                        const preload = new Image();
+                        preload.decoding = 'async';
+                        preload.src = $editedPreviewCache[neighbor.id] || convertFileSource(neighbor.path);
+                    }
+                }
+            }
         }
     } else {
         if (lastHeroId !== -1) {
@@ -152,18 +245,40 @@
         }
     }
 
+    function triggerNavDirection(dir: 'next' | 'prev') {
+        navDirection = dir;
+        if (navDirectionTimer) clearTimeout(navDirectionTimer);
+        navDirectionTimer = setTimeout(() => {
+            navDirection = null;
+            navDirectionTimer = null;
+        }, 240);
+    }
+
     function prev() {
-        if (currentIdx > 0) selectedPhoto.set($filteredPhotos[currentIdx - 1]);
+        if (currentIdx > 0) {
+            triggerNavDirection('prev');
+            selectedPhoto.set($filteredPhotos[currentIdx - 1]);
+        }
     }
 
     function next() {
         if (currentIdx >= 0 && currentIdx < $filteredPhotos.length - 1) {
+            triggerNavDirection('next');
             selectedPhoto.set($filteredPhotos[currentIdx + 1]);
         }
     }
 
     function toggleDetailLoupe(cx = 0.5, cy = 0.5) {
         loupe = computeLoupeZoom(loupe, loupe.zoom > 1.01 ? 1 : 2.2, cx, cy);
+    }
+
+    function stepDetailLoupe(delta: number) {
+        const next = Math.max(1, Math.min(4, Number((loupe.zoom + delta).toFixed(2))));
+        loupe = computeLoupeZoom(loupe, next < 1.05 ? 1 : next, 0.5, 0.5);
+    }
+
+    function resetDetailLoupe() {
+        loupe = { zoom: 1, panX: 0, panY: 0 };
     }
 
     function handleStageDblClick(e: MouseEvent) {
@@ -174,8 +289,21 @@
         toggleDetailLoupe(cx, cy);
     }
 
+    function handleStageWheel(e: WheelEvent) {
+        if (!e.ctrlKey && !e.metaKey) return;
+        e.preventDefault();
+        const factor = e.deltaY < 0 ? 1.15 : 0.87;
+        const nextZoom = Math.max(1, Math.min(4, Number((loupe.zoom * factor).toFixed(2))));
+        loupe = computeLoupeZoom(loupe, nextZoom < 1.05 ? 1 : nextZoom, 0.5, 0.5);
+    }
+
     function handleStagePointerDown(e: PointerEvent) {
-        if (loupe.zoom <= 1.01) return;
+        if (loupe.zoom <= 1.01) {
+            if (e.button === 0) {
+                gestureSwipeStart = { x: e.clientX, y: e.clientY, time: Date.now() };
+            }
+            return;
+        }
         panning = true;
         panStart = { x: e.clientX, y: e.clientY, panX: loupe.panX, panY: loupe.panY };
     }
@@ -188,25 +316,45 @@
         loupe = { ...loupe, ...clampLoupePan(loupe.zoom, panStart.panX + dx, panStart.panY + dy) };
     }
 
-    function handleWindowPointerUp() {
+    function handleWindowPointerUp(e?: PointerEvent) {
+        if (gestureSwipeStart && e && loupe.zoom <= 1.01) {
+            const dx = e.clientX - gestureSwipeStart.x;
+            const dy = e.clientY - gestureSwipeStart.y;
+            const dt = Date.now() - gestureSwipeStart.time;
+            if (dt < 450) {
+                if (dy > 95 && Math.abs(dy) > Math.abs(dx) * 1.5) {
+                    dispatch('close');
+                } else if (Math.abs(dx) > 72 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+                    if (dx < 0) next();
+                    else prev();
+                }
+            }
+        }
+        gestureSwipeStart = null;
         panning = false;
     }
 
     function rateWithHud(photoId: number, stars: number) {
+        starPopIndex = stars;
         setPhotoRating(photoId, stars);
         if (stars === 0) showCullingHud('Rating Cleared', rec?.title || currentPhoto?.filename, 'neutral');
         else showCullingHud('★'.repeat(stars) + '☆'.repeat(5 - stars), `${stars} of 5 Stars`, 'accent');
+        if (autoAdvanceCulling && stars > 0) {
+            setTimeout(() => next(), 160);
+        }
     }
 
     function flagWithHud(photoId: number, kind: 'pick' | 'reject') {
-        const prev = $photoFlags[photoId] ?? 'none';
+        const prevFlag = $photoFlags[photoId] ?? 'none';
         togglePhotoFlag(photoId, kind);
-        if (prev === kind) {
+        if (prevFlag === kind) {
             showCullingHud('Flag Cleared', rec?.title || currentPhoto?.filename, 'neutral');
         } else if (kind === 'pick') {
             showCullingHud('Picked', 'Added to keeper selection', 'accent');
+            if (autoAdvanceCulling) setTimeout(() => next(), 160);
         } else {
             showCullingHud('Rejected', 'Marked for archive cleanup', 'danger');
+            if (autoAdvanceCulling) setTimeout(() => next(), 160);
         }
     }
 
@@ -263,13 +411,21 @@
         if (!currentPhoto) return;
         if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
         const lower = e.key.toLowerCase();
-        if (e.key === 'Escape') dispatch('close');
-        else if (e.key === 'ArrowLeft') prev();
+        if (e.key === 'Escape') {
+            if (loupe.zoom > 1.01) resetDetailLoupe();
+            else dispatch('close');
+        } else if (e.key === 'ArrowLeft') prev();
         else if (e.key === 'ArrowRight') next();
         else if (lower === 'i') showInfo = !showInfo;
         else if (lower === 'z' && !e.metaKey && !e.ctrlKey) {
             e.preventDefault();
             toggleDetailLoupe(0.5, 0.5);
+        } else if ((e.key === '+' || e.key === '=') && !e.altKey) {
+            e.preventDefault();
+            stepDetailLoupe(0.5);
+        } else if (e.key === '-' && !e.altKey) {
+            e.preventDefault();
+            stepDetailLoupe(-0.5);
         } else if (lower === 'p') flagWithHud(currentPhoto.id, 'pick');
         else if (lower === 'x') flagWithHud(currentPhoto.id, 'reject');
         else if (lower === 'd') dispatch('openDarkroom', currentPhoto);
@@ -284,6 +440,7 @@
     });
 
     onDestroy(() => {
+        if (navDirectionTimer) clearTimeout(navDirectionTimer);
         window.removeEventListener('keydown', handleKeydown);
         window.removeEventListener('pointermove', handleWindowPointerMove);
         window.removeEventListener('pointerup', handleWindowPointerUp);
@@ -293,15 +450,20 @@
 
 {#if currentPhoto}
     <div
-        class="fixed inset-0 z-[900] flex flex-col transition-colors duration-500"
+        class="backdrop-enter fixed inset-0 z-[900] flex flex-col transition-colors duration-500"
         style="background: {dynamicTokens ? `radial-gradient(circle at 42% 48%, ${dynamicTokens.surfaceTint}, transparent 68%), var(--bg-base)` : 'var(--bg-base)'};"
         role="dialog"
         aria-modal="true"
         aria-label="Photograph Inspection"
     >
+        <!-- Seamless Top Frameless Drag Bar -->
+        <FramelessDragBar bg="var(--bg-elevated)" paddingClass="px-3 sm:px-5" />
+
         <!-- Top Inspection Bar -->
+        <!-- svelte-ignore a11y-no-static-element-interactions -->
         <header
-            class="flex h-13 shrink-0 items-center justify-between gap-2 border-b px-3 sm:gap-4 sm:px-5"
+            on:mousedown={startDragAppWindow}
+            class="flex shrink-0 items-center justify-between gap-2 border-b px-3 sm:gap-4 sm:px-5 {$windowControlsVisible ? 'h-11' : 'h-13'}"
             style="border-color: var(--border-subtle); background: var(--bg-elevated);"
         >
             <div class="flex min-w-0 items-center gap-2 sm:gap-3">
@@ -319,7 +481,7 @@
                         {rec?.title || currentPhoto.filename}
                     </h2>
                     <p class="font-mono-tech hidden truncate text-[10px] sm:block" style="color: var(--text-tertiary);">
-                        {currentIdx + 1} / {$filteredPhotos.length} · {currentPhoto.filename}
+                        {currentIdx + 1} / {$filteredPhotos.length} · {currentPhoto.filename}{#if focusPeakingEnabled && focusSharpPercent > 0} · Peak {focusSharpPercent}%{/if}
                     </p>
                 </div>
             </div>
@@ -328,18 +490,72 @@
                 {#if !isVideo}
                     <button
                         type="button"
-                        data-detail-loupe
-                        class="hidden items-center gap-1 rounded-full px-3 py-1.5 font-mono-tech text-[11px] font-medium whitespace-nowrap transition-colors sm:flex"
-                        style="background: {loupe.zoom > 1.01 ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; color: {loupe.zoom > 1.01 ? 'var(--accent-text)' : 'var(--text-secondary)'};"
-                        title="Toggle Loupe Zoom (Z)"
-                        on:click={() => toggleDetailLoupe(0.5, 0.5)}
+                        data-detail-focus-peak
+                        aria-pressed={focusPeakingEnabled}
+                        class="hidden items-center gap-1 rounded-full border px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap transition-colors md:flex"
+                        style="background: {focusPeakingEnabled ? 'rgba(245, 158, 11, 0.2)' : 'var(--bg-surface)'}; border-color: {focusPeakingEnabled ? '#f59e0b' : 'transparent'}; color: {focusPeakingEnabled ? '#f59e0b' : 'var(--text-secondary)'};"
+                        title="Toggle 1:1 Focus-Peaking Sharpness Overlay"
+                        on:click={toggleFocusPeaking}
                     >
-                        {#if loupe.zoom > 1.01}
-                            <ZoomOut size={12} /> {Math.round(loupe.zoom * 100)}%
-                        {:else}
-                            <ZoomIn size={12} /> Zoom
+                        <Focus size={12} />
+                        Focus Peak
+                    </button>
+
+                    <button
+                        type="button"
+                        data-detail-auto-next
+                        aria-pressed={autoAdvanceCulling}
+                        class="hidden items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap transition-colors lg:flex"
+                        style="background: {autoAdvanceCulling ? 'var(--accent-subtle)' : 'var(--bg-surface)'}; border-color: {autoAdvanceCulling ? 'var(--accent)' : 'transparent'}; color: {autoAdvanceCulling ? 'var(--accent-text)' : 'var(--text-secondary)'};"
+                        title="Automatically advance to next frame after rating (1–5) or flagging (P/X)"
+                        on:click={toggleAutoAdvance}
+                    >
+                        <FastForward size={12} />
+                        Auto-Next
+                        {#if autoAdvanceCulling}
+                            <span class="h-1.5 w-1.5 rounded-full" style="background: var(--accent);" />
                         {/if}
                     </button>
+
+                    <div
+                        class="hidden items-center gap-0.5 rounded-full p-0.5 sm:flex"
+                        style="background: var(--bg-surface);"
+                    >
+                        <button
+                            type="button"
+                            data-detail-zoom-out
+                            disabled={loupe.zoom <= 1.01}
+                            class="flex h-6 w-6 items-center justify-center rounded-full transition-opacity disabled:opacity-30 hover:bg-black/5"
+                            style="color: var(--text-secondary);"
+                            title="Zoom Out (-)"
+                            aria-label="Zoom out"
+                            on:click={() => stepDetailLoupe(-0.5)}
+                        >
+                            <ZoomOut size={12} />
+                        </button>
+                        <button
+                            type="button"
+                            data-detail-loupe
+                            class="flex items-center gap-1 rounded-full px-2 py-1 font-mono-tech text-[11px] font-medium whitespace-nowrap transition-colors"
+                            style="background: {loupe.zoom > 1.01 ? 'var(--accent-subtle)' : 'transparent'}; color: {loupe.zoom > 1.01 ? 'var(--accent-text)' : 'var(--text-secondary)'};"
+                            title={loupe.zoom > 1.01 ? 'Reset to Fit (Z or Esc)' : 'Toggle Loupe Zoom (Z)'}
+                            on:click={() => toggleDetailLoupe(0.5, 0.5)}
+                        >
+                            {loupe.zoom > 1.01 ? `${Math.round(loupe.zoom * 100)}%` : 'Fit'}
+                        </button>
+                        <button
+                            type="button"
+                            data-detail-zoom-in
+                            disabled={loupe.zoom >= 3.99}
+                            class="flex h-6 w-6 items-center justify-center rounded-full transition-opacity disabled:opacity-30 hover:bg-black/5"
+                            style="color: var(--text-secondary);"
+                            title="Zoom In (+)"
+                            aria-label="Zoom in"
+                            on:click={() => stepDetailLoupe(0.5)}
+                        >
+                            <ZoomIn size={12} />
+                        </button>
+                    </div>
 
                     <button
                         type="button"
@@ -374,12 +590,19 @@
 
                 <button
                     type="button"
-                    class="flex h-8 w-8 items-center justify-center rounded-full"
+                    class="press-tactile flex h-8 w-8 items-center justify-center rounded-full"
                     style="color: {currentPhoto.isFavorite ? '#E06459' : 'var(--text-secondary)'};"
                     aria-label="Favorite"
-                    on:click={() => toggleFavorite(currentPhoto.id)}
+                    on:click={() => {
+                        heartPopTick += 1;
+                        toggleFavorite(currentPhoto.id);
+                    }}
                 >
-                    <Heart size={15} fill={currentPhoto.isFavorite ? 'currentColor' : 'none'} />
+                    {#key `${currentPhoto.id}-${currentPhoto.isFavorite}-${heartPopTick}`}
+                        <span class={currentPhoto.isFavorite && heartPopTick > 0 ? 'heart-pop inline-flex' : 'inline-flex'}>
+                            <Heart size={15} fill={currentPhoto.isFavorite ? 'currentColor' : 'none'} />
+                        </span>
+                    {/key}
                 </button>
 
                 <button
@@ -410,7 +633,7 @@
                 {#if currentIdx > 0}
                     <button
                         type="button"
-                        class="absolute left-2 z-10 flex h-9 w-9 items-center justify-center rounded-full border transition-opacity hover:opacity-100 sm:left-4 sm:h-10 sm:w-10"
+                        class="press-tactile absolute left-2 z-10 flex h-9 w-9 items-center justify-center rounded-full border opacity-85 hover:opacity-100 sm:left-4 sm:h-10 sm:w-10"
                         style="background: var(--bg-glass-strong); border-color: var(--border-default); color: var(--text-primary);"
                         aria-label="Previous photograph"
                         on:click={prev}
@@ -419,8 +642,9 @@
                     </button>
                 {/if}
 
+                {#key currentPhoto.id}
                 <div
-                    class="relative flex max-h-full max-w-full items-center justify-center overflow-hidden rounded-xl"
+                    class="relative flex max-h-full max-w-full items-center justify-center overflow-hidden rounded-xl {!heroAnimStyle && navDirection === 'next' ? 'photo-slide-next' : !heroAnimStyle && navDirection === 'prev' ? 'photo-slide-prev' : ''}"
                     style={heroAnimStyle}
                 >
                     {#if isVideo}
@@ -444,39 +668,69 @@
                             <p class="text-xs">Image file could not be loaded.</p>
                         </div>
                     {:else}
-                        {#if thumbFallbackSrc && !fullImgLoaded}
-                            <img
-                                src={thumbFallbackSrc}
-                                alt=""
-                                aria-hidden="true"
-                                draggable="false"
-                                class="pointer-events-none absolute inset-0 h-full w-full select-none rounded-xl object-contain"
-                            />
-                        {/if}
                         <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
-                        <img
-                            bind:this={heroImgEl}
-                            src={imgSrc}
-                            alt={rec?.title || currentPhoto.filename}
-                            draggable="false"
-                            decoding="async"
-                            on:error={() => (imgFailed = true)}
-                            on:load={() => {
-                                imgFailed = false;
-                                fullImgLoaded = true;
-                            }}
-                            on:dblclick={handleStageDblClick}
-                            on:pointerdown={handleStagePointerDown}
-                            class="max-h-[calc(100vh-110px)] max-w-full select-none rounded-xl object-contain shadow-2xl transition-[transform,opacity] duration-150 ease-out"
-                            style="opacity: {fullImgLoaded || !thumbFallbackSrc ? 1 : 0.01}; transform: scale({loupe.zoom}) translate({loupe.panX * 100}%, {loupe.panY * 100}%); cursor: {loupe.zoom > 1.01 ? (panning ? 'grabbing' : 'grab') : 'zoom-in'};"
-                        />
+                        <div class="relative inline-flex items-center justify-center">
+                            {#if thumbFallbackSrc && !fullImgLoaded}
+                                <img
+                                    src={thumbFallbackSrc}
+                                    alt={rec?.title || currentPhoto.filename}
+                                    draggable="false"
+                                    class="max-h-[calc(100vh-110px)] max-w-full select-none rounded-xl object-contain shadow-2xl"
+                                />
+                            {/if}
+                            <img
+                                bind:this={heroImgEl}
+                                src={imgSrc}
+                                crossorigin={imgSrc.startsWith('blob:') || imgSrc.startsWith('data:') ? undefined : 'anonymous'}
+                                alt={rec?.title || currentPhoto.filename}
+                                draggable="false"
+                                decoding="async"
+                                on:error={() => (imgFailed = true)}
+                                on:load={() => {
+                                    imgFailed = false;
+                                    fullImgLoaded = true;
+                                    if (focusPeakingEnabled) void renderFocusPeakOverlay();
+                                }}
+                                on:dblclick={handleStageDblClick}
+                                on:pointerdown={handleStagePointerDown}
+                                on:wheel={handleStageWheel}
+                                class="{thumbFallbackSrc && !fullImgLoaded ? 'absolute inset-0 h-full w-full opacity-0' : 'max-h-[calc(100vh-110px)] max-w-full opacity-100'} select-none rounded-xl object-contain shadow-2xl transition-[transform,opacity] duration-150 ease-out"
+                                style="transform: scale({loupe.zoom}) translate({loupe.panX * 100}%, {loupe.panY * 100}%); cursor: {loupe.zoom > 1.01 ? (panning ? 'grabbing' : 'grab') : 'zoom-in'};"
+                            />
+                            {#if focusPeakingEnabled}
+                                <canvas
+                                    bind:this={focusCanvasEl}
+                                    data-testid="focus-peak-canvas"
+                                    class="pointer-events-none absolute inset-0 h-full w-full rounded-xl object-contain transition-transform duration-150 ease-out"
+                                    style="transform: scale({loupe.zoom}) translate({loupe.panX * 100}%, {loupe.panY * 100}%);"
+                                ></canvas>
+                            {/if}
+                        </div>
                     {/if}
                 </div>
+                {/key}
+
+                {#if !isVideo && loupe.zoom > 1.01}
+                    <div
+                        class="absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full bg-black/75 px-3 py-1 text-[11px] text-white/95 shadow-lg backdrop-blur-md"
+                    >
+                        <span>{Math.round(loupe.zoom * 100)}% Loupe · Drag to pan</span>
+                        <button
+                            type="button"
+                            data-detail-reset-fit
+                            class="rounded-full px-2 py-0.5 text-[10.5px] font-semibold transition-opacity hover:opacity-90"
+                            style="background: var(--accent); color: var(--accent-on);"
+                            on:click={resetDetailLoupe}
+                        >
+                            Reset to Fit
+                        </button>
+                    </div>
+                {/if}
 
                 {#if currentIdx >= 0 && currentIdx < $filteredPhotos.length - 1}
                     <button
                         type="button"
-                        class="absolute right-2 z-10 flex h-9 w-9 items-center justify-center rounded-full border transition-opacity hover:opacity-100 sm:right-4 sm:h-10 sm:w-10"
+                        class="press-tactile absolute right-2 z-10 flex h-9 w-9 items-center justify-center rounded-full border opacity-85 hover:opacity-100 sm:right-4 sm:h-10 sm:w-10"
                         style="background: var(--bg-glass-strong); border-color: var(--border-default); color: var(--text-primary);"
                         aria-label="Next photograph"
                         on:click={next}
@@ -508,15 +762,17 @@
                             {#each [1, 2, 3, 4, 5] as s}
                                 <button
                                     type="button"
-                                    class="p-0.5"
+                                    class="press-tactile p-0.5"
                                     aria-label={`Rate ${s} stars`}
                                     on:click={() => rateWithHud(currentPhoto.id, rating === s ? 0 : s)}
                                 >
-                                    <Star
-                                        size={14}
-                                        fill={s <= rating ? 'currentColor' : 'none'}
-                                        style="color: {s <= rating ? 'var(--accent)' : 'var(--text-tertiary)'};"
-                                    />
+                                    <span class={s === starPopIndex && s <= rating ? 'star-pop inline-flex' : 'inline-flex'}>
+                                        <Star
+                                            size={14}
+                                            fill={s <= rating ? 'currentColor' : 'none'}
+                                            style="color: {s <= rating ? 'var(--accent)' : 'var(--text-tertiary)'};"
+                                        />
+                                    </span>
                                 </button>
                             {/each}
                         </div>

@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { createEventDispatcher } from 'svelte';
+    import { createEventDispatcher, tick } from 'svelte';
     import {
         defaultAdjustments,
         filterPresets,
@@ -40,13 +40,21 @@
     import SnapshotPanel from './panels/SnapshotPanel.svelte';
 
     import {
+        BUILT_IN_LUTS,
+        parseCubeLut,
+        registerCustomCubeLut,
+        getCustomCubeLuts,
+    } from './cubeLut';
+    import { SOFT_PROOF_PROFILES, type SoftProofProfileId } from '../framing/softProof';
+    import { computeSegmentedTabTransform } from '../motion/motionEngine';
+
+    import {
         SlidersHorizontal,
         Film,
         Crop,
         Layers,
         Bandage,
         History,
-        ChevronDown,
         ChevronRight,
         Copy,
         ClipboardPaste,
@@ -58,6 +66,9 @@
         FlipHorizontal2,
         FlipVertical2,
         Check,
+        QrCode,
+        Upload,
+        GitBranch,
     } from 'lucide-svelte';
 
     export let adjustments: AdjustmentState;
@@ -97,7 +108,44 @@
         toggleShadowClip: void;
         toggleHighlightClip: void;
         toggleMaskOverlay: void;
+        openQrRecipeCard: void;
+        createVirtualCopy: string;
+        selectVirtualCopy: string;
+        deleteVirtualCopy: string;
     }>();
+
+    export let virtualCopies: Array<{ id: string; name: string; updatedAt: number }> = [];
+    export let activeVirtualCopyId: string = 'master';
+
+    let customLuts = getCustomCubeLuts();
+    let cubeFileInput: HTMLInputElement;
+
+    async function handleImportCubeLut(e: Event) {
+        const file = (e.currentTarget as HTMLInputElement).files?.[0];
+        if (!file) return;
+        try {
+            const text = await file.text();
+            const parsed = parseCubeLut(text, file.name.replace(/\.cube$/i, ''));
+            registerCustomCubeLut(parsed);
+            customLuts = getCustomCubeLuts();
+            dispatch('change', { lutId: parsed.id, lutStrength: 100 });
+            pushToast(`Loaded 3D LUT “${parsed.title}” (${parsed.size}³)`, 'success');
+        } catch (err) {
+            pushToast(err instanceof Error ? err.message : 'Invalid .cube LUT file', 'error');
+        }
+        (e.currentTarget as HTMLInputElement).value = '';
+    }
+
+    async function handleCreateVirtualCopy() {
+        const name = await openPromptDialog({
+            title: 'Create Virtual Copy',
+            message: 'Branch an independent non-destructive look for this frame without duplicating the source file.',
+            placeholder: 'e.g. Monochrome Print Edit',
+            confirmLabel: 'Create Copy',
+        });
+        if (!name) return;
+        dispatch('createVirtualCopy', name);
+    }
 
     type SidebarTab = 'develop' | 'recipes' | 'crop' | 'masks' | 'retouch' | 'history';
     let activeTab: SidebarTab = 'develop';
@@ -153,7 +201,7 @@
                 const baseCanvas = document.createElement('canvas');
                 baseCanvas.width = baseW;
                 baseCanvas.height = baseH;
-                const bCtx = baseCanvas.getContext('2d');
+                const bCtx = baseCanvas.getContext('2d', { willReadFrequently: true });
                 if (!bCtx) return;
                 bCtx.drawImage(img, 0, 0, baseW, baseH);
 
@@ -197,8 +245,20 @@
         loadAttempt(!isBlobOrData);
     }
 
-    function toggleSection(id: string) {
-        openSections = { ...openSections, [id]: !openSections[id] };
+    function toggleSection(id: string, e?: MouseEvent) {
+        const opening = !openSections[id];
+        openSections = { ...openSections, [id]: opening };
+        if (id === 'lensBlur' && !opening && activeTool === 'lensblur') {
+            dispatch('activateTool', 'adjust');
+        }
+        if (opening && e?.currentTarget instanceof HTMLElement) {
+            const sectionEl = e.currentTarget.closest('section');
+            if (sectionEl) {
+                tick().then(() => {
+                    sectionEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                });
+            }
+        }
     }
 
     function applyRecipe(preset: FilterPreset) {
@@ -267,6 +327,9 @@
         { id: 'history', label: 'History', icon: History },
     ];
 
+    $: activeTabIndex = Math.max(0, TABS.findIndex((t) => t.id === activeTab));
+    $: tabTransform = computeSegmentedTabTransform(activeTabIndex, TABS.length);
+
     const CROP_RATIOS: Array<{ label: string; ratio: number | null }> = [
         { label: 'Free', ratio: null },
         { label: '1:1', ratio: 1 },
@@ -277,11 +340,11 @@
 </script>
 
 <aside
-    class="flex h-[45vh] w-full shrink-0 flex-col overflow-hidden rounded-3xl border lg:h-full lg:w-[336px]"
+    class="flex h-[42vh] w-full shrink-0 flex-col overflow-hidden rounded-2xl border lg:h-full lg:w-[332px] lg:rounded-3xl"
     style="background: var(--bg-elevated); border-color: var(--border-subtle);"
 >
     <!-- Histogram + Clean 6-Icon Segmented Inspector Switcher -->
-    <div class="shrink-0 space-y-3 border-b p-3.5" style="border-color: var(--border-subtle);">
+    <div class="shrink-0 space-y-2.5 border-b p-3" style="border-color: var(--border-subtle);">
         <Histogram
             {histogram}
             hdrEnabled={adjustments.hdrEnabled}
@@ -295,11 +358,18 @@
         />
 
         <div
-            class="grid grid-cols-6 gap-0.5 rounded-2xl p-1"
+            class="relative grid grid-cols-6 rounded-2xl p-1"
             style="background: var(--bg-base);"
             role="tablist"
             aria-label="Darkroom Inspector Tabs"
         >
+            <!-- Compositor-only sliding segmented capsule -->
+            <div
+                aria-hidden="true"
+                data-darkroom-tab-indicator
+                class="pointer-events-none absolute bottom-1 left-1 top-1 rounded-xl"
+                style="width: calc((100% - 8px) / 6); transform: translate3d({tabTransform.translatePct}%, 0, 0); background: var(--accent-subtle); transition: transform 230ms var(--ease-spring);"
+            />
             {#each TABS as tab (tab.id)}
                 {@const active = activeTab === tab.id}
                 <button
@@ -307,11 +377,11 @@
                     role="tab"
                     aria-selected={active}
                     data-darkroom-tab={tab.id}
-                    class="flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[10px] font-medium transition-colors"
-                    style="background: {active ? 'var(--accent-subtle)' : 'transparent'}; color: {active ? 'var(--accent-text)' : 'var(--text-tertiary)'};"
+                    class="press-tactile relative z-10 flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[10px] font-medium"
+                    style="color: {active ? 'var(--accent-text)' : 'var(--text-tertiary)'};"
                     on:click={() => selectTab(tab.id)}
                 >
-                    <svelte:component this={tab.icon} size={13} strokeWidth={active ? 2 : 1.7} />
+                    <svelte:component this={tab.icon} size={13} strokeWidth={active ? 2.1 : 1.7} />
                     <span>{tab.label}</span>
                 </button>
             {/each}
@@ -319,21 +389,23 @@
     </div>
 
     <!-- Scrollable Inspector Content -->
-    <div class="flex-1 overflow-y-auto px-3.5 py-3.5">
+    <div class="flex-1 overflow-y-auto px-3 py-3">
         {#if activeTab === 'develop'}
             <div class="space-y-2.5">
                 <section class="overflow-hidden rounded-2xl" style="background: var(--bg-surface);">
                     <button
                         type="button"
-                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
+                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold transition-colors hover:opacity-90"
                         style="color: var(--text-primary);"
-                        on:click={() => toggleSection('basic')}
+                        on:click={(e) => toggleSection('basic', e)}
                     >
                         <span>Light &amp; Color</span>
-                        {#if openSections.basic}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+                        <span class="inline-flex transition-transform duration-200 {openSections.basic ? 'rotate-90' : ''}">
+                            <ChevronRight size={14} />
+                        </span>
                     </button>
                     {#if openSections.basic}
-                        <div class="border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
+                        <div class="panel-reveal border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
                             <BasicPanel
                                 {adjustments}
                                 {autoEnhancing}
@@ -348,15 +420,17 @@
                 <section class="overflow-hidden rounded-2xl" style="background: var(--bg-surface);">
                     <button
                         type="button"
-                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
+                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold transition-colors hover:opacity-90"
                         style="color: var(--text-primary);"
-                        on:click={() => toggleSection('curve')}
+                        on:click={(e) => toggleSection('curve', e)}
                     >
                         <span>Tone Curve</span>
-                        {#if openSections.curve}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+                        <span class="inline-flex transition-transform duration-200 {openSections.curve ? 'rotate-90' : ''}">
+                            <ChevronRight size={14} />
+                        </span>
                     </button>
                     {#if openSections.curve}
-                        <div class="border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
+                        <div class="panel-reveal border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
                             <ToneCurvePanel {adjustments} histogramData={histogram} on:change on:scrub />
                         </div>
                     {/if}
@@ -365,15 +439,17 @@
                 <section class="overflow-hidden rounded-2xl" style="background: var(--bg-surface);">
                     <button
                         type="button"
-                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
+                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold transition-colors hover:opacity-90"
                         style="color: var(--text-primary);"
-                        on:click={() => toggleSection('hsl')}
+                        on:click={(e) => toggleSection('hsl', e)}
                     >
                         <span>Color Mixer · HSL</span>
-                        {#if openSections.hsl}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+                        <span class="inline-flex transition-transform duration-200 {openSections.hsl ? 'rotate-90' : ''}">
+                            <ChevronRight size={14} />
+                        </span>
                     </button>
                     {#if openSections.hsl}
-                        <div class="border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
+                        <div class="panel-reveal border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
                             <HSLPanel {adjustments} on:change on:scrub />
                         </div>
                     {/if}
@@ -382,15 +458,17 @@
                 <section class="overflow-hidden rounded-2xl" style="background: var(--bg-surface);">
                     <button
                         type="button"
-                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
+                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold transition-colors hover:opacity-90"
                         style="color: var(--text-primary);"
-                        on:click={() => toggleSection('pointColor')}
+                        on:click={(e) => toggleSection('pointColor', e)}
                     >
                         <span>Point Color</span>
-                        {#if openSections.pointColor}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+                        <span class="inline-flex transition-transform duration-200 {openSections.pointColor ? 'rotate-90' : ''}">
+                            <ChevronRight size={14} />
+                        </span>
                     </button>
                     {#if openSections.pointColor}
-                        <div class="border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
+                        <div class="panel-reveal border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
                             <PointColorPanel {adjustments} on:change on:scrub />
                         </div>
                     {/if}
@@ -399,15 +477,17 @@
                 <section class="overflow-hidden rounded-2xl" style="background: var(--bg-surface);">
                     <button
                         type="button"
-                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
+                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold transition-colors hover:opacity-90"
                         style="color: var(--text-primary);"
-                        on:click={() => toggleSection('grading')}
+                        on:click={(e) => toggleSection('grading', e)}
                     >
                         <span>Color Grading</span>
-                        {#if openSections.grading}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+                        <span class="inline-flex transition-transform duration-200 {openSections.grading ? 'rotate-90' : ''}">
+                            <ChevronRight size={14} />
+                        </span>
                     </button>
                     {#if openSections.grading}
-                        <div class="border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
+                        <div class="panel-reveal border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
                             <ColorGradingPanel {adjustments} on:change on:scrub />
                         </div>
                     {/if}
@@ -416,15 +496,17 @@
                 <section class="overflow-hidden rounded-2xl" style="background: var(--bg-surface);">
                     <button
                         type="button"
-                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
+                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold transition-colors hover:opacity-90"
                         style="color: var(--text-primary);"
-                        on:click={() => toggleSection('lensBlur')}
+                        on:click={(e) => toggleSection('lensBlur', e)}
                     >
                         <span>Lens Blur · Bokeh</span>
-                        {#if openSections.lensBlur}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+                        <span class="inline-flex transition-transform duration-200 {openSections.lensBlur ? 'rotate-90' : ''}">
+                            <ChevronRight size={14} />
+                        </span>
                     </button>
                     {#if openSections.lensBlur}
-                        <div class="border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
+                        <div class="panel-reveal border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
                             <LensBlurPanel
                                 {adjustments}
                                 focusPickerActive={activeTool === 'lensblur'}
@@ -441,15 +523,17 @@
                 <section class="overflow-hidden rounded-2xl" style="background: var(--bg-surface);">
                     <button
                         type="button"
-                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
+                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold transition-colors hover:opacity-90"
                         style="color: var(--text-primary);"
-                        on:click={() => toggleSection('effects')}
+                        on:click={(e) => toggleSection('effects', e)}
                     >
                         <span>Vignette &amp; Film Grain</span>
-                        {#if openSections.effects}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+                        <span class="inline-flex transition-transform duration-200 {openSections.effects ? 'rotate-90' : ''}">
+                            <ChevronRight size={14} />
+                        </span>
                     </button>
                     {#if openSections.effects}
-                        <div class="border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
+                        <div class="panel-reveal border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
                             <EffectsPanel {adjustments} on:change on:scrub />
                         </div>
                     {/if}
@@ -458,15 +542,17 @@
                 <section class="overflow-hidden rounded-2xl" style="background: var(--bg-surface);">
                     <button
                         type="button"
-                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
+                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold transition-colors hover:opacity-90"
                         style="color: var(--text-primary);"
-                        on:click={() => toggleSection('transform')}
+                        on:click={(e) => toggleSection('transform', e)}
                     >
                         <span>Upright &amp; Geometry</span>
-                        {#if openSections.transform}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+                        <span class="inline-flex transition-transform duration-200 {openSections.transform ? 'rotate-90' : ''}">
+                            <ChevronRight size={14} />
+                        </span>
                     </button>
                     {#if openSections.transform}
-                        <div class="border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
+                        <div class="panel-reveal border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
                             <TransformPanel {adjustments} on:change on:scrub />
                         </div>
                     {/if}
@@ -475,15 +561,17 @@
                 <section class="overflow-hidden rounded-2xl" style="background: var(--bg-surface);">
                     <button
                         type="button"
-                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
+                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold transition-colors hover:opacity-90"
                         style="color: var(--text-primary);"
-                        on:click={() => toggleSection('detail')}
+                        on:click={(e) => toggleSection('detail', e)}
                     >
                         <span>Detail &amp; Noise</span>
-                        {#if openSections.detail}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+                        <span class="inline-flex transition-transform duration-200 {openSections.detail ? 'rotate-90' : ''}">
+                            <ChevronRight size={14} />
+                        </span>
                     </button>
                     {#if openSections.detail}
-                        <div class="border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
+                        <div class="panel-reveal border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
                             <DetailPanel {adjustments} on:change on:scrub />
                         </div>
                     {/if}
@@ -492,15 +580,17 @@
                 <section class="overflow-hidden rounded-2xl" style="background: var(--bg-surface);">
                     <button
                         type="button"
-                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
+                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold transition-colors hover:opacity-90"
                         style="color: var(--text-primary);"
-                        on:click={() => toggleSection('optics')}
+                        on:click={(e) => toggleSection('optics', e)}
                     >
                         <span>Optics &amp; Defringe</span>
-                        {#if openSections.optics}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+                        <span class="inline-flex transition-transform duration-200 {openSections.optics ? 'rotate-90' : ''}">
+                            <ChevronRight size={14} />
+                        </span>
                     </button>
                     {#if openSections.optics}
-                        <div class="border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
+                        <div class="panel-reveal border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
                             <LensPanel {adjustments} on:change on:scrub />
                         </div>
                     {/if}
@@ -509,15 +599,17 @@
                 <section class="overflow-hidden rounded-2xl" style="background: var(--bg-surface);">
                     <button
                         type="button"
-                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold"
+                        class="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold transition-colors hover:opacity-90"
                         style="color: var(--text-primary);"
-                        on:click={() => toggleSection('calibration')}
+                        on:click={(e) => toggleSection('calibration', e)}
                     >
                         <span>Camera Calibration</span>
-                        {#if openSections.calibration}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+                        <span class="inline-flex transition-transform duration-200 {openSections.calibration ? 'rotate-90' : ''}">
+                            <ChevronRight size={14} />
+                        </span>
                     </button>
                     {#if openSections.calibration}
-                        <div class="border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
+                        <div class="panel-reveal border-t px-3.5 pb-3.5 pt-2.5" style="border-color: var(--border-subtle);">
                             <CalibrationPanel {adjustments} on:change on:scrub />
                         </div>
                     {/if}
@@ -526,18 +618,133 @@
 
         {:else if activeTab === 'recipes'}
             <div class="space-y-4">
-                <div class="flex items-center justify-between">
+                <div class="flex items-center justify-between gap-1.5">
                     <span class="text-xs font-semibold" style="color: var(--text-secondary);">
                         Film Recipes
                     </span>
-                    <button
-                        type="button"
-                        class="flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-medium"
-                        style="background: var(--accent-subtle); color: var(--accent-text);"
-                        on:click={handleSaveCustomRecipe}
-                    >
-                        <Plus size={12} /> Save Current
-                    </button>
+                    <div class="flex items-center gap-1.5">
+                        <button
+                            type="button"
+                            class="flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium whitespace-nowrap"
+                            style="border-color: var(--border-subtle); color: var(--text-primary); background: var(--bg-surface);"
+                            title="Export or import a scannable QR Recipe Card"
+                            on:click={() => dispatch('openQrRecipeCard')}
+                        >
+                            <QrCode size={12} /> QR Card
+                        </button>
+                        <button
+                            type="button"
+                            class="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium whitespace-nowrap"
+                            style="background: var(--accent-subtle); color: var(--accent-text);"
+                            on:click={handleSaveCustomRecipe}
+                        >
+                            <Plus size={12} /> Save
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 3D .cube LUT Engine -->
+                <div class="rounded-2xl p-3 space-y-2.5" style="background: var(--bg-surface);">
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="text-[11px] font-semibold uppercase tracking-[0.08em]" style="color: var(--text-secondary);">
+                            3D .cube LUTs
+                        </span>
+                        <button
+                            type="button"
+                            class="flex items-center gap-1 text-[11px] font-medium hover:underline"
+                            style="color: var(--accent-text);"
+                            on:click={() => cubeFileInput?.click()}
+                        >
+                            <Upload size={11} /> Import .cube
+                        </button>
+                        <input
+                            bind:this={cubeFileInput}
+                            type="file"
+                            accept=".cube"
+                            class="hidden"
+                            on:change={handleImportCubeLut}
+                        />
+                    </div>
+                    <div class="flex flex-wrap gap-1.5">
+                        <button
+                            type="button"
+                            class="rounded-lg border px-2 py-1 text-[11px] font-medium"
+                            style="background: {!adjustments.lutId ? 'var(--accent-subtle)' : 'var(--bg-elevated)'}; border-color: {!adjustments.lutId ? 'var(--accent)' : 'var(--border-subtle)'}; color: var(--text-primary);"
+                            on:click={() => dispatch('change', { lutId: null })}
+                        >
+                            None
+                        </button>
+                        {#each BUILT_IN_LUTS as lut (lut.id)}
+                            <button
+                                type="button"
+                                class="rounded-lg border px-2 py-1 text-[11px] font-medium"
+                                style="background: {adjustments.lutId === lut.id ? 'var(--accent-subtle)' : 'var(--bg-elevated)'}; border-color: {adjustments.lutId === lut.id ? 'var(--accent)' : 'var(--border-subtle)'}; color: var(--text-primary);"
+                                title={lut.description}
+                                on:click={() => dispatch('change', { lutId: lut.id, lutStrength: adjustments.lutStrength ?? 100 })}
+                            >
+                                {lut.name}
+                            </button>
+                        {/each}
+                        {#each customLuts as clut (clut.id)}
+                            <button
+                                type="button"
+                                class="rounded-lg border px-2 py-1 text-[11px] font-medium"
+                                style="background: {adjustments.lutId === clut.id ? 'var(--accent-subtle)' : 'var(--bg-elevated)'}; border-color: {adjustments.lutId === clut.id ? 'var(--accent)' : 'var(--border-subtle)'}; color: var(--text-primary);"
+                                on:click={() => dispatch('change', { lutId: clut.id, lutStrength: adjustments.lutStrength ?? 100 })}
+                            >
+                                {clut.title} ({clut.size}³)
+                            </button>
+                        {/each}
+                    </div>
+                    {#if adjustments.lutId}
+                        <div>
+                            <div class="mb-1 flex items-center justify-between text-[11px]">
+                                <span style="color: var(--text-tertiary);">LUT Strength</span>
+                                <span class="font-mono-tech tabular-nums" style="color: var(--accent-text);">{Math.round(adjustments.lutStrength ?? 100)}%</span>
+                            </div>
+                            <input
+                                type="range"
+                                min="0"
+                                max="100"
+                                value={adjustments.lutStrength ?? 100}
+                                class="studio-range"
+                                on:input={(e) => scrub('lutStrength', Number(e.currentTarget.value))}
+                                on:change={(e) => emit('lutStrength', Number(e.currentTarget.value))}
+                            />
+                        </div>
+                    {/if}
+                </div>
+
+                <!-- Print Soft Proofing Quick Check -->
+                <div class="rounded-2xl p-3 space-y-2" style="background: var(--bg-surface);">
+                    <div class="flex items-center justify-between">
+                        <span class="text-[11px] font-semibold uppercase tracking-[0.08em]" style="color: var(--text-secondary);">
+                            Print Soft Proof
+                        </span>
+                        {#if adjustments.softProofProfile && adjustments.softProofProfile !== 'off'}
+                            <button
+                                type="button"
+                                class="text-[10.5px] font-medium px-2 py-0.5 rounded-md"
+                                style="background: {adjustments.showGamutWarning ? 'rgba(236, 72, 153, 0.2)' : 'var(--bg-elevated)'}; color: {adjustments.showGamutWarning ? '#f472b6' : 'var(--text-secondary)'};"
+                                on:click={() => emit('showGamutWarning', !adjustments.showGamutWarning)}
+                            >
+                                {adjustments.showGamutWarning ? 'Gamut Overlay ON' : 'Check Gamut'}
+                            </button>
+                        {/if}
+                    </div>
+                    <div class="flex flex-wrap gap-1.5">
+                        {#each SOFT_PROOF_PROFILES as prof (prof.id)}
+                            <button
+                                type="button"
+                                class="rounded-lg border px-2 py-1 text-[10.5px] font-medium"
+                                style="background: {(adjustments.softProofProfile ?? 'off') === prof.id ? 'var(--accent-subtle)' : 'var(--bg-elevated)'}; border-color: {(adjustments.softProofProfile ?? 'off') === prof.id ? 'var(--accent)' : 'var(--border-subtle)'}; color: var(--text-primary);"
+                                title={prof.description}
+                                on:click={() => emit('softProofProfile', prof.id)}
+                            >
+                                {prof.shortName}
+                            </button>
+                        {/each}
+                    </div>
                 </div>
 
                 {#if activePresetObj}
@@ -717,16 +924,73 @@
         {:else if activeTab === 'retouch'}
             <HealPanel
                 {adjustments}
+                active={activeTool === 'heal'}
                 bind:healMode
                 bind:brushSize={healSize}
                 bind:brushFeather={healFeather}
                 bind:brushOpacity={healOpacity}
                 on:change
-                on:activateHealTool={() => dispatch('activateTool', 'heal')}
+                on:activateHealTool={() =>
+                    dispatch('activateTool', activeTool === 'heal' ? 'adjust' : 'heal')
+                }
             />
 
         {:else if activeTab === 'history'}
             <div class="space-y-4">
+                <!-- Virtual Copies (Independent Non-Destructive Variants) -->
+                <div class="rounded-2xl p-3 space-y-2.5" style="background: var(--bg-surface);">
+                    <div class="flex items-center justify-between">
+                        <span class="flex items-center gap-1.5 text-xs font-semibold" style="color: var(--text-primary);">
+                            <GitBranch size={13} style="color: var(--accent);" />
+                            Virtual Copies
+                        </span>
+                        <button
+                            type="button"
+                            class="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium"
+                            style="background: var(--accent-subtle); color: var(--accent-text);"
+                            on:click={handleCreateVirtualCopy}
+                        >
+                            <Plus size={11} /> New Copy
+                        </button>
+                    </div>
+                    <div class="space-y-1">
+                        <button
+                            type="button"
+                            class="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-xs transition-colors"
+                            style="background: {activeVirtualCopyId === 'master' ? 'var(--accent-subtle)' : 'var(--bg-elevated)'}; color: var(--text-primary);"
+                            on:click={() => dispatch('selectVirtualCopy', 'master')}
+                        >
+                            <span class="font-medium">Master Original</span>
+                            <span class="font-mono-tech text-[10px]" style="color: var(--text-tertiary);">
+                                {activeVirtualCopyId === 'master' ? 'ACTIVE' : 'BASE'}
+                            </span>
+                        </button>
+                        {#each virtualCopies as vc (vc.id)}
+                            <div
+                                class="flex items-center justify-between gap-1 rounded-xl px-2.5 py-1.5 text-xs"
+                                style="background: {activeVirtualCopyId === vc.id ? 'var(--accent-subtle)' : 'var(--bg-elevated)'}; color: var(--text-primary);"
+                            >
+                                <button
+                                    type="button"
+                                    class="min-w-0 flex-1 truncate text-left font-medium"
+                                    on:click={() => dispatch('selectVirtualCopy', vc.id)}
+                                >
+                                    {vc.name}
+                                </button>
+                                <button
+                                    type="button"
+                                    class="rounded-md p-1 opacity-60 hover:opacity-100"
+                                    style="color: var(--text-tertiary);"
+                                    aria-label={`Delete virtual copy ${vc.name}`}
+                                    on:click={() => dispatch('deleteVirtualCopy', vc.id)}
+                                >
+                                    <Trash2 size={11} />
+                                </button>
+                            </div>
+                        {/each}
+                    </div>
+                </div>
+
                 <SnapshotPanel
                     {adjustments}
                     expanded={true}

@@ -11,6 +11,7 @@ export type LayoutMode = 'compact' | 'default' | 'expressive';
 export type ExpressiveTier = 'essential' | 'balanced' | 'full';
 export type AccentColor = 'blue' | 'purple' | 'teal' | 'green' | 'orange' | 'red' | 'amber' | 'pink' | 'indigo';
 export type ColorPalette = 'default' | 'lavender' | 'sage' | 'coral' | 'mauve' | 'ocean';
+export type WindowControlsMode = 'auto' | 'show' | 'hide';
 
 export interface AppSettings {
     theme: Theme;
@@ -28,6 +29,10 @@ export interface AppSettings {
     expressiveTier: ExpressiveTier;
     tierAutoDetected: boolean;
     dynamicPhotoTint: boolean;
+    windowControlsMode: WindowControlsMode;
+    lastSelectedFolder: string | null;
+    lastActiveSection: string;
+    lastActiveAlbumId: number | null;
 }
 
 const defaultSettings: AppSettings = {
@@ -46,6 +51,10 @@ const defaultSettings: AppSettings = {
     expressiveTier: 'balanced',
     tierAutoDetected: false,
     dynamicPhotoTint: true,
+    windowControlsMode: 'auto',
+    lastSelectedFolder: null,
+    lastActiveSection: 'all',
+    lastActiveAlbumId: null,
 };
 
 const STORAGE_KEY = 'galleria-m3-expressive-v1';

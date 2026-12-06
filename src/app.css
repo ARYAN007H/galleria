@@ -307,6 +307,13 @@ textarea {
     background: var(--border-strong);
 }
 
+/* Motion Architecture — Apple Photos–caliber restrained, compositor-only curves */
+:root {
+    --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+    --ease-snappy: cubic-bezier(0.2, 0.85, 0.25, 1);
+    --ease-gentle: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
 /* Tactile Apple Photos / M3 Expressive range sliders */
 input[type="range"].studio-range {
     -webkit-appearance: none;
@@ -328,11 +335,189 @@ input[type="range"].studio-range::-webkit-slider-thumb {
     background: #FFFFFF;
     border: 2px solid var(--accent);
     box-shadow: 0 1px 5px rgba(0, 0, 0, 0.35);
-    transition: transform 0.14s cubic-bezier(0.2, 0, 0, 1);
+    transition: transform 150ms var(--ease-spring), box-shadow 150ms ease;
 }
 
 input[type="range"].studio-range::-webkit-slider-thumb:hover {
     transform: scale(1.18);
+}
+
+input[type="range"].studio-range:active::-webkit-slider-thumb {
+    transform: scale(1.28);
+    box-shadow: 0 0 0 4px var(--accent-subtle), 0 2px 8px rgba(0, 0, 0, 0.4);
+}
+
+/* Compositor-only tactile press & micro-interactions */
+.press-tactile {
+    transition:
+        transform 140ms var(--ease-snappy),
+        opacity 140ms ease,
+        background-color 160ms ease,
+        color 160ms ease,
+        border-color 160ms ease;
+}
+
+.press-tactile:active:not(:disabled) {
+    transform: scale(0.955);
+}
+
+.tile-press {
+    transition: transform 200ms var(--ease-spring);
+}
+
+.tile-press:active {
+    transform: scale(0.985);
+}
+
+@keyframes heartPop {
+    0% {
+        transform: scale(1);
+    }
+    42% {
+        transform: scale(1.28);
+    }
+    100% {
+        transform: scale(1);
+    }
+}
+
+.heart-pop {
+    animation: heartPop 260ms var(--ease-spring);
+}
+
+@keyframes starPop {
+    0% {
+        transform: scale(0.84);
+    }
+    55% {
+        transform: scale(1.2);
+    }
+    100% {
+        transform: scale(1);
+    }
+}
+
+.star-pop {
+    animation: starPop 210ms var(--ease-spring);
+}
+
+@keyframes backdropFade {
+    from {
+        opacity: 0;
+    }
+    to {
+        opacity: 1;
+    }
+}
+
+.backdrop-enter {
+    animation: backdropFade 170ms ease-out both;
+}
+
+@keyframes modalSpring {
+    from {
+        opacity: 0;
+        transform: translate3d(0, 8px, 0) scale(0.965);
+    }
+    to {
+        opacity: 1;
+        transform: translate3d(0, 0, 0) scale(1);
+    }
+}
+
+.modal-spring {
+    animation: modalSpring 210ms var(--ease-spring) both;
+}
+
+@keyframes popoverSpring {
+    from {
+        opacity: 0;
+        transform: translate3d(0, -6px, 0) scale(0.955);
+    }
+    to {
+        opacity: 1;
+        transform: translate3d(0, 0, 0) scale(1);
+    }
+}
+
+.popover-spring {
+    transform-origin: top right;
+    animation: popoverSpring 185ms var(--ease-spring) both;
+}
+
+@keyframes toastSpring {
+    from {
+        opacity: 0;
+        transform: translate3d(0, 10px, 0) scale(0.97);
+    }
+    to {
+        opacity: 1;
+        transform: translate3d(0, 0, 0) scale(1);
+    }
+}
+
+.toast-spring {
+    animation: toastSpring 220ms var(--ease-spring) both;
+}
+
+@keyframes plateEnter {
+    from {
+        opacity: 0;
+        transform: translate3d(0, 5px, 0) scale(0.988);
+    }
+    to {
+        opacity: 1;
+        transform: translate3d(0, 0, 0) scale(1);
+    }
+}
+
+.plate-enter {
+    animation: plateEnter 270ms var(--ease-gentle) both;
+}
+
+@keyframes photoSlideNext {
+    from {
+        opacity: 0.55;
+        transform: translate3d(24px, 0, 0) scale(0.992);
+    }
+    to {
+        opacity: 1;
+        transform: translate3d(0, 0, 0) scale(1);
+    }
+}
+
+@keyframes photoSlidePrev {
+    from {
+        opacity: 0.55;
+        transform: translate3d(-24px, 0, 0) scale(0.992);
+    }
+    to {
+        opacity: 1;
+        transform: translate3d(0, 0, 0) scale(1);
+    }
+}
+
+.photo-slide-next {
+    animation: photoSlideNext 210ms var(--ease-spring) both;
+}
+
+.photo-slide-prev {
+    animation: photoSlidePrev 210ms var(--ease-spring) both;
+}
+
+@keyframes panelReveal {
+    from {
+        opacity: 0;
+        transform: translate3d(0, -4px, 0);
+    }
+    to {
+        opacity: 1;
+        transform: translate3d(0, 0, 0);
+    }
+}
+
+.panel-reveal {
+    animation: panelReveal 170ms var(--ease-spring) both;
 }
 
 /* Windows WebView2 / DirectComposition 60-120fps scroll discipline:
@@ -343,4 +528,22 @@ input[type="range"].studio-range::-webkit-slider-thumb:hover {
 
 .gallery-scrolling .gallery-tile-img {
     transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .press-tactile,
+    .tile-press,
+    .heart-pop,
+    .star-pop,
+    .backdrop-enter,
+    .modal-spring,
+    .popover-spring,
+    .toast-spring,
+    .plate-enter,
+    .photo-slide-next,
+    .photo-slide-prev,
+    .panel-reveal {
+        animation: none !important;
+        transition-duration: 0.01ms !important;
+    }
 }

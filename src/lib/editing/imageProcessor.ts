@@ -8,6 +8,9 @@ import { isDirectBrowserUrl } from '../thumbLoader';
 import { toDevelopSettings, autoPatchToState, type DevelopSettings } from './developSettings';
 import { renderBrowserDevelop } from './browserEngine';
 import type { AdjustmentState } from './adjustments';
+import type { ExportColorSpace } from './exportFormats';
+import { resolveCubeLutById } from './cubeLut';
+import { serializeXmpSidecar } from './xmpSidecar';
 
 interface ProcessResult {
     previewPath: string;
@@ -46,6 +49,8 @@ export interface ExportImageOptions {
     maxLongEdge: number;
     bitDepth?: 8 | 16;
     hdr?: boolean;
+    colorSpace?: ExportColorSpace;
+    writeXmp?: boolean;
 }
 
 let isProcessing = false;
@@ -191,31 +196,86 @@ export async function autoEnhance(
     }
 }
 
+/**
+ * Render a clean (no soft-proof/gamut/clipping) browser-mode frame at the requested export resolution.
+ * `maxLongEdge === 0` renders at native source resolution.
+ */
+export async function renderBrowserExportFrame(
+    rawPath: string,
+    adjustments: AdjustmentState,
+    maxLongEdge: number,
+): Promise<{ rgba: Uint8ClampedArray; width: number; height: number } | null> {
+    const img = await loadHtmlImageForFallback(rawPath);
+    if (!img) return null;
+    const edge = maxLongEdge > 0 ? maxLongEdge : Math.max(img.naturalWidth, img.naturalHeight, 1);
+    return renderBrowserDevelop(img, adjustments, false, edge);
+}
+
 export async function exportImage(
     imagePath: string,
     adjustments: AdjustmentState,
     options: ExportImageOptions,
     outputPath: string,
 ): Promise<void> {
+    const devSettings = toDevelopSettings(adjustments);
+    if (adjustments.lutId && devSettings.lut) {
+        const resolved = resolveCubeLutById(adjustments.lutId);
+        // Attach full table payload only for custom imported .cube LUTs (built-ins run procedurally in Rust)
+        if (resolved && resolved.id.startsWith('custom-')) {
+            devSettings.lut = {
+                id: resolved.id,
+                strength: adjustments.lutStrength ?? 100,
+                size: resolved.size,
+                domain_min: resolved.domainMin,
+                domain_max: resolved.domainMax,
+                data: Array.from(resolved.data),
+            };
+        }
+    }
+
     await invokeCommand('export_image', {
         imagePath,
-        settings: toDevelopSettings(adjustments),
+        settings: devSettings,
         options,
         outputPath,
         req: {
             source_path: imagePath,
             dest_path: outputPath,
-            settings: toDevelopSettings(adjustments),
+            settings: devSettings,
             format: options.format,
             quality: options.quality,
             max_edge: options.maxLongEdge > 0 ? options.maxLongEdge : null,
             bit_depth: options.bitDepth ?? 8,
             hdr: options.hdr ?? false,
+            color_space: options.colorSpace ?? 'srgb',
         },
     });
 }
 
-export async function writeXmpSidecar(photoPath: string, adjustments: AdjustmentState): Promise<string | null> {
+export async function writeXmpSidecar(
+    photoPath: string,
+    adjustments: AdjustmentState,
+    meta?: { rating?: number; flag?: 'pick' | 'reject' | 'none'; filename?: string }
+): Promise<string | null> {
+    if (!isTauriEnvironment()) {
+        const xml = serializeXmpSidecar(adjustments, {
+            rating: meta?.rating,
+            flag: meta?.flag,
+        });
+        if (typeof document !== 'undefined') {
+            const stem = (meta?.filename || photoPath.split('/').pop() || 'photograph').replace(/\.[^.]+$/, '');
+            const blob = new Blob([xml], { type: 'application/rdf+xml;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `${stem}.xmp`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 2500);
+        }
+        return xml;
+    }
     try {
         return await invokeCommand<string>('write_xmp_sidecar', {
             photoPath,
@@ -282,7 +342,7 @@ async function loadPreviewFile(previewPath: string): Promise<ImageData | null> {
                     const canvas = document.createElement('canvas');
                     canvas.width = img.naturalWidth;
                     canvas.height = img.naturalHeight;
-                    const ctx = canvas.getContext('2d');
+                    const ctx = canvas.getContext('2d', { willReadFrequently: true });
                     if (!ctx) return resolve(null);
                     ctx.drawImage(img, 0, 0);
                     const data = ctx.getImageData(0, 0, canvas.width, canvas.height);
@@ -314,14 +374,15 @@ async function executeProcess(
 
     try {
         // On Tauri desktop, attempt zero-base64 binary GLRF preview IPC first
-        if (isTauriEnvironment() && opts.applyCrop !== false) {
+        // (supports both applyCrop: true and applyCrop: false so Crop tab shares identical color science)
+        if (isTauriEnvironment()) {
             try {
                 const raw = await invokeCommand<ArrayBuffer>('process_image_binary', {
                     imagePath: path,
                     settings,
                     draft: opts.draft === true,
                     maxPreviewEdge: maxEdge ?? null,
-                    applyCrop: true,
+                    applyCrop: opts.applyCrop !== false,
                 });
                 if (raw instanceof ArrayBuffer) {
                     const imgData = decodeGlrfBinaryFrame(raw);
@@ -379,7 +440,7 @@ export function processImage(
 ): Promise<{ imageData: ImageData | null; histogram: HistogramData | null }> {
     const version = ++requestVersion;
     const settings = toDevelopSettings(adjustments);
-    const edge = preview ? maxPreviewEdge : 2816;
+    const edge = maxPreviewEdge ?? (preview ? 900 : 1600);
 
     return new Promise((resolve, reject) => {
         if (isProcessing) {

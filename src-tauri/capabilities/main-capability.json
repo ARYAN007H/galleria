@@ -17,6 +17,7 @@
     "get-photos",
     "search-photos",
     "get-thumbnail-path",
+    "get-thumbnail-paths-batch",
     "get-index-progress",
     "get-current-library-path",
     "scan-default-directories",
@@ -60,7 +61,6 @@
     "create-photo-variant",
     "get-photo-variants",
     "delete-photo-variant",
-    "compute-histogram",
     "scan-directory",
     "get-system-info",
     "get-trash-photos",
@@ -70,6 +70,17 @@
     "photo-variants",
     "curation",
     "write-xmp-sidecar",
-    "read-xmp-sidecar"
+    "read-xmp-sidecar",
+    "process-image-binary",
+    "import-lightroom-catalog",
+    "get-window-chrome-info",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-close",
+    "core:window:allow-start-dragging",
+    "core:window:allow-is-maximized",
+    "model-manager",
+    "app-auto-updater",
+    "lan-sync-server"
   ]
 }
