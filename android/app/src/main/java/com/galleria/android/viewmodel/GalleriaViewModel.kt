@@ -678,7 +678,10 @@ class GalleriaViewModel(application: Application) : AndroidViewModel(application
         val photos = allPhotos.value
         val metaMap = photoMetaMap.value
         val photoByRelKey = photos.associateBy { LanSyncMath.buildPhotoSyncKey(it.displayName, it.bucketName) }
-        val photoByFilename = photos.associateBy { it.displayName }
+        val filenameCounts = photos.groupingBy { it.displayName }.eachCount()
+        val uniquePhotoByFilename = photos
+            .filter { filenameCounts[it.displayName] == 1 }
+            .associateBy { it.displayName }
 
         val outgoingRecords = mutableMapOf<String, LanSyncPhotoRecordDto>()
         for (photo in photos) {
@@ -740,7 +743,7 @@ class GalleriaViewModel(application: Application) : AndroidViewModel(application
                     if (lookupKey in conflictKeys || key in conflictKeys) continue
                     val localPhoto = photoByRelKey[lookupKey]
                         ?: photoByRelKey[key]
-                        ?: photoByFilename[remoteRec.filename]
+                        ?: uniquePhotoByFilename[remoteRec.filename]
                         ?: continue
                     val existing = db.photoMetaDao().getByUri(localPhoto.uriString)
                         ?: PhotoMetaEntity(uri = localPhoto.uriString)
@@ -830,9 +833,14 @@ class GalleriaViewModel(application: Application) : AndroidViewModel(application
             runCatching {
                 if (choice == LanConflictChoice.KEEP_DESKTOP) {
                     val r = conflict.remoteRecord
-                    val photo = allPhotos.value.firstOrNull {
-                        LanSyncMath.buildPhotoSyncKey(it.displayName, it.bucketName) == (r.relativeKey ?: filename)
-                    } ?: allPhotos.value.firstOrNull { it.displayName == r.filename || it.displayName == filename }
+                    val targetRelKey = r.relativeKey ?: filename
+                    val photosSnapshot = allPhotos.value
+                    val fnCounts = photosSnapshot.groupingBy { it.displayName }.eachCount()
+                    val photo = photosSnapshot.firstOrNull {
+                        LanSyncMath.buildPhotoSyncKey(it.displayName, it.bucketName) == targetRelKey
+                    } ?: photosSnapshot.firstOrNull {
+                        fnCounts[it.displayName] == 1 && (it.displayName == r.filename || it.displayName == filename)
+                    }
                     if (photo != null) {
                         val existing = db.photoMetaDao().getByUri(photo.uriString)
                             ?: PhotoMetaEntity(uri = photo.uriString)

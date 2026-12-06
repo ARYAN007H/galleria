@@ -9,6 +9,7 @@
         developClipboard,
         setEditedPreview,
         setPhotoAdjustments,
+        photoAdjustments,
         editedPreviewCache,
         pushToast,
         reportFailure,
@@ -420,6 +421,8 @@
                 if (parsed && isDevelopSettings(parsed)) {
                     initial = applyDevelopSettings(parsed);
                 }
+            } else if ($photoAdjustments[target.id]) {
+                initial = { ...initial, ...$photoAdjustments[target.id] };
             }
 
             if (initialRecipeId) {

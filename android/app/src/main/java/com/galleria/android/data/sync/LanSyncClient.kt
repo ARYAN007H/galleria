@@ -50,9 +50,10 @@ data class LanSyncAdjustmentsDto(
     val grainAmount: Float = 0f,
     val vignetteAmount: Float = 0f,
     val monochrome: Boolean = false,
+    val treatment: String? = null,
 ) {
     fun toDevelopSettings(): DevelopSettings = DevelopSettings(
-        treatment = if (monochrome) "bw" else "color",
+        treatment = if (monochrome || treatment.equals("bw", ignoreCase = true)) "bw" else "color",
         wb = DevWb(temp = temperature, tint = tint),
         light = DevLight(
             exposure = exposure,
@@ -80,6 +81,7 @@ data class LanSyncAdjustmentsDto(
             grainAmount = s.grain.amount,
             vignetteAmount = s.vignette.amount,
             monochrome = s.treatment == "bw",
+            treatment = if (s.treatment == "bw") "bw" else "color",
         )
     }
 }

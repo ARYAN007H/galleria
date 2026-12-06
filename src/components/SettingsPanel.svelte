@@ -34,7 +34,10 @@
     import {
         createLanPairingSession,
         buildLanPairingUri,
-        buildPhotoSyncKey,
+        buildSyncPhotoLookup,
+        resolveSyncTargetPhoto,
+        normalizeLanAdjustments,
+        serializeLanAdjustments,
         buildLanSyncRecords,
         mergeLanSyncBundles,
         detectLanSyncConflicts,
@@ -186,17 +189,17 @@
     $: pairingQrSvg = renderQrSvg(pairingSession.qrUri, { sizePx: 88, quietZone: 2 });
 
     function commitMergedLanBundle(merged: LanSyncBundle, sourceDeviceName: string, summary: { addedRecords: number; updatedRecords: number; mergedRecipes: number }) {
-        const byRelKey = new Map($photos.map((p) => [buildPhotoSyncKey(p.filename, p.folderRel), p]));
-        const byFilename = new Map($photos.map((p) => [p.filename, p]));
+        const photoLookup = buildSyncPhotoLookup($photos);
         for (const [key, rec] of Object.entries(merged.records)) {
-            const target = byRelKey.get(rec.relativeKey || key) ?? byFilename.get(rec.filename);
+            const target = resolveSyncTargetPhoto(photoLookup, key, rec);
             if (!target) continue;
             const localTs = $photoMetaUpdatedAt[target.id] ?? 0;
             if (rec.updatedAt >= localTs) {
                 setPhotoRating(target.id, rec.rating, rec.updatedAt);
                 setPhotoFlag(target.id, rec.flag, rec.updatedAt);
-                if (rec.adjustments && Object.keys(rec.adjustments).length > 0) {
-                    const mergedAdj = { ...defaultAdjustments, ...rec.adjustments };
+                const normAdj = normalizeLanAdjustments(rec.adjustments);
+                if (normAdj && Object.keys(normAdj).length > 0) {
+                    const mergedAdj = { ...defaultAdjustments, ...normAdj };
                     setPhotoAdjustments(target.id, mergedAdj, rec.updatedAt);
                     invokeCommand('save_edit_params', {
                         photoPath: target.path,
@@ -216,7 +219,8 @@
         const existingPresetNames = new Set($customPresets.map((p) => p.name.toLowerCase()));
         for (const recipe of merged.customRecipes ?? []) {
             if (!recipe.name || existingPresetNames.has(recipe.name.toLowerCase())) continue;
-            saveCustomPreset(recipe.name, { ...defaultAdjustments, ...recipe.adjustments });
+            const normRecipeAdj = normalizeLanAdjustments(recipe.adjustments) ?? {};
+            saveCustomPreset(recipe.name, { ...defaultAdjustments, ...normRecipeAdj });
             existingPresetNames.add(recipe.name.toLowerCase());
         }
         pushToast(
@@ -399,7 +403,7 @@
             customRecipes: $customPresets.map((p) => ({
                 name: p.name,
                 updatedAt: parsePresetTimestamp(p.id),
-                adjustments: p.adjustments,
+                adjustments: serializeLanAdjustments(p.adjustments) ?? p.adjustments,
             })),
         };
     }
