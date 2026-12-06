@@ -77,6 +77,17 @@
         plateLoaded = false;
         const sampleSrc = thumbSrc || imgSrc;
         sampleAmbientColor(sampleSrc);
+        if (typeof Image !== 'undefined' && $photos.length > 1) {
+            const len = $photos.length;
+            for (const offset of [-1, 1]) {
+                const neighbor = $photos[($exhibitionIndex + offset + len) % len];
+                if (neighbor) {
+                    const pre = new Image();
+                    pre.decoding = 'async';
+                    pre.src = $editedPreviewCache[neighbor.id] || convertFileSource(neighbor.path);
+                }
+            }
+        }
         if ($appSettings.dynamicPhotoTint) {
             applyPhotoDynamicTint(sampleSrc, $appSettings.theme).then((tokens) => {
                 if (tokens && $appSettings.dynamicPhotoTint) {
@@ -386,37 +397,37 @@
             </button>
 
             <!-- Archival Matted Frame Hanging on the Wall -->
-            <div
-                class="relative max-h-[48vh] max-w-[82vw] rounded-sm p-3.5 transition-shadow duration-500 sm:max-h-[60vh] sm:p-7 lg:max-h-[62vh] lg:max-w-[64vw] lg:p-8"
-                style="background: #F6F3EC; box-shadow: 0 32px 84px rgba(0,0,0,0.42), 0 4px 12px rgba(0,0,0,0.18);"
-            >
-                <div class="relative overflow-hidden border border-black/10">
-                    {#if imgFailed}
-                        <div class="flex h-64 w-80 flex-col items-center justify-center gap-2 bg-neutral-200 px-6 text-center text-neutral-600">
-                            <ImageOff size={24} />
-                            <span class="text-xs font-medium">Unable to load {currentPhoto.filename}</span>
-                        </div>
-                    {:else}
-                        {#if thumbSrc && !plateLoaded}
+            {#key currentPhoto.id}
+                <div
+                    class="relative max-h-[48vh] max-w-[82vw] rounded-sm p-3.5 transition-shadow duration-500 sm:max-h-[60vh] sm:p-7 lg:max-h-[62vh] lg:max-w-[64vw] lg:p-8"
+                    style="background: #F6F3EC; box-shadow: 0 32px 84px rgba(0,0,0,0.42), 0 4px 12px rgba(0,0,0,0.18);"
+                >
+                    <div class="relative overflow-hidden border border-black/10">
+                        {#if imgFailed}
+                            <div class="flex h-64 w-80 flex-col items-center justify-center gap-2 bg-neutral-200 px-6 text-center text-neutral-600">
+                                <ImageOff size={24} />
+                                <span class="text-xs font-medium">Unable to load {currentPhoto.filename}</span>
+                            </div>
+                        {:else}
+                            {#if thumbSrc && !plateLoaded}
+                                <img
+                                    src={thumbSrc}
+                                    alt={artworkTitle}
+                                    class="block max-h-[38vh] max-w-full object-contain sm:max-h-[48vh] lg:max-h-[52vh]"
+                                />
+                            {/if}
                             <img
-                                src={thumbSrc}
-                                alt=""
-                                aria-hidden="true"
-                                class="pointer-events-none absolute inset-0 h-full w-full object-contain"
+                                src={imgSrc}
+                                alt={artworkTitle}
+                                decoding="async"
+                                class="{thumbSrc && !plateLoaded ? 'absolute inset-0 h-full w-full opacity-0' : 'block max-h-[38vh] max-w-full opacity-100 sm:max-h-[48vh] lg:max-h-[52vh]'} object-contain transition-opacity duration-150"
+                                on:load={() => (plateLoaded = true)}
+                                on:error={() => (imgFailed = true)}
                             />
                         {/if}
-                        <img
-                            src={imgSrc}
-                            alt={artworkTitle}
-                            decoding="async"
-                            class="block max-h-[38vh] max-w-full object-contain transition-opacity duration-150 sm:max-h-[48vh] lg:max-h-[52vh]"
-                            style="opacity: {plateLoaded || !thumbSrc ? 1 : 0.01};"
-                            on:load={() => (plateLoaded = true)}
-                            on:error={() => (imgFailed = true)}
-                        />
-                    {/if}
+                    </div>
                 </div>
-            </div>
+            {/key}
 
             <!-- Museum Wall Placard -->
             <aside class="w-full max-w-xs space-y-2 text-left sm:space-y-3">

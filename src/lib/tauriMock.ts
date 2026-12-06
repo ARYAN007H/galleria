@@ -7,6 +7,7 @@ import type { Photo } from './stores/library';
 import type { Tag, Album } from './stores/collections';
 import { renderBrowserDevelop, computeBrowserHistogram } from './editing/browserEngine';
 import type { DevelopSettings } from './editing/developSettings';
+import { shouldUseCuratedDemoRecord } from './editor/stageGeometry';
 
 import kyotoRainImg from '../assets/images/gallery_kyoto_rain_1795991613314.jpg';
 import dolomitesDawnImg from '../assets/images/gallery_dolomites_dawn_1795991613880.jpg';
@@ -481,7 +482,15 @@ async function loadImageElement(src: string): Promise<HTMLImageElement> {
     });
 }
 
-export function getCuratedRecord(photoId: number): CuratedPhotoRecord | undefined {
+export function getCuratedRecord(
+    photoId: number,
+    isTauriOverride?: boolean,
+): CuratedPhotoRecord | undefined {
+    const runningInTauri =
+        typeof isTauriOverride === 'boolean'
+            ? isTauriOverride
+            : typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+    if (!shouldUseCuratedDemoRecord(runningInTauri)) return undefined;
     return archivePhotos.find((p) => p.id === photoId) ?? mockTrash.find((p) => p.id === photoId);
 }
 

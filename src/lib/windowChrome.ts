@@ -34,6 +34,14 @@ export function shouldShowWindowControls(
 }
 
 let initialized = false;
+let cachedTauriWindow: Awaited<ReturnType<typeof import('@tauri-apps/api/window')['getCurrentWindow']>> | null = null;
+
+async function getCachedWindow() {
+    if (cachedTauriWindow) return cachedTauriWindow;
+    const { getCurrentWindow } = await import('@tauri-apps/api/window');
+    cachedTauriWindow = getCurrentWindow();
+    return cachedTauriWindow;
+}
 
 export async function initWindowChrome(): Promise<void> {
     if (initialized || typeof window === 'undefined') return;
@@ -50,6 +58,9 @@ export async function initWindowChrome(): Promise<void> {
         });
         return;
     }
+
+    // Warm up Tauri window handle immediately so mousedown dragging is synchronous on Windows
+    const winPromise = getCachedWindow().catch(() => null);
 
     try {
         const { invoke } = await import('@tauri-apps/api/core');
@@ -73,12 +84,13 @@ export async function initWindowChrome(): Promise<void> {
             isTauri: true,
         });
 
-        const { getCurrentWindow } = await import('@tauri-apps/api/window');
-        const win = getCurrentWindow();
-        windowIsMaximized.set(await win.isMaximized().catch(() => false));
-        await win.onResized(async () => {
+        const win = await winPromise;
+        if (win) {
             windowIsMaximized.set(await win.isMaximized().catch(() => false));
-        });
+            await win.onResized(async () => {
+                windowIsMaximized.set(await win.isMaximized().catch(() => false));
+            });
+        }
     } catch {
         // Fallback: infer from userAgent inside Tauri when command isn't available yet
         const ua = navigator.userAgent.toLowerCase();
@@ -94,14 +106,15 @@ export async function initWindowChrome(): Promise<void> {
             preferWindowControls: os === 'windows' || os === 'macos',
             isTauri: true,
         });
+        await winPromise;
     }
 }
 
 export async function minimizeAppWindow(): Promise<void> {
     if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
     try {
-        const { getCurrentWindow } = await import('@tauri-apps/api/window');
-        await getCurrentWindow().minimize();
+        const win = await getCachedWindow();
+        await win.minimize();
     } catch {
         // ignore outside Tauri
     }
@@ -110,8 +123,7 @@ export async function minimizeAppWindow(): Promise<void> {
 export async function toggleMaximizeAppWindow(): Promise<void> {
     if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
     try {
-        const { getCurrentWindow } = await import('@tauri-apps/api/window');
-        const win = getCurrentWindow();
+        const win = await getCachedWindow();
         await win.toggleMaximize();
         windowIsMaximized.set(await win.isMaximized().catch(() => false));
     } catch {
@@ -122,23 +134,33 @@ export async function toggleMaximizeAppWindow(): Promise<void> {
 export async function closeAppWindow(): Promise<void> {
     if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
     try {
-        const { getCurrentWindow } = await import('@tauri-apps/api/window');
-        await getCurrentWindow().close();
+        const win = await getCachedWindow();
+        await win.close();
     } catch {
         // ignore outside Tauri
     }
 }
 
-export async function startDragAppWindow(e?: MouseEvent): Promise<void> {
+export function startDragAppWindow(e?: MouseEvent): void {
     if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
     if (e && e.button !== 0) return;
-    if (e && (e.target as HTMLElement | null)?.closest('button, input, select, textarea, a, [role="button"]')) {
+    if (
+        e &&
+        (e.target as HTMLElement | null)?.closest(
+            'button, input, select, textarea, a, [role="button"], [role="slider"], .window-controls-cluster, [data-no-drag]',
+        )
+    ) {
         return;
     }
-    try {
-        const { getCurrentWindow } = await import('@tauri-apps/api/window');
-        await getCurrentWindow().startDragging();
-    } catch {
-        // ignore outside Tauri
+    if (e && e.detail === 2) {
+        void toggleMaximizeAppWindow();
+        return;
     }
+    if (cachedTauriWindow) {
+        void cachedTauriWindow.startDragging().catch(() => {});
+        return;
+    }
+    void getCachedWindow()
+        .then((win) => win.startDragging())
+        .catch(() => {});
 }
