@@ -76,6 +76,13 @@ import {
 import { generateStaticMonographHtml } from './exhibition/monographExporter';
 import { shouldShowWindowControls } from './windowChrome';
 import { calculateMosaicLayout, isMosaicDateBreak, type MosaicRow } from './mosaicLayout';
+import {
+    computePillIndicatorRect,
+    computeSegmentedTabTransform,
+    computePrefetchSlice,
+    DecodedUrlTracker,
+    createRafCoalescer,
+} from './motion/motionEngine';
 import type { Photo } from './stores/library';
 
 function makePhoto(id: number, overrides: Partial<Photo> = {}): Photo {
@@ -713,5 +720,56 @@ test('Expressive mosaic layout keeps 7 mixed photos in generous multi-row editor
         assert.ok(r.rowHeight >= 190, `Expected generous rowHeight >= 190px, got ${r.rowHeight}`);
     }
 });
+
+test('motionEngine computes sliding pill geometry, segmented transforms, prefetch slices, LRU decoded URLs & rAF coalescing', () => {
+    const pill = computePillIndicatorRect(104.5, 88.25, 4);
+    assert.deepEqual(pill, { x: 100.5, width: 88.25, visible: true });
+    assert.equal(computePillIndicatorRect(0, 0, 0).visible, false);
+
+    const seg = computeSegmentedTabTransform(3, 6);
+    assert.equal(seg.translatePct, 300);
+    assert.ok(Math.abs(seg.widthPct - 100 / 6) < 0.001);
+
+    // Downward scroll prefetches ahead of visibleEnd; upward scroll prefetches before visibleStart
+    assert.deepEqual(computePrefetchSlice(10, 24, 100, 1, 12), { start: 24, end: 36 });
+    assert.deepEqual(computePrefetchSlice(10, 24, 100, -1, 12), { start: 0, end: 10 });
+    assert.deepEqual(computePrefetchSlice(95, 100, 100, 1, 12), { start: 100, end: 100 });
+
+    // Bounded LRU decoded tracker evicts oldest entry when over capacity
+    const tracker = new DecodedUrlTracker(16);
+    for (let i = 0; i < 18; i++) tracker.markDecoded(`thumb://${i}`);
+    assert.equal(tracker.size, 16);
+    assert.equal(tracker.has('thumb://0'), false);
+    assert.equal(tracker.has('thumb://17'), true);
+
+    // rAF coalescer collapses multiple rapid events into 1 frame delivering only the latest payload
+    const delivered: number[] = [];
+    const scheduled: { cb: (() => void) | null } = { cb: null };
+    const coalescer = createRafCoalescer<number>(
+        (v) => delivered.push(v),
+        (cb) => {
+            scheduled.cb = cb;
+            return 1;
+        },
+        () => {
+            scheduled.cb = null;
+        },
+    );
+    coalescer.schedule(10);
+    coalescer.schedule(20);
+    coalescer.schedule(35);
+    assert.equal(coalescer.isPending(), true);
+    assert.equal(delivered.length, 0);
+    scheduled.cb?.();
+    assert.deepEqual(delivered, [35]);
+    assert.equal(coalescer.isPending(), false);
+
+    // Flush commits immediately and cancels pending frame
+    coalescer.schedule(99);
+    coalescer.flush();
+    assert.deepEqual(delivered, [35, 99]);
+    assert.equal(coalescer.isPending(), false);
+});
+
 
 

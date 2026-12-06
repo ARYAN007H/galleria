@@ -9,6 +9,7 @@
 
 import { LRUCache } from './lruCache';
 import { thumbnailLRU } from './thumbnailCache';
+import { DecodedUrlTracker } from './motion/motionEngine';
 
 const DIRECT_URL_RE = /^(blob:|data:|https?:\/\/|asset:|tauri:|\/gallery\/|\/assets\/|\.\/)/i;
 
@@ -192,8 +193,38 @@ async function loadIpcMod() {
     return cachedIpcMod;
 }
 
-// Micro-batch coalescer: collects thumbnail misses arriving within a 10ms frame
-// window and resolves them via a single `get_thumbnail_paths_batch` IPC call.
+/** Tracks thumbnail URLs already decoded on the GPU so GridImage skips cold fade-in. */
+export const decodedThumbTracker = new DecodedUrlTracker(500);
+
+const decodingInFlight = new Set<string>();
+
+/**
+ * Pre-decode an image URL off the main paint path via HTMLImageElement.decode().
+ * Safe no-op in SSR/test environments.
+ */
+export function warmDecodeUrl(url: string): void {
+    if (!url || typeof Image === 'undefined') return;
+    if (decodedThumbTracker.has(url) || decodingInFlight.has(url)) return;
+    decodingInFlight.add(url);
+    const img = new Image();
+    img.decoding = 'async';
+    img.src = url;
+    const finish = (ok: boolean) => {
+        decodingInFlight.delete(url);
+        if (ok) decodedThumbTracker.markDecoded(url);
+    };
+    if (typeof img.decode === 'function') {
+        img.decode()
+            .then(() => finish(true))
+            .catch(() => finish(img.complete && img.naturalWidth > 0));
+    } else {
+        img.onload = () => finish(true);
+        img.onerror = () => finish(false);
+    }
+}
+
+// Micro-batch coalescer: collects thumbnail misses arriving within a 4ms sub-frame
+// window (120Hz-friendly) and resolves them via a single `get_thumbnail_paths_batch` IPC call.
 interface BatchWaiter {
     sourcePath: string;
     resolve: (url: string) => void;
@@ -204,9 +235,9 @@ let batchTimer: ReturnType<typeof setTimeout> | null = null;
 function flushThumbBatch() {
     batchTimer = null;
     if (pendingBatch.length === 0) return;
-    const chunk = pendingBatch.splice(0, 24);
+    const chunk = pendingBatch.splice(0, 28);
     if (pendingBatch.length > 0) {
-        batchTimer = setTimeout(flushThumbBatch, 8);
+        batchTimer = setTimeout(flushThumbBatch, 4);
     }
 
     const uniquePaths = Array.from(new Set(chunk.map((item) => item.sourcePath)));
@@ -232,24 +263,15 @@ function flushThumbBatch() {
 function enqueueBatchedFetch(sourcePath: string): Promise<string> {
     return new Promise((resolve) => {
         pendingBatch.push({ sourcePath, resolve });
-        if (pendingBatch.length >= 24) {
+        if (pendingBatch.length >= 28) {
             if (batchTimer) clearTimeout(batchTimer);
             flushThumbBatch();
         } else if (!batchTimer) {
-            batchTimer = setTimeout(flushThumbBatch, 10);
+            batchTimer = setTimeout(flushThumbBatch, 4);
         }
     });
 }
 
-/**
- * Request a cached, concurrency-bounded thumbnail URL for any photo path.
- * In browser mode or for blob/data URLs, returns the direct URL immediately.
- * In Tauri mode, coalesces viewport misses into batched `get_thumbnail_paths_batch`
- * IPC calls and converts results to asset URLs.
- * On transient thumbnail generation failures, returns `''` so the LRU cache is
- * never permanently polluted with a 12-50MB full-resolution original; callers
- * (such as `GridImage.svelte`) handle per-mount fallback to the original.
- */
 /**
  * Synchronously return a cached thumbnail URL (or direct browser URL) without triggering IPC.
  * Used for instant frame-0 placeholders in DetailView, Darkroom, Atelier, Boards, and Exhibition.
@@ -272,11 +294,62 @@ export function requestThumbnail(photoPath: string): ThumbHandle {
 
     if (!defaultQueue) {
         defaultQueue = createThumbQueue({
-            maxConcurrency: 12,
+            maxConcurrency: 16,
             cache: thumbnailLRU,
             fetcher: (sourcePath: string) => enqueueBatchedFetch(sourcePath),
         });
     }
 
     return defaultQueue.request(photoPath);
+}
+
+let prefetchIdleHandle: number | null = null;
+
+/**
+ * Low-priority directional lookahead pre-warmer: fetches and GPU-decodes upcoming
+ * thumbnails ahead of the user's scroll direction during idle frames so scrolling
+ * lands on warm, already-decoded tiles with zero pop-in.
+ */
+export function prefetchThumbnails(photoPaths: string[]): void {
+    if (photoPaths.length === 0 || typeof window === 'undefined') return;
+
+    if (prefetchIdleHandle !== null) {
+        if ('cancelIdleCallback' in window) {
+            (window as Window & { cancelIdleCallback: (id: number) => void }).cancelIdleCallback(prefetchIdleHandle);
+        } else {
+            clearTimeout(prefetchIdleHandle);
+        }
+        prefetchIdleHandle = null;
+    }
+
+    const run = () => {
+        prefetchIdleHandle = null;
+        const limited = photoPaths.slice(0, 14);
+        for (const p of limited) {
+            if (!p) continue;
+            if (isDirectBrowserUrl(p)) {
+                warmDecodeUrl(p);
+                continue;
+            }
+            const cached = thumbnailLRU.get(p);
+            if (cached) {
+                warmDecodeUrl(cached);
+            } else {
+                const handle = requestThumbnail(p);
+                handle.promise.then((url) => {
+                    if (url) warmDecodeUrl(url);
+                });
+            }
+        }
+    };
+
+    if ('requestIdleCallback' in window) {
+        prefetchIdleHandle = (
+            window as Window & {
+                requestIdleCallback: (cb: () => void, opts?: { timeout: number }) => number;
+            }
+        ).requestIdleCallback(run, { timeout: 120 });
+    } else {
+        prefetchIdleHandle = setTimeout(run, 36) as unknown as number;
+    }
 }

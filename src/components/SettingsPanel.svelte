@@ -494,14 +494,14 @@
 {#if $showSettings}
     <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-noninteractive-element-interactions -->
     <div
-        class="fixed inset-0 z-[980] flex items-center justify-center bg-black/55 p-3 sm:p-4"
+        class="backdrop-enter fixed inset-0 z-[980] flex items-center justify-center bg-black/55 p-3 sm:p-4"
         role="dialog"
         aria-modal="true"
         aria-label="Settings"
         on:click|self={() => showSettings.set(false)}
     >
         <div
-            class="flex max-h-[88vh] w-full max-w-md flex-col overflow-hidden rounded-[28px] border shadow-2xl"
+            class="modal-spring flex max-h-[88vh] w-full max-w-md flex-col overflow-hidden rounded-[28px] border shadow-2xl"
             style="background: var(--bg-elevated); border-color: var(--border-subtle);"
         >
             <header class="flex items-center justify-between px-5 pb-2 pt-5 sm:px-6">
@@ -510,7 +510,7 @@
                 </h2>
                 <button
                     type="button"
-                    class="flex h-8 w-8 items-center justify-center rounded-full transition-colors"
+                    class="press-tactile flex h-8 w-8 items-center justify-center rounded-full"
                     style="background: var(--bg-surface); color: var(--text-secondary);"
                     aria-label="Close Settings"
                     on:click={() => showSettings.set(false)}

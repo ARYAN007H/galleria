@@ -110,7 +110,7 @@
                 const c = document.createElement('canvas');
                 c.width = 16;
                 c.height = 16;
-                const ctx = c.getContext('2d');
+                const ctx = c.getContext('2d', { willReadFrequently: true });
                 if (!ctx) return;
                 ctx.drawImage(img, 0, 0, 16, 16);
                 const data = ctx.getImageData(0, 0, 16, 16).data;
@@ -316,7 +316,7 @@
                     <button
                         type="button"
                         data-exhibition-mood={m.id}
-                        class="flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap transition-colors sm:px-3.5 sm:text-xs"
+                        class="press-tactile flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap sm:px-3.5 sm:text-xs"
                         style="border-color: {$exhibitionMood === m.id ? controlActiveBorder : controlBorder}; background: {$exhibitionMood === m.id ? controlActiveBg : controlBg}; color: inherit;"
                         on:click={() => exhibitionMood.set(m.id)}
                     >
@@ -397,7 +397,7 @@
             <!-- Archival Matted Frame Hanging on the Wall -->
             {#key currentPhoto.id}
                 <div
-                    class="relative max-h-[48vh] max-w-[82vw] rounded-sm p-3.5 transition-shadow duration-500 sm:max-h-[60vh] sm:p-7 lg:max-h-[62vh] lg:max-w-[64vw] lg:p-8"
+                    class="plate-enter relative max-h-[48vh] max-w-[82vw] rounded-sm p-3.5 transition-shadow duration-500 sm:max-h-[60vh] sm:p-7 lg:max-h-[62vh] lg:max-w-[64vw] lg:p-8"
                     style="background: #F6F3EC; box-shadow: 0 32px 84px rgba(0,0,0,0.42), 0 4px 12px rgba(0,0,0,0.18);"
                 >
                     <div class="relative overflow-hidden border border-black/10">

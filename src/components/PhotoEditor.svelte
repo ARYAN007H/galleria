@@ -47,6 +47,7 @@
     import { evalMaskWeight, type ContentMaskMaps } from '../lib/editing/browserEngine';
     import { computeSkyMap, computeSubjectSaliencyMap } from '../lib/editing/bokehAndMasks';
     import { getCachedThumb } from '../lib/thumbLoader';
+    import { createRafCoalescer } from '../lib/motion/motionEngine';
     import {
         applyClippingOverlay,
         computeLoupeZoom,
@@ -283,7 +284,7 @@
         ? `width: ${fittedStage.width}px; height: ${fittedStage.height}px;`
         : '';
 
-    let lastRenderedRgba: Uint8ClampedArray | null = null;
+    let lastRenderedRgba: Uint8ClampedArray<ArrayBuffer> | null = null;
     let lastRenderedW = 0;
     let lastRenderedH = 0;
     let webglRenderer: WebGLDevelopRenderer | null = null;
@@ -633,7 +634,9 @@
             }
         }
 
-        const displayBuf = new Uint8ClampedArray(lastRenderedRgba);
+        // Zero-copy fast path when clipping overlays are off (saves ~7MB allocation on every scrub frame!)
+        const needsClippingCopy = showShadowClipping || showHighlightClipping;
+        const displayBuf = needsClippingCopy ? new Uint8ClampedArray(lastRenderedRgba) : lastRenderedRgba;
         const clipStats = applyClippingOverlay(displayBuf, {
             showShadows: showShadowClipping,
             showHighlights: showHighlightClipping,
@@ -726,16 +729,22 @@
         };
     }
 
+    // Coalesce 120Hz-240Hz slider drags into at most 1 draft develop render per vsync frame
+    const scrubRenderCoalescer = createRafCoalescer<boolean>(() => {
+        runDevelopRender(true);
+    });
+
     function handleScrub(e: CustomEvent<AdjustmentPatchEvent>) {
         adjustments = applyPatch(e.detail).next;
         if (!adjustments.lensBlurEnabled && activeTool === 'lensblur') {
             activeTool = 'adjust';
             draggingFocus = false;
         }
-        runDevelopRender(true);
+        scrubRenderCoalescer.schedule(true);
     }
 
     function handleChange(e: CustomEvent<AdjustmentPatchEvent>) {
+        scrubRenderCoalescer.cancel();
         const { next, label } = applyPatch(e.detail);
         adjustments = next;
         if (!adjustments.lensBlurEnabled && activeTool === 'lensblur') {
@@ -747,6 +756,7 @@
     }
 
     function handleReplaceState(e: CustomEvent<AdjustmentState>) {
+        scrubRenderCoalescer.cancel();
         previewAdjustments = null;
         adjustments = cloneAdjustments(e.detail);
         if (!adjustments.lensBlurEnabled && activeTool === 'lensblur') {
@@ -1436,6 +1446,7 @@
         window.removeEventListener('keyup', handleKeyup);
         window.removeEventListener('pointermove', handleCanvasPointerMove);
         window.removeEventListener('pointerup', handleCanvasPointerUp);
+        scrubRenderCoalescer.cancel();
         if (maskScrubRaf) cancelAnimationFrame(maskScrubRaf);
         webglRenderer?.dispose();
         webglRenderer = null;
