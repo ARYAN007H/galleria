@@ -1,5 +1,5 @@
-import { writable } from 'svelte/store';
-import type { WindowControlsMode } from './stores/settings';
+import { derived, writable } from 'svelte/store';
+import { appSettings, type WindowControlsMode } from './stores/settings';
 
 export interface WindowChromeInfo {
     os: 'windows' | 'macos' | 'linux' | 'web';
@@ -19,6 +19,11 @@ export const DEFAULT_WINDOW_CHROME: WindowChromeInfo = {
 
 export const windowChromeInfo = writable<WindowChromeInfo>(DEFAULT_WINDOW_CHROME);
 export const windowIsMaximized = writable<boolean>(false);
+
+export const windowControlsVisible = derived(
+    [appSettings, windowChromeInfo],
+    ([$settings, $info]) => shouldShowWindowControls($settings.windowControlsMode, $info),
+);
 
 /**
  * Pure decision function determining whether the integrated top-left

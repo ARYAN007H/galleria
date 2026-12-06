@@ -20,8 +20,8 @@
     } from '../lib/storyboards/storyboardLayout';
     import { getCachedThumb } from '../lib/thumbLoader';
     import GridImage from './GridImage.svelte';
-    import WindowControls from './WindowControls.svelte';
-    import { startDragAppWindow } from '../lib/windowChrome';
+    import FramelessDragBar from './FramelessDragBar.svelte';
+    import { startDragAppWindow, windowControlsVisible } from '../lib/windowChrome';
     import { Download, Shuffle, Check, ArrowLeftRight, RotateCcw, Layers } from 'lucide-svelte';
 
     const IMAGE_CACHE_MAX = 16;
@@ -350,10 +350,12 @@
     });
 </script>
 
-<div class="flex h-full flex-col overflow-hidden lg:flex-row" style="background: var(--bg-base);">
+<div class="flex h-full flex-col overflow-hidden" style="background: var(--bg-base);">
+    <FramelessDragBar paddingClass="px-3.5 sm:px-5" />
+    <div class="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
     <!-- Responsive Photo Tray (Horizontal strip on mobile/tablet, Vertical rail on desktop) -->
     <nav
-        class="flex w-full shrink-0 flex-row items-center gap-2 overflow-x-auto px-3 py-2 lg:h-full lg:w-[92px] lg:flex-col lg:overflow-x-hidden lg:overflow-y-auto lg:py-4"
+        class="flex w-full shrink-0 flex-row items-center gap-2 overflow-x-auto px-3 py-2 lg:h-full lg:w-[92px] lg:flex-col lg:overflow-x-hidden lg:overflow-y-auto {$windowControlsVisible ? 'lg:pt-1.5 lg:pb-4' : 'lg:py-4'}"
         style="background: var(--bg-base);"
         aria-label="Assign photo to storyboard slot"
     >
@@ -408,18 +410,15 @@
         <div
             data-tauri-drag-region
             on:mousedown={startDragAppWindow}
-            class="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 px-3 py-1.5 sm:px-5 lg:h-14"
+            class="flex shrink-0 flex-wrap items-center justify-between gap-2 px-3 sm:px-5 {$windowControlsVisible ? 'min-h-10 py-1 lg:h-11' : 'min-h-12 py-1.5 lg:h-14'}"
         >
-            <div class="flex min-w-0 items-center gap-2.5">
-                <WindowControls />
-                <div class="flex min-w-0 items-baseline gap-2">
-                    <h2 class="font-display text-base font-semibold tracking-tight sm:text-lg" style="color: var(--text-primary);">
-                        Boards
-                    </h2>
-                    <span class="truncate text-xs font-medium" style="color: var(--text-tertiary);">
-                        {activeTemplate.name} · Slot {selectedSlot + 1}/{activeTemplate.slotCount}
-                    </span>
-                </div>
+            <div class="flex min-w-0 items-baseline gap-2">
+                <h2 class="font-display text-base font-semibold tracking-tight sm:text-lg" style="color: var(--text-primary);">
+                    Boards
+                </h2>
+                <span class="truncate text-xs font-medium" style="color: var(--text-tertiary);">
+                    {activeTemplate.name} · Slot {selectedSlot + 1}/{activeTemplate.slotCount}
+                </span>
             </div>
 
             <div class="flex shrink-0 items-center gap-1.5 sm:gap-2">
@@ -683,5 +682,6 @@
             </div>
         </div>
     </aside>
+    </div>
 </div>
 

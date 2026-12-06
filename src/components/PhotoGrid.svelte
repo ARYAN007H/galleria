@@ -56,8 +56,8 @@
     import { getResponsiveExpressiveRowHeight } from '../lib/stores/libraryImport';
     import DateBreak from './DateBreak.svelte';
     import GridImage from './GridImage.svelte';
-    import WindowControls from './WindowControls.svelte';
-    import { startDragAppWindow } from '../lib/windowChrome';
+    import FramelessDragBar from './FramelessDragBar.svelte';
+    import { startDragAppWindow, windowControlsVisible } from '../lib/windowChrome';
     import { buildBurstStacks } from '../lib/culling/burstStack';
     import {
         DEFAULT_SMART_ALBUMS,
@@ -470,28 +470,27 @@
 <svelte:window on:click={handleWindowClick} />
 
 <div class="relative flex h-full flex-col overflow-hidden" style="background: var(--bg-base);">
+    <FramelessDragBar paddingClass="px-4 sm:px-6 md:px-9" />
     <!-- Single Scrollable Canvas: Airy Apple Photos Header + Virtualized 120fps Photography -->
     <div
         bind:this={scrollContainerEl}
-        class="flex-1 overflow-y-auto px-4 pb-28 pt-5 sm:px-6 md:px-9 md:pt-6 {isScrolling ? 'gallery-scrolling' : ''}"
+        class="flex-1 overflow-y-auto px-4 pb-28 sm:px-6 md:px-9 {$windowControlsVisible ? 'pt-0.5' : 'pt-5 md:pt-6'} {isScrolling ? 'gallery-scrolling' : ''}"
         style="will-change: scroll-position; contain: strict;"
     >
-        <!-- Minimal, Quiet Top Title Row with Integrated Top-Left Frameless Controls -->
+        <!-- Minimal, Quiet Top Title Row -->
         <!-- svelte-ignore a11y-no-static-element-interactions -->
         <header
             data-tauri-drag-region
             on:mousedown={startDragAppWindow}
             class="mb-5 flex flex-wrap items-center justify-between gap-3 sm:mb-6"
         >
-            <div class="flex min-w-0 items-center gap-2.5 sm:gap-3">
-                <WindowControls />
-                <div class="flex min-w-0 items-baseline gap-2.5 sm:gap-3">
-                    <h1
-                        class="truncate text-[24px] font-semibold tracking-[-0.03em] leading-none sm:text-[28px]"
-                        style="color: var(--text-primary);"
-                    >
-                        {activeSmartAlbum?.name || activeAlbumObj?.name || selectedCategory || $filters.selectedFolder || 'Photos'}
-                    </h1>
+            <div class="flex min-w-0 items-baseline gap-2.5 sm:gap-3">
+                <h1
+                    class="truncate text-[24px] font-semibold tracking-[-0.03em] leading-none sm:text-[28px]"
+                    style="color: var(--text-primary);"
+                >
+                    {activeSmartAlbum?.name || activeAlbumObj?.name || selectedCategory || $filters.selectedFolder || 'Photos'}
+                </h1>
                     <span class="shrink-0 text-sm font-medium tabular-nums" style="color: var(--text-tertiary);">
                         {visiblePhotos.length}{#if collapsedBurstCount > 0} · {collapsedBurstCount} stacked{/if}
                     </span>
@@ -505,7 +504,6 @@
                             Reset
                         </button>
                     {/if}
-                </div>
             </div>
 
             <!-- Compact M3 Expressive Utility Cluster -->

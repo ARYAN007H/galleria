@@ -120,8 +120,8 @@
 
 <style>
     .wc-dot {
-        width: 13px;
-        height: 13px;
+        width: 12px;
+        height: 12px;
         border-radius: 9999px;
         display: inline-flex;
         align-items: center;
