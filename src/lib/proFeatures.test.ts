@@ -69,6 +69,10 @@ import {
     buildLanPairingUri,
     buildPhotoSyncKey,
     buildLanSyncRecords,
+    buildSyncPhotoLookup,
+    resolveSyncTargetPhoto,
+    normalizeLanAdjustments,
+    serializeLanAdjustments,
     createLanPairingSession,
     parseLanPairingUri,
     mergeLanSyncBundles,
@@ -1055,4 +1059,78 @@ test('Print Lab customAspectRatio overrides recipe.aspect in computeFrameLayout'
     const layout = computeFrameLayout(3000, 2000, { ...defaultFrameRecipe, aspect: 'original' }, 2400, 4 / 5);
     assert.equal(layout.canvasH, 2400);
     assert.equal(layout.canvasW, Math.round(2400 * (4 / 5)));
+});
+
+test('LAN Sync normalizes Android monochrome <-> Desktop treatment and clamps scalars', () => {
+    const wire = serializeLanAdjustments({ treatment: 'bw', exposure: 1.25, contrast: 20 });
+    assert.equal(wire?.monochrome, true);
+    assert.equal(wire?.treatment, 'bw');
+
+    const localFromAndroid = normalizeLanAdjustments({
+        monochrome: true,
+        exposure: 99,
+        temperature: 5200,
+        grainAmount: 18,
+    });
+    assert.equal(localFromAndroid?.treatment, 'bw');
+    assert.equal(localFromAndroid?.exposure, 5);
+    assert.equal(localFromAndroid?.temperature, 5200);
+    assert.equal(localFromAndroid?.grainAmount, 18);
+    assert.equal((localFromAndroid as Record<string, unknown>)?.monochrome, undefined);
+
+    // Equivalent default-padded Android payload must not trigger a false conflict with Desktop
+    const p1 = makePhoto(1, { filename: 'IMG_001.JPG', folderRel: '2025/Trip' });
+    const desktopBundle: LanSyncBundle = {
+        schema: 'galleria-lan-sync-v1',
+        peerId: 'desk',
+        deviceName: 'Desktop',
+        exportedAt: 1000,
+        records: buildLanSyncRecords([p1], { 1: 4 }, { 1: 'pick' }, { 1: 1000 }, { 1: { exposure: 0.4, treatment: 'bw' } }),
+        smartAlbums: [],
+    };
+    const androidBundle: LanSyncBundle = {
+        schema: 'galleria-lan-sync-v1',
+        peerId: 'phone',
+        deviceName: 'Pixel',
+        exportedAt: 1200,
+        records: {
+            '2025/Trip/IMG_001.JPG': {
+                filename: 'IMG_001.JPG',
+                relativeKey: '2025/Trip/IMG_001.JPG',
+                rating: 4,
+                flag: 'pick',
+                updatedAt: 1200,
+                adjustments: {
+                    exposure: 0.4,
+                    contrast: 0,
+                    highlights: 0,
+                    shadows: 0,
+                    temperature: 6500,
+                    tint: 0,
+                    vibrance: 0,
+                    saturation: 0,
+                    clarity: 0,
+                    grainAmount: 0,
+                    vignetteAmount: 0,
+                    monochrome: true,
+                },
+            },
+        },
+        smartAlbums: [],
+    };
+    assert.equal(detectLanSyncConflicts(desktopBundle, androidBundle).length, 0);
+});
+
+test('buildSyncPhotoLookup rejects ambiguous duplicate filenames across folders', () => {
+    const a = makePhoto(10, { filename: 'DSC_0001.JPG', folderRel: 'TripA' });
+    const b = makePhoto(11, { filename: 'DSC_0001.JPG', folderRel: 'TripB' });
+    const unique = makePhoto(12, { filename: 'DSC_9999.JPG', folderRel: 'TripB' });
+    const lookup = buildSyncPhotoLookup([a, b, unique]);
+
+    // Exact relativeKey resolves the right duplicate
+    assert.equal(resolveSyncTargetPhoto(lookup, 'TripA/DSC_0001.JPG', { filename: 'DSC_0001.JPG', relativeKey: 'TripA/DSC_0001.JPG' })?.id, 10);
+    // Ambiguous bare filename / mismatched folder must NOT overwrite the other folder's photo
+    assert.equal(resolveSyncTargetPhoto(lookup, 'Camera/DSC_0001.JPG', { filename: 'DSC_0001.JPG', relativeKey: 'Camera/DSC_0001.JPG' }), undefined);
+    // Unambiguous filename across folders still resolves cleanly
+    assert.equal(resolveSyncTargetPhoto(lookup, 'Camera/DSC_9999.JPG', { filename: 'DSC_9999.JPG', relativeKey: 'Camera/DSC_9999.JPG' })?.id, 12);
 });

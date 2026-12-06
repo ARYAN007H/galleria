@@ -191,6 +191,37 @@ class SecuritySanitizerTest {
         assertEquals(1, conflicts.size)
         assertEquals("DSC01.JPG", conflicts.first().filename)
 
+        // A bare filename must only be used as a fallback when it is unique
+        // across folders; otherwise two same-named photos could be overwritten.
+        val ambiguousLocalRecs = mapOf(
+            "Trips/A/IMG_0001.JPG" to LanSyncPhotoRecordDto(
+                "IMG_0001.JPG",
+                rating = 1,
+                relativeKey = "Trips/A/IMG_0001.JPG",
+            ),
+            "Trips/B/IMG_0001.JPG" to LanSyncPhotoRecordDto(
+                "IMG_0001.JPG",
+                rating = 2,
+                relativeKey = "Trips/B/IMG_0001.JPG",
+            ),
+        )
+        val bareRemoteRec = mapOf(
+            "IMG_0001.JPG" to LanSyncPhotoRecordDto("IMG_0001.JPG", rating = 5),
+        )
+        assertEquals(0, LanSyncMath.detectConflicts(ambiguousLocalRecs, bareRemoteRec).size)
+
+        val uniqueLocalRecs = mapOf(
+            "Trips/A/IMG_0002.JPG" to LanSyncPhotoRecordDto(
+                "IMG_0002.JPG",
+                rating = 1,
+                relativeKey = "Trips/A/IMG_0002.JPG",
+            ),
+        )
+        val uniqueRemoteRec = mapOf(
+            "IMG_0002.JPG" to LanSyncPhotoRecordDto("IMG_0002.JPG", rating = 5),
+        )
+        assertEquals(1, LanSyncMath.detectConflicts(uniqueLocalRecs, uniqueRemoteRec).size)
+
         val expectedSha = "0123456789abcdef".repeat(4)
         val sums = """
             # Release SHA256SUMS

@@ -136,46 +136,80 @@
         loadPhotoForAtelier(photo, photoSrc);
     }
 
-    function drawPrintCropMarks(ctx: CanvasRenderingContext2D, width: number, height: number) {
-        const bleed = Math.max(18, Math.round(Math.min(width, height) * 0.032));
-        const markLen = Math.max(10, Math.round(bleed * 0.62));
-        const gap = Math.max(4, Math.round(bleed * 0.2));
+    function computeBleedPadPx(innerW: number, innerH: number): number {
+        const innerMin = Math.max(1, Math.min(innerW, innerH));
+        const trimMin = Math.max(1, Math.min(printLayout.trimWidthPx, printLayout.trimHeightPx));
+        const ratio = printLayout.bleedPx > 0 ? printLayout.bleedPx / trimMin : 0.032;
+        return Math.max(14, Math.round(innerMin * ratio));
+    }
 
-        ctx.save();
-        // Subtle trim box guide
-        ctx.strokeStyle = 'rgba(220, 38, 38, 0.35)';
-        ctx.lineWidth = Math.max(1, width / 1200);
-        ctx.setLineDash([6, 6]);
-        ctx.strokeRect(bleed, bleed, width - bleed * 2, height - bleed * 2);
+    function composeBleedAndCropCanvas(innerCanvas: HTMLCanvasElement): HTMLCanvasElement {
+        const bleedPad = computeBleedPadPx(innerCanvas.width, innerCanvas.height);
+        const outer = document.createElement('canvas');
+        outer.width = innerCanvas.width + bleedPad * 2;
+        outer.height = innerCanvas.height + bleedPad * 2;
+        const octx = outer.getContext('2d', { willReadFrequently: true });
+        if (!octx) return innerCanvas;
 
-        // Archival corner crop marks
-        ctx.setLineDash([]);
-        ctx.strokeStyle = recipe.inkColor || '#17171A';
-        ctx.lineWidth = Math.max(1.25, width / 950);
+        octx.fillStyle = recipe.paperColor || '#ffffff';
+        octx.fillRect(0, 0, outer.width, outer.height);
+        octx.drawImage(innerCanvas, bleedPad, bleedPad);
 
-        const corners: Array<[number, number, number, number]> = [
-            [bleed, bleed, -1, -1],
-            [width - bleed, bleed, 1, -1],
-            [bleed, height - bleed, -1, 1],
-            [width - bleed, height - bleed, 1, 1],
+        // Place trim marks cleanly in the outer bleed zone (never cutting across the artwork)
+        octx.save();
+        octx.strokeStyle = 'rgba(20, 20, 20, 0.72)';
+        octx.lineWidth = Math.max(1.5, Math.round(bleedPad / 18));
+        const gap = Math.max(4, Math.round(bleedPad * 0.22));
+        const markLen = Math.max(8, bleedPad - gap - 2);
+        const trimCorners: Array<[number, number, number, number]> = [
+            [bleedPad, bleedPad, -1, -1],
+            [outer.width - bleedPad, bleedPad, 1, -1],
+            [bleedPad, outer.height - bleedPad, -1, 1],
+            [outer.width - bleedPad, outer.height - bleedPad, 1, 1],
         ];
-        for (const [cx, cy, dx, dy] of corners) {
-            ctx.beginPath();
-            ctx.moveTo(cx + dx * gap, cy);
-            ctx.lineTo(cx + dx * (gap + markLen), cy);
-            ctx.moveTo(cx, cy + dy * gap);
-            ctx.lineTo(cx, cy + dy * (gap + markLen));
-            ctx.stroke();
+        for (const [cx, cy, dx, dy] of trimCorners) {
+            octx.beginPath();
+            octx.moveTo(cx + dx * gap, cy);
+            octx.lineTo(cx + dx * (gap + markLen), cy);
+            octx.moveTo(cx, cy + dy * gap);
+            octx.lineTo(cx, cy + dy * (gap + markLen));
+            octx.stroke();
         }
-        ctx.restore();
+        octx.restore();
+        return outer;
     }
 
     function scheduleFrameRender() {
         if (renderRaf || !canvasEl || !sourceImg) return;
         renderRaf = requestAnimationFrame(() => {
             renderRaf = 0;
-            if (canvasEl && sourceImg) {
-                renderFramedCanvas(canvasEl, sourceImg, recipe, exif, 1400, loadedLogos);
+            if (!canvasEl || !sourceImg) return;
+
+            if (includeBleedAndCropMarks) {
+                const inner = document.createElement('canvas');
+                renderFramedCanvas(inner, sourceImg, recipe, exif, 1400, loadedLogos, printAspectRatio);
+                const ictx = inner.getContext('2d', { willReadFrequently: true });
+                if (ictx && softProofId !== 'off') {
+                    const imgData = ictx.getImageData(0, 0, inner.width, inner.height);
+                    const stats = applySoftProofRgba(imgData.data, softProofId, showGamutWarning);
+                    outOfGamutPct = stats.outOfGamutPercent;
+                    ictx.putImageData(imgData, 0, 0);
+                } else {
+                    outOfGamutPct = 0;
+                }
+                const outer = composeBleedAndCropCanvas(inner);
+                canvasEl.width = outer.width;
+                canvasEl.height = outer.height;
+                const dctx = canvasEl.getContext('2d');
+                dctx?.drawImage(outer, 0, 0);
+                inner.width = 0;
+                inner.height = 0;
+                if (outer !== inner) {
+                    outer.width = 0;
+                    outer.height = 0;
+                }
+            } else {
+                renderFramedCanvas(canvasEl, sourceImg, recipe, exif, 1400, loadedLogos, printAspectRatio);
                 const ctx = canvasEl.getContext('2d', { willReadFrequently: true });
                 if (ctx && softProofId !== 'off') {
                     const imgData = ctx.getImageData(0, 0, canvasEl.width, canvasEl.height);
@@ -184,9 +218,6 @@
                     ctx.putImageData(imgData, 0, 0);
                 } else {
                     outOfGamutPct = 0;
-                }
-                if (ctx && includeBleedAndCropMarks) {
-                    drawPrintCropMarks(ctx, canvasEl.width, canvasEl.height);
                 }
             }
         });
@@ -199,8 +230,12 @@
         printDpi,
         includeBleedAndCropMarks,
     );
+    $: printAspectRatio =
+        printSizeId === 'original'
+            ? undefined
+            : printLayout.trimWidthPx / Math.max(1, printLayout.trimHeightPx);
 
-    $: if (canvasEl && sourceImg && recipe && exif && (softProofId || !softProofId) && (showGamutWarning || !showGamutWarning) && (includeBleedAndCropMarks || !includeBleedAndCropMarks)) {
+    $: if (canvasEl && sourceImg && recipe && exif && (softProofId || !softProofId) && (showGamutWarning || !showGamutWarning) && (includeBleedAndCropMarks || !includeBleedAndCropMarks) && (printAspectRatio || !printAspectRatio)) {
         scheduleFrameRender();
     }
 
@@ -456,44 +491,12 @@
             printSizeId === 'original'
                 ? 2600
                 : Math.min(6000, Math.max(printLayout.totalWidthPx, printLayout.totalHeightPx));
-        const printAspectRatio =
-            printSizeId === 'original'
-                ? undefined
-                : printLayout.trimWidthPx / Math.max(1, printLayout.trimHeightPx);
         renderFramedCanvas(innerCanvas, sourceImg, recipe, exif, targetEdge, loadedLogos, printAspectRatio);
 
         let exportCanvas = innerCanvas;
         if (includeBleedAndCropMarks) {
-            const bleedPad = Math.max(18, Math.round(Math.min(innerCanvas.width, innerCanvas.height) * 0.032));
-            const outer = document.createElement('canvas');
-            outer.width = innerCanvas.width + bleedPad * 2;
-            outer.height = innerCanvas.height + bleedPad * 2;
-            const octx = outer.getContext('2d', { willReadFrequently: true });
-            if (octx) {
-                octx.fillStyle = recipe.paperColor || '#ffffff';
-                octx.fillRect(0, 0, outer.width, outer.height);
-                octx.drawImage(innerCanvas, bleedPad, bleedPad);
-                // Place trim marks cleanly in the outer bleed zone (never cutting across the artwork!)
-                octx.save();
-                octx.strokeStyle = 'rgba(20, 20, 20, 0.72)';
-                octx.lineWidth = Math.max(1.5, Math.round(bleedPad / 18));
-                const gap = Math.max(4, Math.round(bleedPad * 0.22));
-                const markLen = Math.max(8, bleedPad - gap - 2);
-                const trimCorners: Array<[number, number, number, number]> = [
-                    [bleedPad, bleedPad, -1, -1],
-                    [outer.width - bleedPad, bleedPad, 1, -1],
-                    [bleedPad, outer.height - bleedPad, -1, 1],
-                    [outer.width - bleedPad, outer.height - bleedPad, 1, 1],
-                ];
-                for (const [cx, cy, dx, dy] of trimCorners) {
-                    octx.beginPath();
-                    octx.moveTo(cx + dx * gap, cy);
-                    octx.lineTo(cx + dx * (gap + markLen), cy);
-                    octx.moveTo(cx, cy + dy * gap);
-                    octx.lineTo(cx, cy + dy * (gap + markLen));
-                    octx.stroke();
-                }
-                octx.restore();
+            const outer = composeBleedAndCropCanvas(innerCanvas);
+            if (outer !== innerCanvas) {
                 innerCanvas.width = 0;
                 innerCanvas.height = 0;
                 exportCanvas = outer;
@@ -559,7 +562,7 @@
                 const img = await loadImgAsync(src);
                 if (!img) continue;
                 const itemExif = buildExifMeta(item);
-                renderFramedCanvas(outCanvas, img, recipe, itemExif, 2200, loadedLogos);
+                renderFramedCanvas(outCanvas, img, recipe, itemExif, 2200, loadedLogos, printAspectRatio);
                 const url = outCanvas.toDataURL('image/jpeg', 0.94);
                 const a = document.createElement('a');
                 a.href = url;

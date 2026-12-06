@@ -16,13 +16,140 @@ export interface LanPairingSession {
     createdAt: number;
 }
 
+export type SyncedAdjustmentPayload = Partial<AdjustmentState> & {
+    /** Cross-platform wire alias emitted by Galleria Android (`LanSyncAdjustmentsDto.monochrome`). */
+    monochrome?: boolean;
+};
+
 export interface SyncedPhotoRecord {
     filename: string;
     relativeKey?: string;
     rating: number;
     flag: 'pick' | 'reject' | 'none';
     updatedAt: number;
-    adjustments?: Partial<AdjustmentState>;
+    adjustments?: SyncedAdjustmentPayload;
+}
+
+function clampFinite(value: unknown, min: number, max: number): number | undefined {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+    return Math.min(max, Math.max(min, value));
+}
+
+/**
+ * Normalizes Desktop or Android wire adjustments into a clean Desktop `Partial<AdjustmentState>`,
+ * mapping Android's `monochrome` boolean onto `treatment: 'bw' | 'color'` and clamping scalars.
+ */
+export function normalizeLanAdjustments(raw: unknown): Partial<AdjustmentState> | undefined {
+    if (!raw || typeof raw !== 'object') return undefined;
+    const src = raw as Record<string, unknown>;
+    const out: Partial<AdjustmentState> = {};
+
+    const exposure = clampFinite(src.exposure, -5, 5);
+    if (exposure !== undefined) out.exposure = exposure;
+    const contrast = clampFinite(src.contrast, -100, 100);
+    if (contrast !== undefined) out.contrast = contrast;
+    const highlights = clampFinite(src.highlights, -100, 100);
+    if (highlights !== undefined) out.highlights = highlights;
+    const shadows = clampFinite(src.shadows, -100, 100);
+    if (shadows !== undefined) out.shadows = shadows;
+    const whites = clampFinite(src.whites, -100, 100);
+    if (whites !== undefined) out.whites = whites;
+    const blacks = clampFinite(src.blacks, -100, 100);
+    if (blacks !== undefined) out.blacks = blacks;
+    const temperature = clampFinite(src.temperature, 2000, 50000);
+    if (temperature !== undefined) out.temperature = temperature;
+    const tint = clampFinite(src.tint, -150, 150);
+    if (tint !== undefined) out.tint = tint;
+    const vibrance = clampFinite(src.vibrance, -100, 100);
+    if (vibrance !== undefined) out.vibrance = vibrance;
+    const saturation = clampFinite(src.saturation, -100, 100);
+    if (saturation !== undefined) out.saturation = saturation;
+    const clarity = clampFinite(src.clarity, -100, 100);
+    if (clarity !== undefined) out.clarity = clarity;
+    const texture = clampFinite(src.texture, -100, 100);
+    if (texture !== undefined) out.texture = texture;
+    const dehaze = clampFinite(src.dehaze, -100, 100);
+    if (dehaze !== undefined) out.dehaze = dehaze;
+    const grainAmount = clampFinite(src.grainAmount, 0, 100);
+    if (grainAmount !== undefined) out.grainAmount = grainAmount;
+    const vignetteAmount = clampFinite(src.vignetteAmount, -100, 100);
+    if (vignetteAmount !== undefined) out.vignetteAmount = vignetteAmount;
+
+    if (src.treatment === 'bw' || src.treatment === 'color') {
+        out.treatment = src.treatment;
+    } else if (typeof src.monochrome === 'boolean') {
+        out.treatment = src.monochrome ? 'bw' : 'color';
+    }
+
+    if (typeof src.lutId === 'string' || src.lutId === null) {
+        out.lutId = src.lutId;
+    }
+    const lutStrength = clampFinite(src.lutStrength, 0, 100);
+    if (lutStrength !== undefined) out.lutStrength = lutStrength;
+
+    return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * Serializes Desktop `AdjustmentState` fields for LAN exchange, attaching `monochrome`
+ * so Android `LanSyncAdjustmentsDto` preserves B&W treatment alongside scalar sliders.
+ */
+export function serializeLanAdjustments(
+    raw: Partial<AdjustmentState> | undefined,
+): SyncedAdjustmentPayload | undefined {
+    const normalized = normalizeLanAdjustments(raw);
+    if (!normalized) return undefined;
+    const payload: SyncedAdjustmentPayload = { ...normalized };
+    if (normalized.treatment !== undefined) {
+        payload.monochrome = normalized.treatment === 'bw';
+    }
+    return payload;
+}
+
+export interface SyncPhotoLookup<T extends SyncPhotoCandidate> {
+    byRelKey: Map<string, T>;
+    uniqueByFilename: Map<string, T>;
+}
+
+/**
+ * Builds a collision-safe lookup index over local photos: exact `folderRel/filename` first,
+ * with bare-filename fallback enabled only when a filename appears once across the entire library.
+ */
+export function buildSyncPhotoLookup<T extends SyncPhotoCandidate>(photos: readonly T[]): SyncPhotoLookup<T> {
+    const byRelKey = new Map<string, T>();
+    const byFilenameCounts = new Map<string, number>();
+    const byFilenameFirst = new Map<string, T>();
+    for (const p of photos) {
+        byRelKey.set(buildPhotoSyncKey(p.filename, p.folderRel), p);
+        const fn = p.filename.trim();
+        if (!fn) continue;
+        byFilenameCounts.set(fn, (byFilenameCounts.get(fn) ?? 0) + 1);
+        byFilenameFirst.set(fn, p);
+    }
+    const uniqueByFilename = new Map<string, T>();
+    for (const [fn, count] of byFilenameCounts.entries()) {
+        if (count === 1) {
+            const target = byFilenameFirst.get(fn);
+            if (target) uniqueByFilename.set(fn, target);
+        }
+    }
+    return { byRelKey, uniqueByFilename };
+}
+
+/**
+ * Resolves a synced record to a local photo without risking cross-folder collisions.
+ */
+export function resolveSyncTargetPhoto<T extends SyncPhotoCandidate>(
+    lookup: SyncPhotoLookup<T>,
+    recordKey: string,
+    record: Pick<SyncedPhotoRecord, 'filename' | 'relativeKey'>,
+): T | undefined {
+    const relKey = (record.relativeKey || recordKey || '').trim();
+    if (relKey && lookup.byRelKey.has(relKey)) {
+        return lookup.byRelKey.get(relKey);
+    }
+    const bare = (record.filename || relKey.split('/').pop() || '').trim();
+    return bare ? lookup.uniqueByFilename.get(bare) : undefined;
 }
 
 /**
@@ -60,7 +187,7 @@ export function buildLanSyncRecords(
         const rating = ratings[p.id] ?? 0;
         const flag = flags[p.id] ?? 'none';
         const trackedTs = updatedAtMap[p.id] ?? 0;
-        const adj = adjustmentsMap?.[p.id];
+        const adj = serializeLanAdjustments(adjustmentsMap?.[p.id]);
         // Emit record if actively rated/flagged, edited, OR if we have a tracked mutation timestamp (tombstone)
         if (rating > 0 || flag !== 'none' || trackedTs > 0 || (adj && Object.keys(adj).length > 0)) {
             const key = buildPhotoSyncKey(p.filename, p.folderRel);
@@ -80,7 +207,7 @@ export function buildLanSyncRecords(
 export interface SyncedRecipeRecord {
     name: string;
     updatedAt: number;
-    adjustments: Partial<AdjustmentState>;
+    adjustments: SyncedAdjustmentPayload;
 }
 
 export interface LanSyncBundle {
@@ -227,7 +354,12 @@ export function mergeLanSyncBundles(local: LanSyncBundle, incoming: LanSyncBundl
     let addedRecords = 0;
     let updatedRecords = 0;
 
-    for (const [key, remoteRec] of Object.entries(incoming.records)) {
+    for (const [key, rawRemoteRec] of Object.entries(incoming.records)) {
+        const normalizedRemoteAdj = normalizeLanAdjustments(rawRemoteRec.adjustments);
+        const remoteRec: SyncedPhotoRecord = {
+            ...rawRemoteRec,
+            ...(normalizedRemoteAdj ? { adjustments: normalizedRemoteAdj } : { adjustments: undefined }),
+        };
         const matchedKey = findMatchingLocalKey(records, uniqueByFilename, key, remoteRec);
         const localRec = matchedKey ? records[matchedKey] : undefined;
         if (!localRec || !matchedKey) {
@@ -238,7 +370,7 @@ export function mergeLanSyncBundles(local: LanSyncBundle, incoming: LanSyncBundl
                 ...localRec,
                 ...remoteRec,
                 relativeKey: localRec.relativeKey ?? matchedKey,
-                adjustments: remoteRec.adjustments ?? localRec.adjustments,
+                adjustments: remoteRec.adjustments ?? normalizeLanAdjustments(localRec.adjustments),
             };
             updatedRecords++;
         }
@@ -260,9 +392,13 @@ export function mergeLanSyncBundles(local: LanSyncBundle, incoming: LanSyncBundl
     for (const r of incoming.customRecipes ?? []) {
         const key = r.name.trim().toLowerCase();
         if (!key) continue;
+        const normalizedRecipe: SyncedRecipeRecord = {
+            ...r,
+            adjustments: normalizeLanAdjustments(r.adjustments) ?? r.adjustments,
+        };
         const existing = recipeMap.get(key);
-        if (!existing || r.updatedAt > existing.updatedAt) {
-            recipeMap.set(key, r);
+        if (!existing || normalizedRecipe.updatedAt > existing.updatedAt) {
+            recipeMap.set(key, normalizedRecipe);
             mergedRecipes++;
         }
     }
@@ -301,6 +437,30 @@ export interface LanSyncConflict {
 
 export type ConflictResolutionChoice = 'desktop' | 'phone' | 'both';
 
+function canonicalAdjustmentEntries(raw: SyncedAdjustmentPayload | undefined): string {
+    const norm = normalizeLanAdjustments(raw);
+    if (!norm) return '{}';
+    // Omit neutral defaults Android always serializes so unchanged fields never trigger false conflicts
+    const defaults: Record<string, unknown> = {
+        exposure: 0,
+        contrast: 0,
+        highlights: 0,
+        shadows: 0,
+        temperature: 6500,
+        tint: 0,
+        vibrance: 0,
+        saturation: 0,
+        clarity: 0,
+        grainAmount: 0,
+        vignetteAmount: 0,
+        treatment: 'color',
+    };
+    const entries = Object.entries(norm)
+        .filter(([k, v]) => v !== undefined && defaults[k] !== v)
+        .sort(([a], [b]) => a.localeCompare(b));
+    return JSON.stringify(entries);
+}
+
 function summarizeRecordDiff(local: SyncedPhotoRecord, remote: SyncedPhotoRecord): string[] {
     const diffs: string[] = [];
     if (local.rating !== remote.rating) {
@@ -309,8 +469,8 @@ function summarizeRecordDiff(local: SyncedPhotoRecord, remote: SyncedPhotoRecord
     if (local.flag !== remote.flag) {
         diffs.push(`Flag: Desktop ${local.flag} vs Phone ${remote.flag}`);
     }
-    const localAdj = JSON.stringify(local.adjustments ?? {});
-    const remoteAdj = JSON.stringify(remote.adjustments ?? {});
+    const localAdj = canonicalAdjustmentEntries(local.adjustments);
+    const remoteAdj = canonicalAdjustmentEntries(remote.adjustments);
     if (localAdj !== remoteAdj) {
         diffs.push('Develop adjustments differ');
     }
@@ -361,17 +521,21 @@ export function applyLanSyncConflictResolutions(
     for (const c of conflicts) {
         const choice = choices[c.key] ?? 'desktop';
         if (choice === 'desktop') {
-            records[c.key] = { ...c.local, updatedAt: Date.now() };
+            const normLocalAdj = normalizeLanAdjustments(c.local.adjustments);
+            records[c.key] = { ...c.local, adjustments: normLocalAdj, updatedAt: Date.now() };
         } else if (choice === 'phone') {
-            records[c.key] = { ...c.remote, updatedAt: Date.now() };
+            const normRemoteAdj = normalizeLanAdjustments(c.remote.adjustments);
+            records[c.key] = { ...c.remote, adjustments: normRemoteAdj, updatedAt: Date.now() };
         } else if (choice === 'both') {
             // Keep Desktop primary record and preserve Phone's develop look as a saved recipe
-            records[c.key] = { ...c.local, updatedAt: Date.now() };
-            if (c.remote.adjustments && Object.keys(c.remote.adjustments).length > 0) {
+            const normLocalAdj = normalizeLanAdjustments(c.local.adjustments);
+            const normRemoteAdj = normalizeLanAdjustments(c.remote.adjustments);
+            records[c.key] = { ...c.local, adjustments: normLocalAdj, updatedAt: Date.now() };
+            if (normRemoteAdj && Object.keys(normRemoteAdj).length > 0) {
                 extraRecipes.push({
                     name: `${c.filename.replace(/\.[^.]+$/, '')} (Phone Copy)`,
                     updatedAt: Date.now(),
-                    adjustments: c.remote.adjustments,
+                    adjustments: normRemoteAdj,
                 });
             }
         }

@@ -50,9 +50,10 @@ data class LanSyncAdjustmentsDto(
     val grainAmount: Float = 0f,
     val vignetteAmount: Float = 0f,
     val monochrome: Boolean = false,
+    val treatment: String? = null,
 ) {
     fun toDevelopSettings(): DevelopSettings = DevelopSettings(
-        treatment = if (monochrome) "bw" else "color",
+        treatment = if (monochrome || treatment.equals("bw", ignoreCase = true)) "bw" else "color",
         wb = DevWb(temp = temperature, tint = tint),
         light = DevLight(
             exposure = exposure,
@@ -80,6 +81,7 @@ data class LanSyncAdjustmentsDto(
             grainAmount = s.grain.amount,
             vignetteAmount = s.vignette.amount,
             monochrome = s.treatment == "bw",
+            treatment = if (s.treatment == "bw") "bw" else "color",
         )
     }
 }
@@ -257,9 +259,11 @@ object LanSyncMath {
         }
 
         for ((key, remote) in remoteRecords) {
+            val unambiguousFallback =
+                if (byFilenameCount[remote.filename] == 1) byFilenameRecord[remote.filename] else null
             val local = localRecords[remote.relativeKey ?: key]
                 ?: localRecords[key]
-                ?: if (byFilenameCount[remote.filename] == 1) byFilenameRecord[remote.filename] else null
+                ?: unambiguousFallback
                 ?: continue
             val ratingDiff = local.rating != remote.rating && local.rating > 0 && remote.rating > 0
             val flagDiff = local.flag != remote.flag && local.flag != "none" && remote.flag != "none"
