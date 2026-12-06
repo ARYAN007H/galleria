@@ -214,8 +214,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p release-assets
-          gh release download "${{ github.ref_name }}" --dir release-assets --pattern '*' --skip-existing
+          gh release download "${{ github.ref_name }}" --repo "${{ github.repository }}" --dir release-assets --pattern '*' --skip-existing
           rm -f release-assets/SHA256SUMS.txt
           (cd release-assets && sha256sum * > ../SHA256SUMS.txt)
           cat SHA256SUMS.txt
-          gh release upload "${{ github.ref_name }}" SHA256SUMS.txt --clobber
+          gh release upload "${{ github.ref_name }}" --repo "${{ github.repository }}" SHA256SUMS.txt --clobber
