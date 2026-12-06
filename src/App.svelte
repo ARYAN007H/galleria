@@ -45,6 +45,9 @@
     import AppModalHost from './components/AppModalHost.svelte';
     import ExportQueueDrawer from './components/ExportQueueDrawer.svelte';
     import DemoBanner from './components/DemoBanner.svelte';
+    import UpdateBanner from './components/UpdateBanner.svelte';
+    import { initAutoUpdateCheck } from './lib/updater/appUpdater';
+    import { syncNeuralPackStatus } from './lib/search/semanticSearch';
 
     /* Browser demo build only — never set in the desktop or Android shells. */
     const showDemoBanner = import.meta.env.VITE_GALLERIA_DEMO === '1';
@@ -185,9 +188,14 @@
         }
     }
 
-    onMount(async () => {
-        await initAutoScan();
-        await Promise.all([loadTags(), loadAlbums()]);
+    onMount(() => {
+        const stopUpdateTimer = initAutoUpdateCheck();
+        void syncNeuralPackStatus();
+        void (async () => {
+            await initAutoScan();
+            await Promise.all([loadTags(), loadAlbums()]);
+        })();
+        return () => stopUpdateTimer();
     });
 </script>
 
@@ -200,6 +208,7 @@
     {#if showDemoBanner}
         <DemoBanner />
     {/if}
+    <UpdateBanner />
     <main class="relative min-h-0 flex-1 overflow-hidden">
         {#if $activeWorkspace === 'gallery'}
             <PhotoGrid

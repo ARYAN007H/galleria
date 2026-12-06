@@ -34,11 +34,21 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -230,6 +240,8 @@ private fun GalleriaRoot(
     val albumLinks by viewModel.albumLinks.collectAsStateWithLifecycle()
     val exifCache by viewModel.exifCache.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
+    val onDeviceModels by viewModel.onDeviceModels.collectAsStateWithLifecycle()
+    val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
 
     val view = LocalView.current
     var showAlbumsSheet by remember { mutableStateOf(false) }
@@ -280,6 +292,39 @@ private fun GalleriaRoot(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) {
         viewModel.setPermissionGranted(onCheckPermission())
+    }
+
+    val launchApkInstaller: () -> Unit = {
+        val intent = viewModel.createInstallApkIntent()
+        if (intent != null) {
+            runCatching { context.startActivity(intent) }.onFailure {
+                viewModel.showBanner("Could not open system installer")
+            }
+        } else {
+            viewModel.showBanner("Update package not ready yet")
+        }
+    }
+
+    val unknownSourcesLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        if (viewModel.refreshUpdateInstallPermission()) {
+            launchApkInstaller()
+        } else {
+            viewModel.showBanner("Allow install permission to finish updating")
+        }
+    }
+
+    val handleInstallUpdate: () -> Unit = {
+        if (viewModel.refreshUpdateInstallPermission()) {
+            launchApkInstaller()
+        } else {
+            runCatching {
+                unknownSourcesLauncher.launch(viewModel.createUnknownSourcesSettingsIntent())
+            }.onFailure {
+                viewModel.showBanner("Open Android Settings to allow installing updates")
+            }
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -469,6 +514,120 @@ private fun GalleriaRoot(
             )
         }
 
+        // Dismissible GitHub Releases Auto-Update Banner (hidden in fullscreen Darkroom/Detail/QR)
+        val showUpdateBanner = appUpdateState.bannerVisible &&
+            detailUri == null &&
+            darkroomUri == null &&
+            !showQrScanner
+        AnimatedVisibility(
+            visible = showUpdateBanner,
+            enter = fadeIn(tween(200)) + slideInVertically(tween(220)) { -it / 2 },
+            exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { -it / 2 },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+        ) {
+            val isDownloading = appUpdateState.status == com.galleria.android.data.update.AppUpdateStatus.DOWNLOADING
+            val isReady = appUpdateState.status == com.galleria.android.data.update.AppUpdateStatus.READY_TO_INSTALL
+            val needsPerm = appUpdateState.status == com.galleria.android.data.update.AppUpdateStatus.NEEDS_INSTALL_PERMISSION
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(tokens.bgGlassStrong)
+                    .border(1.dp, tokens.accent.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.SystemUpdate,
+                        contentDescription = null,
+                        tint = tokens.accent,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = when {
+                                isDownloading -> "Downloading v${appUpdateState.latestVersion} (${appUpdateState.progress}%)"
+                                isReady -> "Galleria v${appUpdateState.latestVersion} ready to install"
+                                needsPerm -> "Allow install for v${appUpdateState.latestVersion}"
+                                else -> "Update v${appUpdateState.latestVersion} available"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = tokens.textPrimary,
+                        )
+                        Text(
+                            text = if (isDownloading) {
+                                "${com.galleria.android.engine.ModelCatalogMath.formatBytes(appUpdateState.downloadedBytes)} / ${com.galleria.android.engine.ModelCatalogMath.formatBytes(appUpdateState.totalBytes)}"
+                            } else {
+                                "Tap Update to download the verified APK"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.textSecondary,
+                        )
+                    }
+                    if (isDownloading) {
+                        TextButton(onClick = { viewModel.cancelAppUpdateDownload() }) {
+                            Text("Cancel")
+                        }
+                    } else if (isReady || needsPerm) {
+                        Button(
+                            onClick = handleInstallUpdate,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = tokens.accent,
+                                contentColor = tokens.accentOn,
+                            ),
+                        ) {
+                            Text(if (needsPerm) "Allow" else "Install")
+                        }
+                    } else {
+                        Button(
+                            onClick = {
+                                viewModel.downloadAppUpdate(onDownloadReady = handleInstallUpdate)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = tokens.accent,
+                                contentColor = tokens.accentOn,
+                            ),
+                        ) {
+                            Text("Update")
+                        }
+                    }
+                    IconButton(
+                        onClick = { viewModel.dismissUpdateBanner() },
+                        modifier = Modifier.size(28.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = "Dismiss update banner",
+                            tint = tokens.textSecondary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+                if (isDownloading) {
+                    LinearProgressIndicator(
+                        progress = { (appUpdateState.progress / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(4.dp)),
+                        color = tokens.accent,
+                        trackColor = tokens.borderSubtle,
+                    )
+                }
+            }
+        }
+
         // Floating minimal status toast
         AnimatedVisibility(
             visible = statusBanner != null,
@@ -477,7 +636,7 @@ private fun GalleriaRoot(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(top = 62.dp),
+                .padding(top = if (showUpdateBanner) 92.dp else 62.dp),
         ) {
             Box(
                 modifier = Modifier
@@ -614,6 +773,8 @@ private fun GalleriaRoot(
         com.galleria.android.ui.settings.SettingsSheet(
             appearance = appearance,
             customRecipesCount = customPresets.size,
+            onDeviceModels = onDeviceModels,
+            appUpdateState = appUpdateState,
             onThemeModeChange = viewModel::setThemeMode,
             onPaletteChange = viewModel::setPalette,
             onDynamicMonetChange = viewModel::setDynamicMonet,
@@ -630,6 +791,15 @@ private fun GalleriaRoot(
             onExportRecipesBundle = {
                 exportRecipesLauncher.launch("galleria_recipes.json")
             },
+            onDownloadModel = viewModel::downloadOnDeviceModel,
+            onCancelModelDownload = viewModel::cancelOnDeviceModelDownload,
+            onDeleteModel = viewModel::deleteOnDeviceModel,
+            onCheckForUpdates = { viewModel.checkForAppUpdates(force = true) },
+            onDownloadUpdate = {
+                viewModel.downloadAppUpdate(onDownloadReady = handleInstallUpdate)
+            },
+            onCancelUpdateDownload = viewModel::cancelAppUpdateDownload,
+            onInstallUpdate = handleInstallUpdate,
             onDismiss = { showSettingsSheet = false },
         )
     }

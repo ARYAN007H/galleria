@@ -37,8 +37,16 @@
     import {
         neuralPacks,
         installNeuralPack,
+        cancelNeuralPackDownload,
         removeNeuralPack,
     } from '../lib/search/semanticSearch';
+    import {
+        updateState,
+        checkForUpdates,
+        downloadAvailableUpdate,
+        installDownloadedUpdate,
+        formatBytes,
+    } from '../lib/updater/appUpdater';
     import { customSmartAlbums, addCustomSmartAlbum } from '../lib/albums/smartAlbums';
     import {
         X,
@@ -536,14 +544,19 @@
                     </div>
                 </section>
 
-                <!-- Optional On-Device Neural Packs (Zero Cloud) -->
+                <!-- Optional On-Device Neural Models (4 Quantized ONNX Packs · Zero Cloud) -->
                 <section class="space-y-2.5 rounded-2xl p-4" style="background: var(--bg-surface);" data-neural-packs-section>
-                    <div class="flex items-center gap-2">
-                        <Cpu size={14} style="color: var(--accent);" />
-                        <div>
-                            <div class="text-xs font-semibold" style="color: var(--text-primary);">On-Device Neural Packs</div>
-                            <div class="text-[10.5px]" style="color: var(--text-tertiary);">Optional local models — zero cloud uploads</div>
+                    <div class="flex items-center justify-between gap-2">
+                        <div class="flex items-center gap-2">
+                            <Cpu size={14} style="color: var(--accent);" />
+                            <div>
+                                <div class="text-xs font-semibold" style="color: var(--text-primary);">On-Device AI Models (ONNX)</div>
+                                <div class="text-[10.5px]" style="color: var(--text-tertiary);">4 quantized local models — zero cloud uploads</div>
+                            </div>
                         </div>
+                        <span class="font-mono-tech text-[10px] tabular-nums" style="color: var(--text-tertiary);">
+                            {$neuralPacks.filter((p) => p.status === 'installed').length}/{$neuralPacks.length}
+                        </span>
                     </div>
                     <div class="space-y-2">
                         {#each $neuralPacks as pack (pack.id)}
@@ -552,7 +565,7 @@
                                     <div class="min-w-0">
                                         <div class="text-xs font-semibold" style="color: var(--text-primary);">{pack.name}</div>
                                         <div class="font-mono-tech text-[10px] tabular-nums" style="color: var(--text-tertiary);">
-                                            {pack.sizeMb} MB · {pack.runtime}
+                                            {pack.sizeMb.toFixed(1)} MB · {pack.runtime}
                                         </div>
                                     </div>
                                     {#if pack.status === 'installed'}
@@ -561,36 +574,143 @@
                                             data-remove-pack={pack.id}
                                             class="flex items-center gap-1 rounded-full px-2.5 py-1 text-[10.5px] font-semibold whitespace-nowrap"
                                             style="background: var(--bg-surface); color: var(--text-secondary);"
-                                            on:click={() => {
-                                                removeNeuralPack(pack.id);
+                                            on:click={async () => {
+                                                await removeNeuralPack(pack.id);
                                                 pushToast(`Removed ${pack.name}`, 'info');
                                             }}
                                         >
                                             <Trash2 size={10} />
                                             Remove
                                         </button>
+                                    {:else if pack.status === 'downloading'}
+                                        <button
+                                            type="button"
+                                            data-cancel-pack={pack.id}
+                                            class="rounded-full px-2.5 py-1 text-[10.5px] font-semibold whitespace-nowrap"
+                                            style="background: var(--bg-surface); color: var(--text-secondary);"
+                                            on:click={() => cancelNeuralPackDownload(pack.id)}
+                                        >
+                                            Cancel · {pack.progress}%
+                                        </button>
                                     {:else}
                                         <button
                                             type="button"
                                             data-install-pack={pack.id}
-                                            disabled={pack.status === 'downloading'}
-                                            class="rounded-full px-2.5 py-1 text-[10.5px] font-semibold whitespace-nowrap transition-opacity hover:opacity-90 disabled:opacity-60"
+                                            class="rounded-full px-2.5 py-1 text-[10.5px] font-semibold whitespace-nowrap transition-opacity hover:opacity-90"
                                             style="background: var(--accent); color: var(--accent-on);"
                                             on:click={async () => {
-                                                await installNeuralPack(pack.id);
-                                                pushToast(`Installed ${pack.name} locally`, 'success');
+                                                const ok = await installNeuralPack(pack.id);
+                                                if (ok) pushToast(`Downloaded ${pack.name}`, 'success');
                                             }}
                                         >
-                                            {pack.status === 'downloading' ? `${pack.progress}%` : 'Install'}
+                                            {pack.status === 'error' ? 'Retry' : 'Download'}
                                         </button>
                                     {/if}
                                 </div>
-                                <div class="mt-1 text-[10.5px]" style="color: {pack.status === 'installed' ? 'var(--accent-text)' : 'var(--text-tertiary)'};">
-                                    {pack.status === 'installed' ? 'Ready locally on-device' : pack.fallbackLabel}
-                                </div>
+                                {#if pack.status === 'downloading'}
+                                    <div class="mt-2 h-1.5 w-full overflow-hidden rounded-full" style="background: var(--bg-surface);">
+                                        <div
+                                            class="h-full rounded-full transition-[width] duration-150"
+                                            style="width: {pack.progress}%; background: var(--accent);"
+                                        ></div>
+                                    </div>
+                                    <div class="font-mono-tech mt-1 text-[10px] tabular-nums" style="color: var(--text-tertiary);">
+                                        {formatBytes(pack.downloadedBytes)} / {formatBytes(pack.expectedBytes)}
+                                    </div>
+                                {:else}
+                                    <div
+                                        class="mt-1 text-[10.5px]"
+                                        style="color: {pack.status === 'installed' ? 'var(--accent-text)' : pack.status === 'error' ? 'var(--danger)' : 'var(--text-tertiary)'};"
+                                    >
+                                        {#if pack.status === 'installed'}
+                                            Installed locally ({formatBytes(pack.downloadedBytes || pack.expectedBytes)})
+                                        {:else if pack.status === 'error' && pack.error}
+                                            {pack.error}
+                                        {:else}
+                                            {pack.fallbackLabel}
+                                        {/if}
+                                    </div>
+                                {/if}
                             </div>
                         {/each}
                     </div>
+                </section>
+
+                <!-- App Auto-Updater (GitHub Releases) -->
+                <section class="space-y-3 rounded-2xl p-4" style="background: var(--bg-surface);" data-app-updater-section>
+                    <div class="flex items-center justify-between gap-2">
+                        <div>
+                            <div class="text-xs font-semibold" style="color: var(--text-primary);">Software Updates</div>
+                            <div class="font-mono-tech text-[10.5px] tabular-nums" style="color: var(--text-tertiary);">
+                                Current version v{$updateState.currentVersion}
+                            </div>
+                        </div>
+                        <button
+                            type="button"
+                            data-check-updates-btn
+                            disabled={$updateState.status === 'checking' || $updateState.status === 'downloading'}
+                            class="flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-semibold whitespace-nowrap transition-opacity hover:opacity-90 disabled:opacity-55"
+                            style="background: var(--bg-elevated); color: var(--text-primary);"
+                            on:click={() => checkForUpdates({ force: true, silent: false })}
+                        >
+                            <RefreshCw size={12} class={$updateState.status === 'checking' ? 'animate-spin' : ''} />
+                            {$updateState.status === 'checking' ? 'Checking…' : 'Check for Updates'}
+                        </button>
+                    </div>
+
+                    {#if $updateState.info?.available}
+                        <div class="space-y-2 rounded-xl p-3" style="background: var(--bg-elevated);">
+                            <div class="flex items-center justify-between gap-2">
+                                <div class="min-w-0">
+                                    <div class="truncate text-xs font-semibold" style="color: var(--accent-text);">
+                                        v{$updateState.info.latestVersion} ready · {$updateState.info.platformLabel}
+                                    </div>
+                                    <div class="font-mono-tech text-[10px] tabular-nums" style="color: var(--text-tertiary);">
+                                        {$updateState.info.assetName || 'Release package'}
+                                        {#if $updateState.info.assetSize > 0}
+                                            · {formatBytes($updateState.info.assetSize)}
+                                        {/if}
+                                    </div>
+                                </div>
+                                {#if $updateState.status === 'ready'}
+                                    <button
+                                        type="button"
+                                        class="rounded-full px-3 py-1 text-[11px] font-semibold whitespace-nowrap"
+                                        style="background: var(--accent); color: var(--accent-on);"
+                                        on:click={installDownloadedUpdate}
+                                    >
+                                        Install &amp; Restart
+                                    </button>
+                                {:else}
+                                    <button
+                                        type="button"
+                                        disabled={$updateState.status === 'downloading' || $updateState.status === 'installing'}
+                                        class="rounded-full px-3 py-1 text-[11px] font-semibold whitespace-nowrap disabled:opacity-60"
+                                        style="background: var(--accent); color: var(--accent-on);"
+                                        on:click={downloadAvailableUpdate}
+                                    >
+                                        {$updateState.status === 'downloading' ? `${$updateState.progress}%` : 'Download'}
+                                    </button>
+                                {/if}
+                            </div>
+                            {#if $updateState.status === 'downloading'}
+                                <div class="h-1.5 w-full overflow-hidden rounded-full" style="background: var(--bg-surface);">
+                                    <div
+                                        class="h-full rounded-full transition-[width] duration-150"
+                                        style="width: {$updateState.progress}%; background: var(--accent);"
+                                    ></div>
+                                </div>
+                            {/if}
+                        </div>
+                    {:else if $updateState.status === 'up-to-date'}
+                        <div class="text-[11px]" style="color: var(--accent-text);">
+                            You're running the latest GitHub release (v{$updateState.currentVersion}).
+                        </div>
+                    {:else if $updateState.status === 'error' && $updateState.error}
+                        <div class="text-[11px]" style="color: var(--danger);">
+                            {$updateState.error}
+                        </div>
+                    {/if}
                 </section>
 
                 <!-- Replay Interactive Onboarding -->

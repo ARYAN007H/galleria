@@ -19,6 +19,10 @@ import com.galleria.android.data.model.PhotoMeta
 import com.galleria.android.data.model.SyncCategory
 import com.galleria.android.data.prefs.AppearancePreferences
 import com.galleria.android.data.prefs.AppearanceState
+import com.galleria.android.data.update.AppUpdateManager
+import com.galleria.android.data.update.AppUpdateUiState
+import com.galleria.android.engine.OnDeviceModelManager
+import com.galleria.android.engine.OnDeviceModelState
 import com.galleria.android.ui.theme.SurfacePalette
 import com.galleria.android.ui.theme.ThemeMode
 import kotlinx.coroutines.Dispatchers
@@ -55,6 +59,17 @@ class GalleriaViewModel(application: Application) : AndroidViewModel(application
     val mediaRepo = MediaStoreRepository(application)
     val db = GalleriaDatabase.getInstance(application)
     val prefs = AppearancePreferences(application)
+    val modelManager = OnDeviceModelManager(application)
+    val updateManager = AppUpdateManager(application, prefs)
+
+    val onDeviceModels: StateFlow<List<OnDeviceModelState>> = modelManager.models
+    val appUpdateState: StateFlow<AppUpdateUiState> = updateManager.state
+
+    init {
+        viewModelScope.launch {
+            updateManager.initFromPreferencesAndMaybeAutoCheck()
+        }
+    }
 
     private val _hasPermission = MutableStateFlow(false)
     val hasPermission: StateFlow<Boolean> = _hasPermission.asStateFlow()
@@ -399,5 +414,60 @@ class GalleriaViewModel(application: Application) : AndroidViewModel(application
 
     fun clearBanner() {
         _statusBanner.value = null
+    }
+
+    // ── On-Device ONNX Models (4 Quantized Packs) ──
+    fun downloadOnDeviceModel(modelId: String) {
+        viewModelScope.launch {
+            modelManager.downloadModel(modelId)
+        }
+    }
+
+    fun cancelOnDeviceModelDownload(modelId: String) {
+        modelManager.cancelDownload(modelId)
+    }
+
+    fun deleteOnDeviceModel(modelId: String) {
+        viewModelScope.launch {
+            modelManager.deleteModel(modelId)
+            showBanner("Removed on-device model")
+        }
+    }
+
+    // ── GitHub Releases Auto-Updater ──
+    fun checkForAppUpdates(force: Boolean = true) {
+        viewModelScope.launch {
+            updateManager.checkForUpdates(force = force)
+        }
+    }
+
+    fun downloadAppUpdate(onDownloadReady: () -> Unit = {}) {
+        viewModelScope.launch {
+            val ready = updateManager.downloadUpdate()
+            if (ready) {
+                onDownloadReady()
+            }
+        }
+    }
+
+    fun cancelAppUpdateDownload() {
+        updateManager.cancelDownload()
+    }
+
+    fun dismissUpdateBanner() {
+        viewModelScope.launch {
+            updateManager.dismissBanner()
+        }
+    }
+
+    fun refreshUpdateInstallPermission(): Boolean = updateManager.refreshInstallPermission()
+
+    fun createInstallApkIntent(): Intent? = updateManager.createInstallApkIntent()
+
+    fun createUnknownSourcesSettingsIntent(): Intent = updateManager.createUnknownSourcesSettingsIntent()
+
+    override fun onCleared() {
+        super.onCleared()
+        modelManager.releaseSessions()
     }
 }

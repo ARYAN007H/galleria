@@ -132,6 +132,9 @@ dependencies {
     implementation("androidx.camera:camera-view:$cameraXVersion")
     implementation("com.google.zxing:core:3.5.3")
 
+    // On-device quantized ONNX neural inference (MobileCLIP, MODNet, Depth Anything V2, Swin2SR)
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
+
     // Unit testing
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlin:kotlin-test-junit:2.0.21")

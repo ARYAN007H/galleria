@@ -21,19 +21,27 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -42,7 +50,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import com.galleria.android.BuildConfig
 import com.galleria.android.data.prefs.AppearanceState
+import com.galleria.android.data.update.AppUpdateStatus
+import com.galleria.android.data.update.AppUpdateUiState
+import com.galleria.android.engine.ModelCatalogMath
 import com.galleria.android.engine.NativeLightCraftBridge
+import com.galleria.android.engine.OnDeviceModelState
+import com.galleria.android.engine.OnDeviceModelStatus
 import com.galleria.android.ui.theme.LocalGalleriaTokens
 import com.galleria.android.ui.theme.SurfacePalette
 import com.galleria.android.ui.theme.ThemeMode
@@ -52,6 +65,8 @@ import com.galleria.android.ui.theme.ThemeMode
 fun SettingsSheet(
     appearance: AppearanceState,
     customRecipesCount: Int,
+    onDeviceModels: List<OnDeviceModelState>,
+    appUpdateState: AppUpdateUiState,
     onThemeModeChange: (ThemeMode) -> Unit,
     onPaletteChange: (SurfacePalette) -> Unit,
     onDynamicMonetChange: (Boolean) -> Unit,
@@ -61,6 +76,13 @@ fun SettingsSheet(
     onScanQrRecipe: () -> Unit,
     onImportRecipeFile: () -> Unit,
     onExportRecipesBundle: () -> Unit,
+    onDownloadModel: (String) -> Unit,
+    onCancelModelDownload: (String) -> Unit,
+    onDeleteModel: (String) -> Unit,
+    onCheckForUpdates: () -> Unit,
+    onDownloadUpdate: () -> Unit,
+    onCancelUpdateDownload: () -> Unit,
+    onInstallUpdate: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val tokens = LocalGalleriaTokens.current
@@ -258,6 +280,220 @@ fun SettingsSheet(
             }
 
             HorizontalDivider(color = tokens.borderSubtle)
+
+            // On-Device Quantized ONNX Models (4 Models · 100% Local)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("On-Device AI Models (ONNX)", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = "Optional compact INT8 neural models stored locally on your device. Zero cloud uploads.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.textSecondary,
+                )
+                onDeviceModels.forEach { model ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(tokens.bgSurface)
+                            .border(1.dp, tokens.borderSubtle, RoundedCornerShape(14.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(model.spec.name, style = MaterialTheme.typography.labelLarge)
+                                Text(
+                                    text = "${model.spec.runtimeBadge} · ${ModelCatalogMath.formatBytes(model.totalBytes)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.textSecondary,
+                                )
+                            }
+                            when (model.status) {
+                                OnDeviceModelStatus.INSTALLED -> {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = "Installed",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = tokens.accent,
+                                        )
+                                        IconButton(onClick = { onDeleteModel(model.spec.id) }) {
+                                            Icon(
+                                                Icons.Rounded.DeleteOutline,
+                                                contentDescription = "Delete ${model.spec.name}",
+                                                tint = tokens.textSecondary,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                OnDeviceModelStatus.DOWNLOADING -> {
+                                    TextButton(onClick = { onCancelModelDownload(model.spec.id) }) {
+                                        Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Cancel")
+                                    }
+                                }
+                                OnDeviceModelStatus.NOT_INSTALLED, OnDeviceModelStatus.ERROR -> {
+                                    OutlinedButton(
+                                        onClick = { onDownloadModel(model.spec.id) },
+                                        shape = RoundedCornerShape(12.dp),
+                                    ) {
+                                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(if (model.status == OnDeviceModelStatus.ERROR) "Retry" else "Download")
+                                    }
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = model.spec.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.textSecondary,
+                        )
+
+                        if (model.status == OnDeviceModelStatus.DOWNLOADING) {
+                            LinearProgressIndicator(
+                                progress = { (model.progress / 100f).coerceIn(0f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(4.dp)),
+                                color = tokens.accent,
+                                trackColor = tokens.borderSubtle,
+                            )
+                            Text(
+                                text = "${ModelCatalogMath.formatBytes(model.downloadedBytes)} / ${ModelCatalogMath.formatBytes(model.totalBytes)} (${model.progress}%)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.textSecondary,
+                            )
+                        } else if (model.status == OnDeviceModelStatus.ERROR && !model.errorMessage.isNullOrBlank()) {
+                            Text(
+                                text = model.errorMessage,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        } else if (model.status == OnDeviceModelStatus.NOT_INSTALLED) {
+                            Text(
+                                text = model.spec.fallbackLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.textSecondary,
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = tokens.borderSubtle)
+
+            // Software Updates (GitHub Releases Auto-Updater)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(tokens.bgSurface)
+                    .border(1.dp, tokens.borderSubtle, RoundedCornerShape(16.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Software Updates", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "Installed: v${BuildConfig.VERSION_NAME}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.textSecondary,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onCheckForUpdates,
+                        enabled = appUpdateState.status != AppUpdateStatus.CHECKING &&
+                            appUpdateState.status != AppUpdateStatus.DOWNLOADING,
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (appUpdateState.status == AppUpdateStatus.CHECKING) "Checking…" else "Check")
+                    }
+                }
+
+                val statusText = when (appUpdateState.status) {
+                    AppUpdateStatus.IDLE -> "Checks GitHub Releases automatically for newer APKs."
+                    AppUpdateStatus.CHECKING -> "Checking GitHub Releases…"
+                    AppUpdateStatus.UP_TO_DATE -> "You're up to date on v${BuildConfig.VERSION_NAME}."
+                    AppUpdateStatus.AVAILABLE -> "Galleria v${appUpdateState.latestVersion} is ready to download (${ModelCatalogMath.formatBytes(appUpdateState.assetSizeBytes)})."
+                    AppUpdateStatus.DOWNLOADING -> "Downloading v${appUpdateState.latestVersion}… ${ModelCatalogMath.formatBytes(appUpdateState.downloadedBytes)} / ${ModelCatalogMath.formatBytes(appUpdateState.totalBytes)} (${appUpdateState.progress}%)"
+                    AppUpdateStatus.READY_TO_INSTALL -> "Galleria v${appUpdateState.latestVersion} downloaded and verified."
+                    AppUpdateStatus.NEEDS_INSTALL_PERMISSION -> "Allow \"Install unknown apps\" for Galleria to complete installing v${appUpdateState.latestVersion}."
+                    AppUpdateStatus.ERROR -> appUpdateState.errorMessage ?: "Could not check for updates."
+                }
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (appUpdateState.status == AppUpdateStatus.ERROR) MaterialTheme.colorScheme.error else tokens.textSecondary,
+                )
+
+                if (appUpdateState.status == AppUpdateStatus.DOWNLOADING) {
+                    LinearProgressIndicator(
+                        progress = { (appUpdateState.progress / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(4.dp)),
+                        color = tokens.accent,
+                        trackColor = tokens.borderSubtle,
+                    )
+                    OutlinedButton(
+                        onClick = onCancelUpdateDownload,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Cancel Download")
+                    }
+                } else if (appUpdateState.status == AppUpdateStatus.AVAILABLE && appUpdateState.downloadUrl != null) {
+                    Button(
+                        onClick = onDownloadUpdate,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = tokens.accent,
+                            contentColor = tokens.accentOn,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Download & Install v${appUpdateState.latestVersion}")
+                    }
+                } else if (appUpdateState.status == AppUpdateStatus.READY_TO_INSTALL || appUpdateState.status == AppUpdateStatus.NEEDS_INSTALL_PERMISSION) {
+                    Button(
+                        onClick = onInstallUpdate,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = tokens.accent,
+                            contentColor = tokens.accentOn,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (appUpdateState.status == AppUpdateStatus.NEEDS_INSTALL_PERMISSION) {
+                                "Allow & Install v${appUpdateState.latestVersion}"
+                            } else {
+                                "Install Update v${appUpdateState.latestVersion}"
+                            },
+                        )
+                    }
+                }
+            }
 
             // Engine Info footer
             Row(

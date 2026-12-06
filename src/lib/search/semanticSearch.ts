@@ -6,6 +6,15 @@ import { writable } from 'svelte/store';
 import type { Photo } from '../stores/library';
 import { safeJsonParse } from '../security/sanitize';
 
+function hasTauriRuntime(): boolean {
+    return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+async function callTauriCommand<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+    const { invokeCommand } = await import('../stores/ipc');
+    return invokeCommand<T>(cmd, args);
+}
+
 const CONCEPT_SYNONYMS: Record<string, string[]> = {
     sunset: ['golden', 'warm', 'dusk', 'amber', 'coast', 'horizon', 'evening'],
     golden: ['sunset', 'warm', 'sunlight', 'amber', 'dawn', 'coffee', 'autumn'],
@@ -112,75 +121,95 @@ export function scoreSemanticPhotoMatch(photo: Photo, query: string): number {
     return score;
 }
 
-// ── Optional Local On-Device Neural Pack Manager ──
+// ── Real On-Device ONNX Neural Model Manager (4 Small Quantized Models · Zero Cloud) ──
 
-export type NeuralPackId = 'subject-seg' | 'depth-bokeh' | 'semantic-clip';
+export type NeuralPackId = 'semantic-clip' | 'subject-seg' | 'depth-bokeh' | 'neural-denoise';
 
 export interface NeuralModelPack {
     id: NeuralPackId;
     name: string;
     sizeMb: number;
-    runtime: 'ONNX Runtime · WebGPU / CPU' | 'CoreML / NNAPI / ONNX';
+    expectedBytes: number;
+    downloadedBytes: number;
+    runtime: string;
     description: string;
-    status: 'not-installed' | 'downloading' | 'installed';
+    downloadUrl: string;
+    status: 'not-installed' | 'downloading' | 'installed' | 'error';
     progress: number; // 0..100
+    error?: string | null;
+    localPath?: string | null;
     fallbackLabel: string;
 }
 
-const DEFAULT_NEURAL_PACKS: NeuralModelPack[] = [
+export const ONNX_MODEL_CATALOG: ReadonlyArray<Omit<NeuralModelPack, 'status' | 'progress' | 'downloadedBytes'>> = [
     {
         id: 'semantic-clip',
-        name: 'MobileCLIP-S1 Semantic Index',
-        sizeMb: 68,
-        runtime: 'ONNX Runtime · WebGPU / CPU',
-        description: 'Offline natural-language photo embeddings for conceptual gallery search.',
-        status: 'not-installed',
-        progress: 0,
+        name: 'MobileCLIP-S0 Vision (INT8)',
+        sizeMb: 11.3,
+        expectedBytes: 11_846_843,
+        runtime: 'ONNX Runtime · INT8',
+        description: 'Offline semantic image embeddings for natural-language gallery search.',
+        downloadUrl: 'https://huggingface.co/Xenova/mobileclip_s0/resolve/main/onnx/vision_model_quantized.onnx',
         fallbackLabel: 'Active: Offline Visual Concept Taxonomy',
     },
     {
         id: 'subject-seg',
-        name: 'RMBG-2 Subject Segmentation',
-        sizeMb: 44,
-        runtime: 'CoreML / NNAPI / ONNX',
-        description: 'Pixel-accurate subject, sky, and background masks in Darkroom.',
-        status: 'not-installed',
-        progress: 0,
+        name: 'MODNet Subject Matting (INT8)',
+        sizeMb: 6.3,
+        expectedBytes: 6_632_188,
+        runtime: 'ONNX Runtime · INT8',
+        description: 'Fast portrait, subject, and background alpha matte extraction in Darkroom.',
+        downloadUrl: 'https://huggingface.co/Xenova/modnet/resolve/main/onnx/model_quantized.onnx',
         fallbackLabel: 'Active: Spectral Saliency Mask Engine',
     },
     {
         id: 'depth-bokeh',
-        name: 'DepthAnything-Small Monocular Depth',
-        sizeMb: 52,
-        runtime: 'CoreML / NNAPI / ONNX',
-        description: 'Continuous depth map for Lens Blur optical bokeh and focal plane racking.',
-        status: 'not-installed',
-        progress: 0,
+        name: 'Depth Anything V2 Small (INT8)',
+        sizeMb: 26.0,
+        expectedBytes: 27_258_801,
+        runtime: 'ONNX Runtime · INT8',
+        description: 'Monocular depth estimation for optical Lens Blur bokeh and focal plane racking.',
+        downloadUrl: 'https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_quantized.onnx',
         fallbackLabel: 'Active: Fast Gradient Depth Estimator',
+    },
+    {
+        id: 'neural-denoise',
+        name: 'Swin2SR Neural Restore & Denoise (INT8)',
+        sizeMb: 20.5,
+        expectedBytes: 21_471_413,
+        runtime: 'ONNX Runtime · INT8',
+        description: 'Local transformer-based high-ISO denoise and fine detail restoration.',
+        downloadUrl: 'https://huggingface.co/Xenova/swin2SR-classical-sr-x2-64/resolve/main/onnx/model_quantized.onnx',
+        fallbackLabel: 'Active: LightCraft Guided Filter Denoise',
     },
 ];
 
-const PACK_STORAGE_KEY = 'galleria-neural-packs-v1';
+const PACK_STORAGE_KEY = 'galleria-neural-packs-v2';
+const BROWSER_CACHE_NAME = 'galleria-onnx-models-v1';
+const browserAbortControllers = new Map<NeuralPackId, AbortController>();
 
-function loadPackStatuses(): NeuralModelPack[] {
-    if (typeof window === 'undefined') return DEFAULT_NEURAL_PACKS.map((p) => ({ ...p }));
-    try {
-        const raw = localStorage.getItem(PACK_STORAGE_KEY);
-        const installedIds = raw ? safeJsonParse<string[]>(raw) : null;
-        if (Array.isArray(installedIds)) {
-            return DEFAULT_NEURAL_PACKS.map((p) => ({
-                ...p,
-                status: installedIds.includes(p.id) ? 'installed' : 'not-installed',
-                progress: installedIds.includes(p.id) ? 100 : 0,
-            }));
+function makeInitialPacks(): NeuralModelPack[] {
+    let installedIds: string[] = [];
+    if (typeof window !== 'undefined') {
+        try {
+            const raw = localStorage.getItem(PACK_STORAGE_KEY);
+            const parsed = raw ? safeJsonParse<string[]>(raw) : null;
+            if (Array.isArray(parsed)) installedIds = parsed;
+        } catch {
+            // ignore
         }
-    } catch {
-        // ignore
     }
-    return DEFAULT_NEURAL_PACKS.map((p) => ({ ...p }));
+    return ONNX_MODEL_CATALOG.map((m) => ({
+        ...m,
+        status: installedIds.includes(m.id) ? 'installed' : 'not-installed',
+        progress: installedIds.includes(m.id) ? 100 : 0,
+        downloadedBytes: installedIds.includes(m.id) ? m.expectedBytes : 0,
+        error: null,
+        localPath: null,
+    }));
 }
 
-export const neuralPacks = writable<NeuralModelPack[]>(loadPackStatuses());
+export const neuralPacks = writable<NeuralModelPack[]>(makeInitialPacks());
 
 function persistInstalledPacks(packs: NeuralModelPack[]): void {
     if (typeof window === 'undefined') return;
@@ -192,35 +221,283 @@ function persistInstalledPacks(packs: NeuralModelPack[]): void {
     }
 }
 
-/**
- * Install/provision a local neural pack manifest into browser/device cache (zero cloud uploads).
- */
-export async function installNeuralPack(id: NeuralPackId): Promise<void> {
-    neuralPacks.update((packs) =>
-        packs.map((p) => (p.id === id ? { ...p, status: 'downloading', progress: 15 } : p))
-    );
-
-    const steps = [38, 66, 89, 100];
-    for (const pct of steps) {
-        await new Promise((r) => setTimeout(r, 120));
-        neuralPacks.update((packs) => {
-            const next: NeuralModelPack[] = packs.map((p) =>
-                p.id === id
-                    ? { ...p, progress: pct, status: pct >= 100 ? 'installed' : 'downloading' }
-                    : p
-            );
-            if (pct >= 100) persistInstalledPacks(next);
-            return next;
-        });
+export function isTrustedModelUrl(rawUrl: string): boolean {
+    try {
+        const u = new URL(rawUrl);
+        if (u.protocol !== 'https:') return false;
+        const h = u.hostname.toLowerCase();
+        return (
+            h === 'huggingface.co' ||
+            h.endsWith('.huggingface.co') ||
+            h === 'hf.co' ||
+            h.endsWith('.hf.co') ||
+            h === 'github.com' ||
+            h.endsWith('.githubusercontent.com')
+        );
+    } catch {
+        return false;
     }
 }
 
-export function removeNeuralPack(id: NeuralPackId): void {
+/**
+ * Reconcile displayed model statuses with real files on disk (Tauri) or Browser Cache Storage.
+ */
+export async function syncNeuralPackStatus(): Promise<void> {
+    if (hasTauriRuntime()) {
+        try {
+            const remoteList = await callTauriCommand<
+                Array<{
+                    id: NeuralPackId;
+                    installed: boolean;
+                    installedBytes: number;
+                    localPath: string | null;
+                }>
+            >('get_model_catalog_status');
+
+            const byId = new Map(remoteList.map((r) => [r.id, r]));
+            neuralPacks.update((packs) => {
+                const next: NeuralModelPack[] = packs.map((p) => {
+                    const m = byId.get(p.id);
+                    if (!m || p.status === 'downloading') return p;
+                    return {
+                        ...p,
+                        status: m.installed ? 'installed' : 'not-installed',
+                        progress: m.installed ? 100 : 0,
+                        downloadedBytes: m.installedBytes,
+                        localPath: m.localPath,
+                        error: null,
+                    };
+                });
+                persistInstalledPacks(next);
+                return next;
+            });
+        } catch {
+            // Keep existing status if backend unavailable
+        }
+        return;
+    }
+
+    if (typeof caches !== 'undefined') {
+        try {
+            const cache = await caches.open(BROWSER_CACHE_NAME);
+            const matches = await Promise.all(
+                ONNX_MODEL_CATALOG.map(async (m) => ({
+                    id: m.id,
+                    hit: Boolean(await cache.match(m.downloadUrl)),
+                })),
+            );
+            const hitSet = new Set(matches.filter((m) => m.hit).map((m) => m.id));
+            neuralPacks.update((packs) => {
+                const next: NeuralModelPack[] = packs.map((p) =>
+                    p.status === 'downloading'
+                        ? p
+                        : {
+                              ...p,
+                              status: hitSet.has(p.id) ? 'installed' : 'not-installed',
+                              progress: hitSet.has(p.id) ? 100 : 0,
+                              downloadedBytes: hitSet.has(p.id) ? p.expectedBytes : 0,
+                              error: null,
+                          },
+                );
+                persistInstalledPacks(next);
+                return next;
+            });
+        } catch {
+            // ignore Cache API restrictions
+        }
+    }
+}
+
+/**
+ * Download and store a real quantized `.onnx` model locally (Tauri disk or Browser Cache Storage).
+ */
+export async function installNeuralPack(id: NeuralPackId): Promise<boolean> {
+    const entry = ONNX_MODEL_CATALOG.find((m) => m.id === id);
+    if (!entry || !isTrustedModelUrl(entry.downloadUrl)) return false;
+
+    neuralPacks.update((packs) =>
+        packs.map((p) =>
+            p.id === id
+                ? { ...p, status: 'downloading', progress: 1, downloadedBytes: 0, error: null }
+                : p,
+        ),
+    );
+
+    if (hasTauriRuntime()) {
+        let unlisten: (() => void) | null = null;
+        try {
+            const { listen } = await import('@tauri-apps/api/event');
+            unlisten = await listen<{
+                id: string;
+                downloadedBytes: number;
+                totalBytes: number;
+                percent: number;
+            }>('model-download-progress', (ev) => {
+                if (ev.payload.id !== id) return;
+                neuralPacks.update((packs) =>
+                    packs.map((p) =>
+                        p.id === id
+                            ? {
+                                  ...p,
+                                  downloadedBytes: ev.payload.downloadedBytes,
+                                  progress: Math.max(1, ev.payload.percent),
+                              }
+                            : p,
+                    ),
+                );
+            });
+
+            const res = await callTauriCommand<{
+                installedBytes: number;
+                localPath: string | null;
+            }>('download_neural_model', { modelId: id });
+
+            neuralPacks.update((packs) => {
+                const next: NeuralModelPack[] = packs.map((p) =>
+                    p.id === id
+                        ? {
+                              ...p,
+                              status: 'installed',
+                              progress: 100,
+                              downloadedBytes: res.installedBytes,
+                              localPath: res.localPath,
+                              error: null,
+                          }
+                        : p,
+                );
+                persistInstalledPacks(next);
+                return next;
+            });
+            return true;
+        } catch (err) {
+            const msg =
+                typeof err === 'string'
+                    ? err
+                    : err instanceof Error
+                      ? err.message
+                      : 'Model download failed';
+            const cancelled = msg.toLowerCase().includes('cancel');
+            neuralPacks.update((packs) =>
+                packs.map((p) =>
+                    p.id === id
+                        ? {
+                              ...p,
+                              status: cancelled ? 'not-installed' : 'error',
+                              progress: 0,
+                              downloadedBytes: 0,
+                              error: cancelled ? null : msg,
+                          }
+                        : p,
+                ),
+            );
+            return false;
+        } finally {
+            if (unlisten) unlisten();
+        }
+    }
+
+    // Browser preview path: real streaming fetch into Cache Storage with AbortController
+    const controller = new AbortController();
+    browserAbortControllers.set(id, controller);
+    try {
+        const resp = await fetch(entry.downloadUrl, { signal: controller.signal });
+        if (!resp.ok) {
+            throw new Error(`HTTP ${resp.status} while downloading ${entry.name}`);
+        }
+        const total = Number(resp.headers.get('content-length')) || entry.expectedBytes;
+        const reader = resp.body?.getReader();
+        const chunks: BlobPart[] = [];
+        let received = 0;
+
+        if (reader) {
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                if (value) {
+                    chunks.push(value);
+                    received += value.byteLength;
+                    const pct = total > 0 ? Math.min(99, Math.round((received * 100) / total)) : 50;
+                    neuralPacks.update((packs) =>
+                        packs.map((p) =>
+                            p.id === id ? { ...p, downloadedBytes: received, progress: Math.max(1, pct) } : p,
+                        ),
+                    );
+                }
+            }
+        } else {
+            const buf = await resp.arrayBuffer();
+            chunks.push(buf);
+            received = buf.byteLength;
+        }
+
+        if (typeof caches !== 'undefined') {
+            const cache = await caches.open(BROWSER_CACHE_NAME);
+            const blob = new Blob(chunks, { type: 'application/octet-stream' });
+            await cache.put(entry.downloadUrl, new Response(blob));
+        }
+
+        neuralPacks.update((packs) => {
+            const next: NeuralModelPack[] = packs.map((p) =>
+                p.id === id
+                    ? { ...p, status: 'installed', progress: 100, downloadedBytes: received, error: null }
+                    : p,
+            );
+            persistInstalledPacks(next);
+            return next;
+        });
+        return true;
+    } catch (err) {
+        const isAbort = err instanceof DOMException && err.name === 'AbortError';
+        const msg = err instanceof Error ? err.message : 'Network error';
+        neuralPacks.update((packs) =>
+            packs.map((p) =>
+                p.id === id
+                    ? {
+                          ...p,
+                          status: isAbort ? 'not-installed' : 'error',
+                          progress: 0,
+                          downloadedBytes: 0,
+                          error: isAbort ? null : msg,
+                      }
+                    : p,
+            ),
+        );
+        return false;
+    } finally {
+        browserAbortControllers.delete(id);
+    }
+}
+
+export async function cancelNeuralPackDownload(id: NeuralPackId): Promise<void> {
+    if (hasTauriRuntime()) {
+        await callTauriCommand('cancel_model_download', { modelId: id }).catch(() => {});
+        return;
+    }
+    browserAbortControllers.get(id)?.abort();
+    browserAbortControllers.delete(id);
+}
+
+export async function removeNeuralPack(id: NeuralPackId): Promise<void> {
+    const entry = ONNX_MODEL_CATALOG.find((m) => m.id === id);
+    if (hasTauriRuntime()) {
+        await callTauriCommand('delete_neural_model', { modelId: id }).catch(() => {});
+    } else if (entry && typeof caches !== 'undefined') {
+        try {
+            const cache = await caches.open(BROWSER_CACHE_NAME);
+            await cache.delete(entry.downloadUrl);
+        } catch {
+            // ignore
+        }
+    }
+
     neuralPacks.update((packs) => {
         const next: NeuralModelPack[] = packs.map((p) =>
-            p.id === id ? { ...p, status: 'not-installed', progress: 0 } : p
+            p.id === id
+                ? { ...p, status: 'not-installed', progress: 0, downloadedBytes: 0, localPath: null, error: null }
+                : p,
         );
         persistInstalledPacks(next);
         return next;
     });
 }
+
