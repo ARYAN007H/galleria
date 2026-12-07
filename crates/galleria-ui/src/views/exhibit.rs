@@ -166,29 +166,47 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
     .align_y(Alignment::Center);
 
     let center_stage: Element<'_, Message> = if let Some(photo) = current {
+        let aspect = if photo.width > 0 && photo.height > 0 {
+            (photo.width as f32 / photo.height as f32).clamp(0.55, 2.2)
+        } else {
+            1.5
+        };
+        let max_w = 680.0f32;
+        let max_h = 460.0f32;
+        let (art_w, art_h) = if max_w / aspect <= max_h {
+            (max_w, (max_w / aspect).round())
+        } else {
+            ((max_h * aspect).round(), max_h)
+        };
+
         let art: Element<'_, Message> = if let Some(h) = app.thumb_handles.get(&photo.id) {
             image(h.clone())
-                .width(Length::Fill)
-                .height(Length::Fill)
+                .width(Length::Fixed(art_w))
+                .height(Length::Fixed(art_h))
                 .content_fit(ContentFit::Contain)
                 .into()
         } else {
-            text(&photo.filename).font(FONT_DISPLAY).size(22).color(ink_primary).into()
+            container(
+                text(&photo.filename)
+                    .font(FONT_DISPLAY)
+                    .size(22)
+                    .color(ink_primary),
+            )
+            .width(Length::Fixed(art_w))
+            .height(Length::Fixed(art_h))
+            .center_x(Length::Fixed(art_w))
+            .center_y(Length::Fixed(art_h))
+            .into()
         };
 
         let hanging_frame = container(art)
-            .padding(28)
-            .width(Length::FillPortion(6))
-            .max_width(660)
-            .max_height(460)
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
+            .padding(36)
             .style(move |_| container::Style {
                 background: Some(Background::Color(mat_bg)),
                 border: Border {
                     color: rgba(0, 0, 0, 0.06),
                     width: 1.0,
-                    radius: Radius::from(4.0),
+                    radius: Radius::from(3.0),
                 },
                 shadow: Shadow {
                     color: rgba(0, 0, 0, 0.24),
@@ -237,8 +255,7 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
             text(meta_sub).font(FONT_MONO).size(11).color(ink_muted),
         ]
         .spacing(12)
-        .width(Length::FillPortion(3))
-        .max_width(300);
+        .width(Length::Fixed(310.0));
 
         if !gear.is_empty() {
             placard_col = placard_col.push(
@@ -266,7 +283,7 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
             nav_arrow(icons::CHEVRON_LEFT, -1),
             space::horizontal(),
             hanging_frame,
-            space().width(40),
+            space().width(52),
             placard_col,
             space::horizontal(),
             nav_arrow(icons::CHEVRON_RIGHT, 1),

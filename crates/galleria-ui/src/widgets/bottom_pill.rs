@@ -24,13 +24,22 @@ pub fn bottom_pill<'a>(active_room: Room, tokens: PaletteTokens) -> Element<'a, 
     let mut bar = row![].spacing(4).align_y(Alignment::Center);
     for &(room, label, svg_icon) in items {
         let is_active = active_room == room;
+        let is_exhibit_light = active_room == Room::Exhibit && !tokens.is_dark;
         let target_bg = if is_active {
-            tokens.accent_subtle
+            if is_exhibit_light {
+                crate::theme::hex(0xEFE5D8)
+            } else {
+                tokens.accent_subtle
+            }
         } else {
             Color::TRANSPARENT
         };
         let target_fg = if is_active {
-            tokens.accent
+            if is_exhibit_light {
+                crate::theme::hex(0x6E5132)
+            } else {
+                tokens.accent
+            }
         } else {
             tokens.text_secondary
         };

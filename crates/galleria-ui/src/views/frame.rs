@@ -37,58 +37,60 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
 }
 
 fn view_photo_rail(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
-    let mut col = Column::new().spacing(10).align_x(Alignment::Center);
+    let mut col = Column::new().spacing(8).align_x(Alignment::Center);
     for p in app.photos.iter().take(32) {
         let selected = app.frame_photo().map(|fp| fp.id) == Some(p.id);
-        let thumb: Element<'_, Message> = if let Some(h) = app.thumb_handles.get(&p.id) {
+        let thumb: Element<'_, Message> = if let Some(h) = app.square_thumbs.get(&p.id) {
             image(h.clone())
-                .width(Length::Fixed(56.0))
-                .height(Length::Fixed(56.0))
-                .content_fit(ContentFit::Cover)
+                .width(Length::Fixed(52.0))
+                .height(Length::Fixed(52.0))
+                .content_fit(ContentFit::Contain)
                 .into()
         } else {
             container(text(&p.format).font(FONT_MONO).size(9))
-                .width(Length::Fixed(56.0))
-                .height(Length::Fixed(56.0))
-                .center_x(Length::Fixed(56.0))
-                .center_y(Length::Fixed(56.0))
+                .width(Length::Fixed(52.0))
+                .height(Length::Fixed(52.0))
+                .center_x(Length::Fixed(52.0))
+                .center_y(Length::Fixed(52.0))
                 .style(move |_| surface_box(t, 12.0))
                 .into()
         };
 
         col = col.push(
-            button(container(thumb).clip(true).style(|_| container::Style {
-                border: Border {
-                    radius: Radius::from(12.0),
+            button(thumb)
+                .padding(3)
+                .style(move |_, _| button::Style {
+                    background: Some(Background::Color(if selected {
+                        t.accent_subtle
+                    } else {
+                        Color::TRANSPARENT
+                    })),
+                    text_color: t.text_primary,
+                    border: Border {
+                        color: if selected { t.accent } else { Color::TRANSPARENT },
+                        width: if selected { 2.0 } else { 0.0 },
+                        radius: Radius::from(14.0),
+                    },
                     ..Default::default()
-                },
-                ..Default::default()
-            }))
-            .padding(3)
-            .style(move |_, _| button::Style {
-                background: Some(Background::Color(if selected {
-                    t.accent_subtle
-                } else {
-                    Color::TRANSPARENT
-                })),
-                text_color: t.text_primary,
-                border: Border {
-                    color: if selected { t.accent } else { Color::TRANSPARENT },
-                    width: if selected { 2.0 } else { 0.0 },
-                    radius: Radius::from(15.0),
-                },
-                ..Default::default()
-            })
-            .on_press(Message::SelectFramePhoto(p.id)),
+                })
+                .on_press(Message::SelectFramePhoto(p.id)),
         );
     }
 
-    container(scrollable(col).height(Length::Fill))
-        .width(Length::Fixed(76.0))
-        .height(Length::Fill)
-        .padding(Padding::from([8, 4]))
-        .style(move |_| panel_card(t, 18.0))
-        .into()
+    container(
+        scrollable(col.padding(Padding {
+            top: 4.0,
+            right: 6.0,
+            bottom: 4.0,
+            left: 2.0,
+        }))
+        .height(Length::Fill),
+    )
+    .width(Length::Fixed(76.0))
+    .height(Length::Fill)
+    .padding(Padding::from([8, 4]))
+    .style(move |_| panel_card(t, 18.0))
+    .into()
 }
 
 fn view_center_stage(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
@@ -171,30 +173,63 @@ fn view_center_stage(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
     let paper_bg = parse_hex_color(&app.frame_recipe.paper_color);
     let ink_fg = parse_hex_color(&app.frame_recipe.ink_color);
     let accent_fg = parse_hex_color(&app.frame_recipe.accent_color);
+    let is_borderless = app.frame_recipe.template == FrameTemplateId::None;
+
+    let aspect = match app.frame_recipe.aspect {
+        FrameAspectPreset::Original => photo
+            .filter(|p| p.width > 0 && p.height > 0)
+            .map(|p| (p.width as f32 / p.height as f32).clamp(0.55, 2.2))
+            .unwrap_or(1.5),
+        FrameAspectPreset::Portrait4x5 => 0.8,
+        FrameAspectPreset::Square1x1 => 1.0,
+        FrameAspectPreset::Classic3x2 => 1.5,
+        FrameAspectPreset::Cinema16x9 => 16.0 / 9.0,
+    };
+    let max_pw = 650.0f32;
+    let max_ph = 415.0f32;
+    let (pw, ph) = if max_pw / aspect <= max_ph {
+        (max_pw, (max_pw / aspect).round())
+    } else {
+        ((max_ph * aspect).round(), max_ph)
+    };
 
     let print_img: Element<'_, Message> = if let Some(ref h) = app.frame_preview {
         image(h.clone())
-            .width(Length::Fill)
-            .height(Length::Fill)
+            .width(Length::Fixed(pw))
+            .height(Length::Fixed(ph))
             .content_fit(ContentFit::Contain)
             .into()
     } else {
-        text("Select a photograph from the left rail")
-            .font(FONT_UI)
-            .size(14)
-            .color(t.text_muted)
-            .into()
+        container(
+            text("Select a photograph from the left rail")
+                .font(FONT_UI)
+                .size(14)
+                .color(t.text_muted),
+        )
+        .width(Length::Fixed(pw))
+        .height(Length::Fixed(ph))
+        .center_x(Length::Fixed(pw))
+        .center_y(Length::Fixed(ph))
+        .into()
     };
 
-    // Archival EXIF chin strip (matches screenshot 4: camera/lens left, red dot center, exposure right)
-    let mut print_card_col = column![container(print_img)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .center_x(Length::Fill)
-        .center_y(Length::Fill)]
-    .spacing(6);
+    let border_pad = if is_borderless {
+        0.0
+    } else {
+        (app.frame_recipe.border_width * 0.72).clamp(10.0, 42.0)
+    };
+    let chin_gap = if is_borderless {
+        0.0
+    } else {
+        (10.0 + app.frame_recipe.bottom_chin_extra * 0.28).clamp(10.0, 38.0)
+    };
 
-    if app.frame_recipe.show_exif && app.frame_recipe.template != FrameTemplateId::None {
+    // Archival EXIF chin strip (1:1 screenshot 4: camera/lens left, single red dot center, exposure right)
+    let mut print_card_col = column![print_img]
+        .spacing(chin_gap)
+        .width(Length::Fixed(pw));
+
+    if app.frame_recipe.show_exif && !is_borderless {
         let cam = photo
             .and_then(|p| p.camera.as_deref())
             .unwrap_or("Digital Camera");
@@ -213,6 +248,10 @@ fn view_center_stage(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
             .and_then(|p| p.shutter.as_deref())
             .unwrap_or("1/250s");
         let iso = photo.and_then(|p| p.iso).unwrap_or(400);
+        let date_str = photo
+            .and_then(|p| p.captured.as_deref().or(Some(p.imported.as_str())))
+            .and_then(|s| s.get(..10))
+            .unwrap_or("2026");
 
         let left_exif = column![
             text(if app.frame_recipe.custom_caption.is_empty() {
@@ -221,7 +260,7 @@ fn view_center_stage(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
                 app.frame_recipe.custom_caption.as_str()
             })
             .font(FONT_UI_SEMIBOLD)
-            .size(13)
+            .size(14)
             .color(ink_fg),
             text(lens)
                 .font(FONT_MONO)
@@ -230,13 +269,13 @@ fn view_center_stage(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
                     (ink_fg.r * 255.0) as u8,
                     (ink_fg.g * 255.0) as u8,
                     (ink_fg.b * 255.0) as u8,
-                    0.60
+                    0.58
                 )),
         ]
         .spacing(2);
 
         let emblem: Element<'_, Message> = if app.frame_recipe.show_logo_mark {
-            container(space().width(10).height(10))
+            container(space().width(11).height(11))
                 .style(move |_| container::Style {
                     background: Some(Background::Color(accent_fg)),
                     border: Border {
@@ -247,7 +286,17 @@ fn view_center_stage(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
                 })
                 .into()
         } else {
-            space().width(10).into()
+            space().width(11).into()
+        };
+
+        let right_sub = if !app.frame_watermark_text.is_empty() {
+            app.frame_watermark_text.clone()
+        } else {
+            let folder = photo
+                .map(|p| p.folder_rel.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Archival Print");
+            format!("{folder} · {date_str}")
         };
 
         let right_exif = column![
@@ -255,48 +304,45 @@ fn view_center_stage(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
                 .font(FONT_MONO)
                 .size(11)
                 .color(ink_fg),
-            text(if app.frame_watermark_text.is_empty() {
-                photo
-                    .map(|p| p.folder_rel.as_str())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("Archival Print")
-            } else {
-                app.frame_watermark_text.as_str()
-            })
-            .font(FONT_MONO)
-            .size(10)
-            .color(rgba(
-                (ink_fg.r * 255.0) as u8,
-                (ink_fg.g * 255.0) as u8,
-                (ink_fg.b * 255.0) as u8,
-                0.55
-            )),
+            text(right_sub)
+                .font(FONT_MONO)
+                .size(10)
+                .color(rgba(
+                    (ink_fg.r * 255.0) as u8,
+                    (ink_fg.g * 255.0) as u8,
+                    (ink_fg.b * 255.0) as u8,
+                    0.55
+                )),
         ]
         .spacing(2)
         .align_x(Alignment::End);
 
         print_card_col = print_card_col.push(
             row![left_exif, space::horizontal(), emblem, space::horizontal(), right_exif]
-                .padding(Padding::from([6, 14]))
+                .padding(Padding::from([2, 2]))
                 .align_y(Alignment::Center),
         );
     }
 
+    let shadow_alpha = (app.frame_recipe.shadow_strength / 100.0 * 0.42).clamp(0.0, 0.42);
     let framed_sheet = container(print_card_col)
-        .padding(14)
-        .max_width(720)
-        .max_height(560)
+        .padding(Padding {
+            top: border_pad,
+            right: border_pad,
+            bottom: if is_borderless { 0.0 } else { (border_pad * 0.85).max(16.0) },
+            left: border_pad,
+        })
         .style(move |_| container::Style {
             background: Some(Background::Color(paper_bg)),
             border: Border {
-                color: rgba(0, 0, 0, 0.08),
+                color: rgba(0, 0, 0, 0.07),
                 width: 1.0,
-                radius: Radius::from(8.0),
+                radius: Radius::from(6.0),
             },
             shadow: Shadow {
-                color: rgba(20, 16, 14, 0.16),
-                offset: Vector::new(0.0, 14.0),
-                blur_radius: 34.0,
+                color: rgba(20, 16, 14, shadow_alpha),
+                offset: Vector::new(0.0, 16.0),
+                blur_radius: 38.0,
             },
             ..Default::default()
         });
@@ -305,10 +351,10 @@ fn view_center_stage(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
         .width(Length::Fill)
         .height(Length::Fill)
         .padding(Padding {
-            top: 12.0,
-            right: 20.0,
+            top: 8.0,
+            right: 16.0,
             bottom: 84.0,
-            left: 20.0,
+            left: 16.0,
         })
         .center_x(Length::Fill)
         .center_y(Length::Fill);
@@ -355,25 +401,37 @@ fn view_inspector(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
     .into()
 }
 
+fn short_clip(s: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i >= max_chars {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
 fn view_frames_tab(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
     let r = &app.frame_recipe;
 
-    // 2×4 Archival Frame Templates
-    let mut tpl_grid = Column::new().spacing(8);
+    // 2×4 Archival Frame Templates (sleek uniform 2-line cards matching screenshot 4)
+    let mut tpl_grid = Column::new().spacing(7);
     for pair in FRAME_TEMPLATES.chunks(2) {
-        let mut row_w = Row::new().spacing(8);
+        let mut row_w = Row::new().spacing(7);
         for desc in pair {
             let active = r.template == desc.id;
             let dot_col = parse_hex_color(desc.default_paper);
             let card = button(
                 column![
                     row![
-                        text(desc.name)
+                        text(short_clip(desc.name, 16))
                             .font(FONT_UI_SEMIBOLD)
                             .size(12)
                             .color(t.text_primary),
                         space::horizontal(),
-                        container(space().width(12).height(12)).style(move |_| container::Style {
+                        container(space().width(11).height(11)).style(move |_| container::Style {
                             background: Some(Background::Color(dot_col)),
                             border: Border {
                                 color: t.border_strong,
@@ -384,16 +442,16 @@ fn view_frames_tab(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
                         }),
                     ]
                     .align_y(Alignment::Center),
-                    text(desc.subtitle)
+                    text(short_clip(desc.subtitle, 21))
                         .font(FONT_UI)
                         .size(10)
                         .color(t.text_muted),
                 ]
-                .spacing(4),
+                .spacing(3),
             )
-            .padding(10)
+            .padding(Padding::from([9, 10]))
             .width(Length::Fill)
-            .style(move |_, s| card_select_btn(t, active, 14.0, s))
+            .style(move |_, s| card_select_btn(t, active, 13.0, s))
             .on_press(Message::SelectFrameTemplate(desc.id));
             row_w = row_w.push(card);
         }
@@ -412,53 +470,57 @@ fn view_frames_tab(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
     for &(preset, lbl) in aspects {
         let active = r.aspect == preset;
         aspect_row = aspect_row.push(
-            button(text(lbl).font(FONT_MONO).size(11))
-                .padding(Padding::from([6, 6]))
-                .width(Length::Fill)
-                .style(move |_, s| card_select_btn(t, active, 10.0, s))
-                .on_press(Message::SelectFrameAspect(preset)),
+            button(
+                container(text(lbl).font(FONT_MONO).size(11))
+                    .width(Length::Fill)
+                    .center_x(Length::Fill),
+            )
+            .padding(Padding::from([6, 4]))
+            .width(Length::Fill)
+            .style(move |_, s| card_select_btn(t, active, 9.0, s))
+            .on_press(Message::SelectFrameAspect(preset)),
         );
     }
 
-    // 5 Paper Stocks
-    let stocks: &[(&str, &str, &str)] = &[
-        ("Warm Ivory", "#FBF9F5", "#17171A"),
-        ("Museum Cotton", "#F8F6F1", "#18181A"),
-        ("Linen Sand", "#EDE8E0", "#22211F"),
-        ("Obsidian Slate", "#141519", "#F3EFE6"),
-        ("Darkroom Black", "#111113", "#E5B454"),
-    ];
-    let mut stocks_col = Column::new().spacing(6);
-    for pair in stocks.chunks(2) {
-        let mut sr = Row::new().spacing(6);
-        for &(name, paper, ink) in pair {
-            let active = r.paper_color.eq_ignore_ascii_case(paper);
-            let sw = parse_hex_color(paper);
-            sr = sr.push(
-                button(
-                    row![
-                        container(space().width(10).height(10)).style(move |_| container::Style {
-                            background: Some(Background::Color(sw)),
-                            border: Border {
-                                color: t.border_strong,
-                                width: 1.0,
-                                radius: Radius::from(999.0),
-                            },
-                            ..Default::default()
-                        }),
-                        text(name).font(FONT_UI_MEDIUM).size(11),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
-                )
-                .padding(Padding::from([6, 10]))
-                .width(Length::Fill)
-                .style(move |_, s| card_select_btn(t, active, 10.0, s))
-                .on_press(Message::SetFramePaperStock(paper.into(), ink.into())),
-            );
-        }
-        stocks_col = stocks_col.push(sr);
-    }
+    // 5 Paper Stocks (compact pill chips matching screenshot 4)
+    let stock_chip = |name: &'static str, paper: &'static str, ink: &'static str| {
+        let active = r.paper_color.eq_ignore_ascii_case(paper);
+        let sw = parse_hex_color(paper);
+        button(
+            row![
+                container(space().width(10).height(10)).style(move |_| container::Style {
+                    background: Some(Background::Color(sw)),
+                    border: Border {
+                        color: t.border_strong,
+                        width: 1.0,
+                        radius: Radius::from(999.0),
+                    },
+                    ..Default::default()
+                }),
+                text(name).font(FONT_UI_MEDIUM).size(11),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .padding(Padding::from([6, 10]))
+        .style(move |_, s| card_select_btn(t, active, 9.0, s))
+        .on_press(Message::SetFramePaperStock(paper.into(), ink.into()))
+    };
+
+    let stocks_col = column![
+        row![
+            stock_chip("Warm Ivory", "#FBF9F5", "#17171A"),
+            stock_chip("Museum Cotton", "#F8F6F1", "#18181A"),
+        ]
+        .spacing(6),
+        row![
+            stock_chip("Linen Sand", "#EDE8E0", "#22211F"),
+            stock_chip("Obsidian Slate", "#141519", "#F3EFE6"),
+        ]
+        .spacing(6),
+        row![stock_chip("Darkroom Black", "#111113", "#E5B454")].spacing(6),
+    ]
+    .spacing(6);
 
     column![
         text("ARCHIVAL FRAMES").font(FONT_MONO).size(10).color(t.text_muted),
@@ -469,13 +531,18 @@ fn view_frames_tab(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
         stocks_col,
         frame_slider("Border Width", r.border_width, 0.0..=100.0, format!("{}", r.border_width.round() as i32), Message::SetFrameBorderWidth, t),
         frame_slider("Bottom Chin", r.bottom_chin_extra, 0.0..=120.0, format!("{}", r.bottom_chin_extra.round() as i32), Message::SetFrameBottomChin, t),
+        frame_slider("Print Drop Shadow", r.shadow_strength, 0.0..=100.0, format!("{}%", r.shadow_strength.round() as i32), Message::SetFrameShadow, t),
         frame_slider("Photo Corners", r.photo_corner_radius, 0.0..=40.0, format!("{}px", r.photo_corner_radius.round() as i32), Message::SetFrameCornerRadius, t),
         frame_slider("Inner Keyline", r.inner_border_width, 0.0..=8.0, format!("{:.1}px", r.inner_border_width), Message::SetFrameInnerBorder, t),
-        frame_slider("Print Drop Shadow", r.shadow_strength, 0.0..=100.0, format!("{}%", r.shadow_strength.round() as i32), Message::SetFrameShadow, t),
         frame_slider("Paper Cotton Grain", r.paper_grain, 0.0..=100.0, format!("{}%", r.paper_grain.round() as i32), Message::SetFrameGrain, t),
     ]
-    .spacing(12)
-    .padding(Padding::from([0, 4]))
+    .spacing(11)
+    .padding(Padding {
+        top: 0.0,
+        right: 16.0,
+        bottom: 12.0,
+        left: 2.0,
+    })
     .into()
 }
 

@@ -321,22 +321,11 @@ fn view_wall_card<'a>(
     ordinal: usize,
     t: PaletteTokens,
 ) -> Element<'a, Message> {
-    let thumb_view: Element<'a, Message> = if let Some(handle) = app.thumb_handles.get(&photo.id) {
-        container(
-            image(handle.clone())
-                .width(Length::Fill)
-                .height(Length::Fixed(320.0))
-                .content_fit(ContentFit::Cover),
-        )
-        .clip(true)
-        .style(|_| container::Style {
-            border: Border {
-                radius: Radius::from(12.0),
-                ..Default::default()
-            },
-            ..Default::default()
-        })
-        .into()
+    let thumb_view: Element<'a, Message> = if let Some(handle) = app.wall_thumbs.get(&photo.id) {
+        image(handle.clone())
+            .width(Length::Fill)
+            .content_fit(ContentFit::Contain)
+            .into()
     } else {
         container(
             text(&photo.format)
@@ -345,10 +334,10 @@ fn view_wall_card<'a>(
                 .color(t.text_muted),
         )
         .width(Length::Fill)
-        .height(Length::Fixed(320.0))
+        .height(Length::Fixed(340.0))
         .center_x(Length::Fill)
-        .center_y(Length::Fixed(320.0))
-        .style(move |_| surface_box(t, 12.0))
+        .center_y(Length::Fixed(340.0))
+        .style(move |_| surface_box(t, 14.0))
         .into()
     };
 
@@ -429,11 +418,10 @@ fn view_expressive_grid(app: &AppState, t: PaletteTokens) -> Element<'_, Message
     for chunk in app.photos.chunks(3) {
         let mut r = Row::new().spacing(18).width(Length::Fill);
         for photo in chunk {
-            let img: Element<'_, Message> = if let Some(h) = app.thumb_handles.get(&photo.id) {
+            let img: Element<'_, Message> = if let Some(h) = app.wall_thumbs.get(&photo.id) {
                 image(h.clone())
                     .width(Length::Fill)
-                    .height(Length::Fixed(210.0))
-                    .content_fit(ContentFit::Cover)
+                    .content_fit(ContentFit::Contain)
                     .into()
             } else {
                 container(text(&photo.format).font(FONT_MONO).size(11))
@@ -505,11 +493,10 @@ fn view_mosaic_grid(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
     for chunk in app.photos.chunks(4) {
         let mut r = Row::new().spacing(10).width(Length::Fill);
         for photo in chunk {
-            let img: Element<'_, Message> = if let Some(h) = app.thumb_handles.get(&photo.id) {
+            let img: Element<'_, Message> = if let Some(h) = app.wall_thumbs.get(&photo.id) {
                 image(h.clone())
                     .width(Length::Fill)
-                    .height(Length::Fixed(185.0))
-                    .content_fit(ContentFit::Cover)
+                    .content_fit(ContentFit::Contain)
                     .into()
             } else {
                 container(text(&photo.filename).size(11))
@@ -552,11 +539,10 @@ fn view_contact_sheet(app: &AppState, _t: PaletteTokens) -> Element<'_, Message>
         let mut r = Row::new().spacing(14).width(Length::Fill);
         for (col_idx, photo) in chunk.iter().enumerate() {
             let frame_no = format!("{:02}A", row_idx * 4 + col_idx + 1);
-            let img: Element<'_, Message> = if let Some(h) = app.thumb_handles.get(&photo.id) {
+            let img: Element<'_, Message> = if let Some(h) = app.wall_thumbs.get(&photo.id) {
                 image(h.clone())
                     .width(Length::Fill)
-                    .height(Length::Fixed(150.0))
-                    .content_fit(ContentFit::Cover)
+                    .content_fit(ContentFit::Contain)
                     .into()
             } else {
                 container(text(&photo.format).font(FONT_MONO).size(11).color(hex(0xD99B43)))

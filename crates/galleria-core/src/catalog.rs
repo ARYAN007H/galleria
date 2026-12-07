@@ -1145,6 +1145,13 @@ fn probe_photo_from_path(
         }
     }
 
+    if width == 0 || height == 0 {
+        if let Some((w, h)) = probe_fast_raster_dimensions(&head_bytes) {
+            width = w;
+            height = h;
+        }
+    }
+
     let mut photo = Photo::new(
         id,
         Source::File {
@@ -1207,4 +1214,68 @@ fn read_prefix_bytes(path: &Path, limit: usize) -> std::io::Result<Vec<u8>> {
     let n = f.read(&mut buf)?;
     buf.truncate(n);
     Ok(buf)
+}
+
+/// Fast zero-decode header dimension reader for PNG, JPEG, WebP, and GIF.
+fn probe_fast_raster_dimensions(data: &[u8]) -> Option<(u32, u32)> {
+    // PNG signature + IHDR chunk
+    if data.len() >= 24
+        && &data[0..8] == b"\x89PNG\r\n\x1a\n"
+        && &data[12..16] == b"IHDR"
+    {
+        let w = u32::from_be_bytes([data[16], data[17], data[18], data[19]]);
+        let h = u32::from_be_bytes([data[20], data[21], data[22], data[23]]);
+        if w > 0 && h > 0 {
+            return Some((w, h));
+        }
+    }
+    // JPEG SOF0..SOF3 / SOF5..SOF7 / SOF9..SOF11 / SOF13..SOF15
+    if data.len() >= 4 && data[0] == 0xFF && data[1] == 0xD8 {
+        let mut i = 2usize;
+        while i + 9 < data.len() {
+            if data[i] != 0xFF {
+                i += 1;
+                continue;
+            }
+            while i < data.len() && data[i] == 0xFF {
+                i += 1;
+            }
+            if i >= data.len() {
+                break;
+            }
+            let marker = data[i];
+            i += 1;
+            if marker == 0xD8 || marker == 0xD9 || marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
+                continue;
+            }
+            if i + 2 > data.len() {
+                break;
+            }
+            let seg_len = u16::from_be_bytes([data[i], data[i + 1]]) as usize;
+            if seg_len < 2 || i + seg_len > data.len() {
+                break;
+            }
+            let is_sof = matches!(
+                marker,
+                0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF
+            );
+            if is_sof && seg_len >= 7 {
+                let h = u16::from_be_bytes([data[i + 3], data[i + 4]]) as u32;
+                let w = u16::from_be_bytes([data[i + 5], data[i + 6]]) as u32;
+                if w > 0 && h > 0 {
+                    return Some((w, h));
+                }
+            }
+            i += seg_len;
+        }
+    }
+    // GIF
+    if data.len() >= 10 && (&data[0..6] == b"GIF87a" || &data[0..6] == b"GIF89a") {
+        let w = u16::from_le_bytes([data[6], data[7]]) as u32;
+        let h = u16::from_le_bytes([data[8], data[9]]) as u32;
+        if w > 0 && h > 0 {
+            return Some((w, h));
+        }
+    }
+    None
 }

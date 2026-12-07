@@ -345,27 +345,239 @@ impl RgbaBuffer {
 }
 
 #[inline]
-fn inside_rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> bool {
+fn rounded_rect_alpha(x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
+    if r <= 0.5 {
+        return 1.0;
+    }
     let cx = if x < r {
         r
     } else if x > w - r {
         w - r
     } else {
-        return true;
+        return 1.0;
     };
     let cy = if y < r {
         r
     } else if y > h - r {
         h - r
     } else {
-        return true;
+        return 1.0;
     };
-    let dx = x - cx;
-    let dy = y - cy;
-    dx * dx + dy * dy <= r * r
+    let dist = (x - cx).hypot(y - cy);
+    (r + 0.5 - dist).clamp(0.0, 1.0)
 }
 
-/// Composes an archival framed print matching Galleria's 8 Frame Atelier templates.
+#[inline]
+fn inside_rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> bool {
+    rounded_rect_alpha(x, y, w, h, r) >= 0.5
+}
+
+/// Applies smooth anti-aliased rounded corners directly to an RGBA8 byte buffer in-place.
+pub fn round_rgba_corners_in_place(bytes: &mut [u8], width: u32, height: u32, radius: f32) {
+    if width == 0 || height == 0 || radius <= 0.5 {
+        return;
+    }
+    let w = width as f32;
+    let h = height as f32;
+    let r = radius.min(w.min(h) * 0.48);
+    let r_ceil = (r.ceil() as u32 + 2).min(width / 2).min(height / 2);
+
+    // Only visit the 4 corner squares for O(r^2) speed!
+    let y_ranges = [0..r_ceil, (height - r_ceil)..height];
+    let x_ranges = [0..r_ceil, (width - r_ceil)..width];
+    for yr in &y_ranges {
+        for y in yr.clone() {
+            let fy = y as f32 + 0.5;
+            for xr in &x_ranges {
+                for x in xr.clone() {
+                    let a = rounded_rect_alpha(x as f32 + 0.5, fy, w, h, r);
+                    if a < 1.0 {
+                        let idx = ((y * width + x) * 4) as usize;
+                        bytes[idx + 3] = ((bytes[idx + 3] as f32) * a).round() as u8;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Produces a crisp center-cropped `dst_w × dst_h` RGBA buffer with anti-aliased rounded corners.
+/// Eliminates `ContentFit::Cover` overflow quirks across both `tiny-skia` and `wgpu` renderers.
+pub fn cover_rounded_buffer(src: &RgbaBuffer, dst_w: u32, dst_h: u32, radius: f32) -> RgbaBuffer {
+    let mut out = RgbaBuffer::filled(dst_w, dst_h, [0, 0, 0, 0]);
+    if src.width == 0 || src.height == 0 || dst_w == 0 || dst_h == 0 {
+        return out;
+    }
+    let sw = src.width as f32;
+    let sh = src.height as f32;
+    let dw = dst_w as f32;
+    let dh = dst_h as f32;
+    let dst_aspect = dw / dh;
+    let src_aspect = sw / sh;
+
+    let (crop_w, crop_h) = if src_aspect > dst_aspect {
+        (sh * dst_aspect, sh)
+    } else {
+        (sw, sw / dst_aspect)
+    };
+    let ox = (sw - crop_w) * 0.5;
+    let oy = (sh - crop_h) * 0.5;
+
+    for py in 0..dst_h {
+        let sy_f = (oy + (py as f32 + 0.5) / dh * crop_h - 0.5).clamp(0.0, sh - 1.0);
+        let y0 = sy_f.floor() as u32;
+        let y1 = (y0 + 1).min(src.height - 1);
+        let fy = sy_f - y0 as f32;
+        for px in 0..dst_w {
+            let sx_f = (ox + (px as f32 + 0.5) / dw * crop_w - 0.5).clamp(0.0, sw - 1.0);
+            let x0 = sx_f.floor() as u32;
+            let x1 = (x0 + 1).min(src.width - 1);
+            let fx = sx_f - x0 as f32;
+
+            let i00 = ((y0 * src.width + x0) * 4) as usize;
+            let i10 = ((y0 * src.width + x1) * 4) as usize;
+            let i01 = ((y1 * src.width + x0) * 4) as usize;
+            let i11 = ((y1 * src.width + x1) * 4) as usize;
+            let d = ((py * dst_w + px) * 4) as usize;
+            for c in 0..3 {
+                let top = src.bytes[i00 + c] as f32 * (1.0 - fx) + src.bytes[i10 + c] as f32 * fx;
+                let bot = src.bytes[i01 + c] as f32 * (1.0 - fx) + src.bytes[i11 + c] as f32 * fx;
+                out.bytes[d + c] = (top * (1.0 - fy) + bot * fy).clamp(0.0, 255.0) as u8;
+            }
+            out.bytes[d + 3] = 255;
+        }
+    }
+
+    if radius > 0.5 {
+        round_rgba_corners_in_place(&mut out.bytes, dst_w, dst_h, radius);
+    }
+    out
+}
+
+/// Tiny 3×5 crisp bitmap numerals (`0`..`9`) for subtle archival plate markings (`01`, `02`, `03`).
+fn draw_micro_plate_number(buf: &mut RgbaBuffer, x0: i32, y0: i32, num: usize, rgba: [u8; 4]) {
+    const DIGITS: [[u8; 5]; 10] = [
+        [0b111, 0b101, 0b101, 0b101, 0b111], // 0
+        [0b010, 0b110, 0b010, 0b010, 0b111], // 1
+        [0b111, 0b001, 0b111, 0b100, 0b111], // 2
+        [0b111, 0b001, 0b111, 0b001, 0b111], // 3
+        [0b101, 0b101, 0b111, 0b001, 0b001], // 4
+        [0b111, 0b100, 0b111, 0b001, 0b111], // 5
+        [0b111, 0b100, 0b111, 0b101, 0b111], // 6
+        [0b111, 0b001, 0b010, 0b010, 0b010], // 7
+        [0b111, 0b101, 0b111, 0b101, 0b111], // 8
+        [0b111, 0b101, 0b111, 0b001, 0b111], // 9
+    ];
+    let text = format!("{num:02}");
+    let mut cx = x0;
+    for b in text.bytes() {
+        let d = (b.saturating_sub(b'0') as usize).min(9);
+        for (ry, row_bits) in DIGITS[d].iter().enumerate() {
+            for rx in 0..3 {
+                if (row_bits >> (2 - rx)) & 1 == 1 {
+                    buf.set_pixel(cx + rx, y0 + ry as i32, rgba);
+                }
+            }
+        }
+        cx += 5;
+    }
+}
+
+/// Renders the inner photograph plate for live Frame Atelier UI preview (where `views/frame.rs`
+/// renders the outer archival paper sheet & crisp vector EXIF typography so no elements duplicate).
+pub fn compose_framed_print_preview(
+    src: &RgbaBuffer,
+    recipe: &FrameRecipe,
+    max_edge: u32,
+) -> RgbaBuffer {
+    let paper = parse_hex_rgb(&recipe.paper_color);
+    let ink = parse_hex_rgb(&recipe.ink_color);
+
+    let target_aspect = match recipe.aspect {
+        FrameAspectPreset::Original => (src.width as f32 / src.height.max(1) as f32).clamp(0.45, 2.4),
+        FrameAspectPreset::Portrait4x5 => 0.8,
+        FrameAspectPreset::Square1x1 => 1.0,
+        FrameAspectPreset::Classic3x2 => 1.5,
+        FrameAspectPreset::Cinema16x9 => 16.0 / 9.0,
+    };
+
+    let (img_w, img_h) = if target_aspect >= 1.0 {
+        let w = max_edge.max(320);
+        let h = ((w as f32 / target_aspect).round() as u32).max(200);
+        (w, h)
+    } else {
+        let h = max_edge.max(320);
+        let w = ((h as f32 * target_aspect).round() as u32).max(200);
+        (w, h)
+    };
+
+    let is_film = recipe.template == FrameTemplateId::FilmStrip35mm;
+    let is_museum = recipe.template == FrameTemplateId::MuseumMat;
+    let pad_y = if is_film { 26i32 } else if is_museum { 14i32 } else { 0i32 };
+    let pad_x = if is_museum { 14i32 } else { 0i32 };
+    let cw = (img_w as i32 + pad_x * 2) as u32;
+    let ch = (img_h as i32 + pad_y * 2) as u32;
+
+    let mut out = RgbaBuffer::filled(cw, ch, [paper[0], paper[1], paper[2], 255]);
+
+    if is_museum {
+        let bevel = 6;
+        out.stroke_rect(
+            pad_x - bevel,
+            pad_y - bevel,
+            img_w as i32 + bevel * 2,
+            img_h as i32 + bevel * 2,
+            1,
+            [ink[0], ink[1], ink[2], 65],
+        );
+    }
+
+    if is_film {
+        let hole_w = (cw / 28).max(8) as i32;
+        let hole_h = 12;
+        let step = (hole_w * 2).max(16);
+        let mut x = hole_w / 2;
+        while x + hole_w < cw as i32 {
+            out.fill_rect(x, (pad_y - hole_h) / 2, hole_w, hole_h, [242, 238, 228, 195]);
+            out.fill_rect(
+                x,
+                ch as i32 - pad_y + (pad_y - hole_h) / 2,
+                hole_w,
+                hole_h,
+                [242, 238, 228, 195],
+            );
+            x += step;
+        }
+    }
+
+    let scale_r = recipe.photo_corner_radius * (img_w as f32 / 760.0);
+    out.blit_cover(
+        src,
+        pad_x,
+        pad_y,
+        img_w as i32,
+        img_h as i32,
+        SlotTransform::default(),
+        scale_r,
+    );
+
+    if recipe.inner_border_width > 0.2 {
+        let t = (recipe.inner_border_width * (img_w as f32 / 760.0)).round() as i32;
+        out.stroke_rect(
+            pad_x,
+            pad_y,
+            img_w as i32,
+            img_h as i32,
+            t.max(1),
+            [ink[0], ink[1], ink[2], 145],
+        );
+    }
+
+    out
+}
+
+/// Composes a complete archival framed print (with outer border, chin, cotton grain & emblem)
+/// for PNG/JPEG file export and E2E verification.
 pub fn compose_framed_print(
     src: &RgbaBuffer,
     recipe: &FrameRecipe,
@@ -395,7 +607,6 @@ pub fn compose_framed_print(
 
     let mut out = RgbaBuffer::filled(canvas_w, canvas_h, [paper[0], paper[1], paper[2], 255]);
 
-    // Subtle paper cotton grain texture (deterministic LCG noise)
     if recipe.paper_grain > 0.5 {
         let strength = (recipe.paper_grain / 100.0) * 10.0;
         let mut seed: u32 = 0x51A7_90F1;
@@ -426,7 +637,6 @@ pub fn compose_framed_print(
     let img_w = (canvas_w as i32 - pad * 2).max(32);
     let img_h = (canvas_h as i32 - pad * 2 - chin).max(32);
 
-    // Optional museum mat double-bevel frame
     if recipe.template == FrameTemplateId::MuseumMat && pad >= 12 {
         let bevel = (pad / 4).max(3);
         out.stroke_rect(
@@ -439,7 +649,6 @@ pub fn compose_framed_print(
         );
     }
 
-    // 35mm film strip sprocket perforations
     if recipe.template == FrameTemplateId::FilmStrip35mm {
         let hole_w = (canvas_w / 32).max(8) as i32;
         let hole_h = (pad / 2).max(6);
@@ -458,14 +667,12 @@ pub fn compose_framed_print(
         }
     }
 
-    // Optional soft drop shadow behind inner photograph
     if recipe.shadow_strength > 1.0 && !is_borderless {
-        let alpha = ((recipe.shadow_strength / 100.0) * 90.0).clamp(0.0, 120.0) as u8;
-        let off = (min_side * 0.012).round() as i32;
+        let alpha = ((recipe.shadow_strength / 100.0) * 65.0).clamp(0.0, 90.0) as u8;
+        let off = (min_side * 0.009).round() as i32;
         out.fill_rect(img_x + off, img_y + off, img_w, img_h, [0, 0, 0, alpha]);
     }
 
-    // Blit photograph
     let scale_r = recipe.photo_corner_radius * (canvas_w as f32 / 900.0);
     out.blit_cover(
         src,
@@ -477,19 +684,17 @@ pub fn compose_framed_print(
         scale_r,
     );
 
-    // Optional inner keyline stroke
     if recipe.inner_border_width > 0.2 {
         let t = (recipe.inner_border_width * (canvas_w as f32 / 900.0)).round() as i32;
         out.stroke_rect(img_x, img_y, img_w, img_h, t.max(1), [ink[0], ink[1], ink[2], 140]);
     }
 
-    // Signature emblem mark in the chin (Leica red dot, Fujifilm pill bar, Hasselblad square)
     if recipe.show_logo_mark && chin >= 16 {
         let cy = img_y + img_h + (chin + pad) / 2;
         let cx = canvas_w as i32 / 2;
         match recipe.template {
             FrameTemplateId::LeicaMinimal => {
-                let rad = (chin / 7).clamp(4, 14);
+                let rad = (chin / 8).clamp(4, 12);
                 out.fill_circle(cx, cy, rad, [accent[0], accent[1], accent[2], 255]);
             }
             FrameTemplateId::FujiRecipe => {
@@ -522,12 +727,34 @@ pub fn compose_board_image(
     selected_slot: Option<usize>,
     canvas_w: u32,
 ) -> RgbaBuffer {
+    compose_board_internal(config, slots_src, transforms, selected_slot, canvas_w, false)
+}
+
+/// Preview-mode board canvas (tight margins without duplicating the UI Fraunces colophon header,
+/// museum-clean panels without thick selection outlines, and subtle `01`/`02`/`03` plate numerals).
+pub fn compose_board_image_preview(
+    config: &BoardConfig,
+    slots_src: &[Option<&RgbaBuffer>],
+    transforms: &[SlotTransform],
+    canvas_w: u32,
+) -> RgbaBuffer {
+    compose_board_internal(config, slots_src, transforms, None, canvas_w, true)
+}
+
+fn compose_board_internal(
+    config: &BoardConfig,
+    slots_src: &[Option<&RgbaBuffer>],
+    transforms: &[SlotTransform],
+    selected_slot: Option<usize>,
+    canvas_w: u32,
+    preview_mode: bool,
+) -> RgbaBuffer {
     let aspect = match config.template {
-        galleria_core::StoryboardTemplateId::DiptychH => 16.0 / 10.0,
+        galleria_core::StoryboardTemplateId::DiptychH => 16.0 / 9.4,
         galleria_core::StoryboardTemplateId::DiptychV => 4.0 / 5.0,
-        galleria_core::StoryboardTemplateId::TriptychClassic => 16.0 / 9.0,
-        galleria_core::StoryboardTemplateId::TriptychHero => 16.0 / 10.5,
-        galleria_core::StoryboardTemplateId::ZineSpread => 16.0 / 10.0,
+        galleria_core::StoryboardTemplateId::TriptychClassic => 16.0 / 8.8,
+        galleria_core::StoryboardTemplateId::TriptychHero => 16.0 / 9.2,
+        galleria_core::StoryboardTemplateId::ZineSpread => 16.0 / 9.4,
         galleria_core::StoryboardTemplateId::Carousel4x5 => 12.0 / 5.0,
         galleria_core::StoryboardTemplateId::ContactSheet4x3 => 4.0 / 3.0,
     };
@@ -536,7 +763,15 @@ pub fn compose_board_image(
     let ink = parse_hex_rgb(&config.ink_color);
     let mut out = RgbaBuffer::filled(canvas_w, canvas_h, [paper[0], paper[1], paper[2], 255]);
 
-    let slots = compute_board_slots(config, canvas_w as f32, canvas_h as f32);
+    let mut layout_cfg = config.clone();
+    if preview_mode {
+        // The UI sheet renders the Fraunces colophon header & outer paper padding natively.
+        layout_cfg.show_header = false;
+        layout_cfg.margin_pct = 1.6;
+        layout_cfg.gap_pct = config.gap_pct.max(1.8);
+    }
+
+    let slots = compute_board_slots(&layout_cfg, canvas_w as f32, canvas_h as f32);
     let empty_fill = if paper[0] > 128 {
         [
             paper[0].saturating_sub(18),
@@ -558,84 +793,258 @@ pub fn compose_board_image(
         let sy = slot.y.round() as i32;
         let sw = slot.width.round() as i32;
         let sh = slot.height.round() as i32;
+        // Leave 10px breathing room at the bottom of each frame for subtle micro plate numbers
+        let draw_h = if config.show_frame_numbers {
+            (sh - 10).max(24)
+        } else {
+            sh
+        };
         let tf = transforms.get(slot.index).copied().unwrap_or_default();
 
         if let Some(Some(src)) = slots_src.get(slot.index) {
-            out.blit_cover(src, sx, sy, sw, sh, tf, config.corner_radius);
+            out.blit_cover(src, sx, sy, sw, draw_h, tf, config.corner_radius);
         } else {
-            out.fill_rect(sx, sy, sw, sh, empty_fill);
-            out.stroke_rect(sx, sy, sw, sh, 1, [ink[0], ink[1], ink[2], 40]);
+            out.fill_rect(sx, sy, sw, draw_h, empty_fill);
+            out.stroke_rect(sx, sy, sw, draw_h, 1, [ink[0], ink[1], ink[2], 40]);
+        }
+
+        if config.show_frame_numbers {
+            draw_micro_plate_number(
+                &mut out,
+                sx + 1,
+                sy + draw_h + 4,
+                slot.index + 1,
+                [ink[0], ink[1], ink[2], 125],
+            );
         }
 
         if selected_slot == Some(slot.index) {
-            out.stroke_rect(sx, sy, sw, sh, 3, [79, 70, 229, 255]);
+            out.stroke_rect(sx, sy, sw, draw_h, 2, [79, 70, 229, 200]);
         }
     }
 
     out
 }
 
-/// Generates 6 vivid, high-resolution procedural sample exhibition plates into `dest_dir`
-/// so first-time users can explore Photos, Darkroom, Frame, Boards, and Exhibit immediately.
+/// Generates 6 crisp, high-detail exhibition plates (`1440 × 960`) into `dest_dir`
+/// so first-time users immediately see rich photographic tone, horizons, reflections, and light.
 pub fn generate_sample_plates(dest_dir: &Path) -> Result<usize, String> {
     std::fs::create_dir_all(dest_dir).map_err(|e| format!("Failed creating sample folder: {e}"))?;
 
-    let specs: &[(&str, [f32; 3], [f32; 3], [f32; 3], u8)] = &[
-        ("liquid-ribbons.png", [8.0, 22.0, 36.0], [18.0, 148.0, 178.0], [238.0, 134.0, 32.0], 0),
-        ("lofoten-sundown.png", [14.0, 22.0, 48.0], [242.0, 108.0, 56.0], [255.0, 206.0, 104.0], 1),
-        ("marina-bay-twilight.png", [10.0, 24.0, 42.0], [24.0, 128.0, 156.0], [235.0, 168.0, 82.0], 2),
-        ("alpine-monastery.png", [22.0, 36.0, 52.0], [116.0, 144.0, 164.0], [236.0, 240.0, 244.0], 3),
-        ("kyoto-autumn-ridge.png", [24.0, 14.0, 28.0], [176.0, 58.0, 92.0], [250.0, 174.0, 88.0], 4),
-        ("nordic-fjord-mist.png", [16.0, 26.0, 34.0], [72.0, 108.0, 126.0], [218.0, 228.0, 232.0], 5),
+    let w = 1440u32;
+    let h = 960u32;
+    let wf = w as f32;
+    let hf = h as f32;
+
+    let names: &[(&str, u8)] = &[
+        ("liquid-ribbons.png", 0),
+        ("lofoten-sundown.png", 1),
+        ("marina-bay-twilight.png", 2),
+        ("alpine-monastery.png", 3),
+        ("kyoto-autumn-ridge.png", 4),
+        ("nordic-fjord-mist.png", 5),
     ];
 
-    let w = 960u32;
-    let h = 640u32;
     let mut created = 0usize;
-
-    for &(name, c0, c1, c2, pattern) in specs {
+    for &(name, pattern) in names {
         let path = dest_dir.join(name);
         if path.exists() {
             continue;
         }
         let mut buf = RgbaBuffer::filled(w, h, [0, 0, 0, 255]);
+
         for y in 0..h {
-            let fy = y as f32 / h as f32;
+            let fy = y as f32 / hf;
             for x in 0..w {
-                let fx = x as f32 / w as f32;
-                let wave = match pattern {
-                    0 => ((fx * 11.0 + (fy * 5.0).sin() * 1.8).sin() * 0.5 + 0.5)
-                        * ((fy * 9.0 + (fx * 6.0).cos() * 1.5).cos() * 0.5 + 0.5),
+                let fx = x as f32 / wf;
+                let (r, g, b) = match pattern {
+                    // 0: Liquid metallic copper & teal ribbons on deep obsidian with golden sparks
+                    0 => {
+                        let dx = (fx - 0.5) * 1.5;
+                        let dy = fy - 0.5;
+                        let rad = dx.hypot(dy);
+                        let ang = dy.atan2(dx);
+                        let twist1 = (rad * 22.0 - ang * 3.0 + (fx * 8.0).sin() * 1.4).sin();
+                        let twist2 = (rad * 18.0 + ang * 2.0 + (fy * 9.0).cos() * 1.6).cos();
+                        let band1 = (1.0 - twist1.abs()).powf(3.2);
+                        let band2 = (1.0 - twist2.abs()).powf(3.0);
+                        let spec = (band1 * band2).powf(1.5);
+                        let env = (1.0 - (rad * 1.05).powf(1.8)).clamp(0.05, 1.0);
+                        // Crisp metallic teal + warm copper highlights
+                        let rr = (6.0 + env * (band2 * 245.0 + band1 * 28.0 + spec * 255.0));
+                        let gg = (14.0 + env * (band1 * 186.0 + band2 * 132.0 + spec * 215.0));
+                        let bb = (24.0 + env * (band1 * 228.0 + band2 * 36.0 + spec * 180.0));
+                        // Specular bokeh dust
+                        let h_cell = (((x / 3) * 374761393).wrapping_add((y / 3) * 668265263)) ^ 0x5bf03635;
+                        let spark = if (h_cell & 0x3FF) == 0 { 165.0 * env } else { 0.0 };
+                        (rr + spark, gg + spark * 0.72, bb + spark * 0.25)
+                    }
+                    // 1: Lofoten Arctic Sundown — jagged alpine peak, fiery magenta-amber sky, reflective fjord
                     1 => {
-                        let ridge = 0.55 - 0.22 * ((fx * 5.2).sin().abs()) - 0.08 * (fx * 13.0).cos();
-                        if fy > ridge {
-                            0.18 + (fy - ridge) * 0.9
+                        let horizon = 0.57;
+                        let peak_h = 0.22 * (1.0 - ((fx - 0.62) * 3.1).abs()).max(0.0).powf(1.3)
+                            + 0.14 * (1.0 - ((fx - 0.28) * 3.8).abs()).max(0.0).powf(1.4)
+                            + 0.06 * ((fx * 27.0).sin().abs()) * (1.0 - (fx - 0.55).abs() * 1.6).max(0.0)
+                            + 0.025 * (fx * 61.0).cos().abs();
+                        let ridge_y = horizon - peak_h;
+                        if fy < horizon {
+                            if fy < ridge_y {
+                                // Twilight arctic sky gradient: deep indigo top -> magenta -> fiery orange-gold horizon
+                                let t = (fy / horizon).clamp(0.0, 1.0);
+                                let glow = (1.0 - ((fx - 0.34).abs() * 1.5)).clamp(0.0, 1.0) * t.powf(2.0);
+                                let rr = 18.0 + 175.0 * t.powf(1.5) + 85.0 * glow;
+                                let gg = 16.0 + 92.0 * t.powf(2.3) + 120.0 * glow;
+                                let bb = 68.0 + 54.0 * (1.0 - (t - 0.4).abs() * 2.0).max(0.0) - 38.0 * t.powf(2.0);
+                                (rr, gg, bb)
+                            } else {
+                                // Crisp snow-lined dark mountain face
+                                let depth = ((fy - ridge_y) / (horizon - ridge_y).max(0.01)).clamp(0.0, 1.0);
+                                let snow = ((fx * 48.0 + fy * 32.0).sin() * 0.5 + 0.5).powf(4.0) * (1.0 - depth * 0.5);
+                                let rim = (1.0 - depth * 6.0).max(0.0) * 90.0;
+                                (
+                                    16.0 + snow * 115.0 + rim * 1.0,
+                                    22.0 + snow * 125.0 + rim * 0.5,
+                                    40.0 + snow * 145.0 + rim * 0.3,
+                                )
+                            }
                         } else {
-                            (1.0 - fy / ridge.max(0.01)).powf(1.2)
+                            // Shimmering fjord water reflection with horizontal ripple bands
+                            let ry = (horizon - (fy - horizon) * 0.85).clamp(0.0, horizon);
+                            let ripple = ((fy * 190.0 + (fx * 22.0).sin() * 2.0).sin() * 0.5 + 0.5) * 0.14;
+                            let t = (ry / horizon).clamp(0.0, 1.0);
+                            let in_mtn_ref = ry >= ridge_y;
+                            let glow = (1.0 - ((fx - 0.34).abs() * 1.5)).clamp(0.0, 1.0) * t.powf(1.8);
+                            if in_mtn_ref {
+                                (
+                                    12.0 + ripple * 45.0 + glow * 40.0,
+                                    26.0 + ripple * 65.0 + glow * 30.0,
+                                    58.0 + ripple * 85.0,
+                                )
+                            } else {
+                                (
+                                    24.0 + 160.0 * t.powf(1.4) + 90.0 * glow + ripple * 45.0,
+                                    24.0 + 96.0 * t.powf(2.0) + 115.0 * glow + ripple * 35.0,
+                                    62.0 + (1.0 - t) * 70.0 + ripple * 30.0,
+                                )
+                            }
                         }
                     }
+                    // 2: Marina Bay Architectural Twilight — glowing supertrees & skyline lights
                     2 => {
-                        let glow = (1.0 - ((fx - 0.52).hypot(fy - 0.45) * 1.55)).clamp(0.0, 1.0);
-                        (glow * 0.75 + (fx * 18.0).sin().abs() * 0.12 * fy).clamp(0.0, 1.0)
-                    }
-                    3 => {
-                        let peak = 0.48 - 0.26 * (1.0 - ((fx - 0.52) * 2.2).abs()).max(0.0);
-                        if fy < peak {
-                            0.35 + (1.0 - fy) * 0.55
+                        let horizon = 0.66;
+                        let tower1 = (fx - 0.38).abs() < 0.055 && fy > 0.24 && fy < horizon;
+                        let tower2 = (fx - 0.50).abs() < 0.055 && fy > 0.22 && fy < horizon;
+                        let tower3 = (fx - 0.62).abs() < 0.055 && fy > 0.25 && fy < horizon;
+                        let skybridge = fx > 0.30 && fx < 0.72 && fy > 0.19 && fy < 0.245;
+                        let tree_r = (fx - 0.78).hypot((fy - 0.44) * 1.2);
+                        let tree_glow = (1.0 - tree_r * 4.5).clamp(0.0, 1.0).powf(2.0);
+                        if skybridge || tower1 || tower2 || tower3 {
+                            let win = (((x / 6) % 2 == 0) && ((y / 8) % 2 == 0)) as u8 as f32;
+                            let warm = win * (0.45 + 0.55 * ((x as f32 * 0.17 + y as f32 * 0.11).sin().abs()));
+                            (
+                                18.0 + warm * 225.0,
+                                36.0 + warm * 175.0,
+                                56.0 + warm * 85.0,
+                            )
+                        } else if fy < horizon {
+                            let t = (fy / horizon).clamp(0.0, 1.0);
+                            (
+                                10.0 + t * 24.0 + tree_glow * 180.0,
+                                32.0 + t * 62.0 + tree_glow * 135.0,
+                                54.0 + t * 68.0 + tree_glow * 165.0,
+                            )
                         } else {
-                            0.25 + ((fx * 9.0 + fy * 7.0).sin() * 0.15 + 0.25)
+                            // Harbor reflections
+                            let shimmer = ((fx * 90.0).sin() * (fy * 140.0).cos()).abs();
+                            let col_lit = if fx > 0.32 && fx < 0.68 { 1.0 } else { 0.25 };
+                            (
+                                10.0 + col_lit * shimmer * 140.0 + tree_glow * 90.0,
+                                34.0 + col_lit * shimmer * 125.0 + tree_glow * 85.0,
+                                52.0 + col_lit * shimmer * 78.0 + tree_glow * 110.0,
+                            )
                         }
                     }
-                    4 => ((1.0 - fy) * 0.65 + (fx * 7.0 + fy * 3.0).sin() * 0.2 + 0.15).clamp(0.0, 1.0),
-                    _ => (0.2 + (1.0 - (fy - 0.48).abs() * 1.9).clamp(0.0, 1.0) * 0.7).clamp(0.0, 1.0),
+                    // 3: Himalayan Alpine Monastery — crisp snow-capped peaks & blue mist valleys
+                    3 => {
+                        let p1 = 0.42 - 0.28 * (1.0 - ((fx - 0.52) * 2.2).abs()).max(0.0)
+                            - 0.05 * (fx * 29.0).sin().abs();
+                        let p2 = 0.58 - 0.16 * (1.0 - ((fx - 0.22) * 2.6).abs()).max(0.0)
+                            - 0.04 * (fx * 19.0).cos().abs();
+                        let p3 = 0.72 - 0.10 * ((fx * 7.0).sin() * 0.5 + 0.5);
+                        if fy < p1 {
+                            let t = (fy / p1.max(0.01)).clamp(0.0, 1.0);
+                            (188.0 + t * 44.0, 204.0 + t * 34.0, 218.0 + t * 22.0)
+                        } else if fy < p2 {
+                            let ridge = ((fx * 54.0 - fy * 40.0).sin() * 0.5 + 0.5).powf(2.0);
+                            let mist = ((fy - p1) / (p2 - p1).max(0.01)).clamp(0.0, 1.0);
+                            (
+                                122.0 + ridge * 105.0 - mist * 35.0,
+                                138.0 + ridge * 98.0 - mist * 28.0,
+                                156.0 + ridge * 92.0 - mist * 20.0,
+                            )
+                        } else if fy < p3 {
+                            let tex = ((fx * 80.0 + fy * 45.0).sin() * 0.5 + 0.5) * 28.0;
+                            (58.0 + tex, 84.0 + tex, 96.0 + tex)
+                        } else {
+                            let pine = ((fx * 120.0).sin().abs() * (fy * 65.0).cos().abs()) * 26.0;
+                            (28.0 + pine * 0.6, 56.0 + pine, 58.0 + pine * 0.9)
+                        }
+                    }
+                    // 4: Kyoto Autumn Dusk — crimson maple glow & layered misty mountain ridges
+                    4 => {
+                        let r1 = 0.52 - 0.14 * ((fx * 4.2 + 0.4).sin() * 0.5 + 0.5) - 0.03 * (fx * 23.0).sin();
+                        let r2 = 0.68 - 0.11 * ((fx * 5.6 + 1.8).cos() * 0.5 + 0.5);
+                        let sun = (1.0 - (fx - 0.68).hypot((fy - 0.34) * 1.1) * 3.4).clamp(0.0, 1.0);
+                        if fy < r1 {
+                            let t = (fy / r1.max(0.01)).clamp(0.0, 1.0);
+                            (
+                                56.0 + t * 165.0 + sun * 75.0,
+                                28.0 + t * 92.0 + sun * 110.0,
+                                68.0 + (1.0 - t) * 48.0 + sun * 30.0,
+                            )
+                        } else if fy < r2 {
+                            let mist = ((fy - r1) / (r2 - r1).max(0.01)).clamp(0.0, 1.0);
+                            (96.0 - mist * 36.0 + sun * 42.0, 38.0 - mist * 10.0 + sun * 22.0, 56.0 - mist * 12.0)
+                        } else {
+                            let foliage = ((fx * 72.0).sin() * (fy * 52.0).cos()).abs() * 48.0;
+                            (54.0 + foliage * 1.4, 22.0 + foliage * 0.45, 30.0 + foliage * 0.2)
+                        }
+                    }
+                    // 5: Nordic Fjord Mist — crisp icy silver horizon & glacier silhouette
+                    _ => {
+                        let horizon = 0.54;
+                        let cliff = horizon - 0.19 * (1.0 - ((fx - 0.36) * 2.4).abs()).max(0.0)
+                            - 0.14 * (1.0 - ((fx - 0.76) * 2.8).abs()).max(0.0)
+                            - 0.02 * (fx * 37.0).sin().abs();
+                        if fy < cliff {
+                            let t = (fy / horizon).clamp(0.0, 1.0);
+                            (130.0 + t * 88.0, 152.0 + t * 78.0, 168.0 + t * 66.0)
+                        } else if fy < horizon {
+                            let depth = ((fy - cliff) / (horizon - cliff).max(0.01)).clamp(0.0, 1.0);
+                            let rock = ((fx * 64.0 + fy * 28.0).sin() * 0.5 + 0.5) * 34.0;
+                            (44.0 + rock + depth * 45.0, 62.0 + rock + depth * 48.0, 74.0 + rock + depth * 52.0)
+                        } else {
+                            let t = ((fy - horizon) / (1.0 - horizon)).clamp(0.0, 1.0);
+                            let ripple = ((fy * 160.0 + (fx * 18.0).sin()).sin() * 0.5 + 0.5) * 14.0;
+                            (
+                                156.0 - t * 98.0 + ripple,
+                                176.0 - t * 96.0 + ripple,
+                                188.0 - t * 86.0 + ripple,
+                            )
+                        }
+                    }
                 };
 
-                let t1 = wave.clamp(0.0, 1.0);
-                let t2 = ((fx * 0.65 + (1.0 - fy) * 0.35) * t1).clamp(0.0, 1.0);
-                let r = (c0[0] * (1.0 - t1) + c1[0] * t1 * (1.0 - t2) + c2[0] * t2).clamp(0.0, 255.0) as u8;
-                let g = (c0[1] * (1.0 - t1) + c1[1] * t1 * (1.0 - t2) + c2[1] * t2).clamp(0.0, 255.0) as u8;
-                let b = (c0[2] * (1.0 - t1) + c1[2] * t1 * (1.0 - t2) + c2[2] * t2).clamp(0.0, 255.0) as u8;
-                buf.set_pixel(x as i32, y as i32, [r, g, b, 255]);
+                buf.set_pixel(
+                    x as i32,
+                    y as i32,
+                    [
+                        r.clamp(0.0, 255.0) as u8,
+                        g.clamp(0.0, 255.0) as u8,
+                        b.clamp(0.0, 255.0) as u8,
+                        255,
+                    ],
+                );
             }
         }
         buf.save_png(&path)?;

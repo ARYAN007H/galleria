@@ -26,8 +26,9 @@ use iced::Task;
 use lightcraft_catalog::Flag;
 
 use crate::compositor::{
-    builtin_film_recipes, compose_board_image, compose_framed_print, generate_sample_plates,
-    FilmRecipePreset, RgbaBuffer,
+    builtin_film_recipes, compose_board_image, compose_board_image_preview, compose_framed_print,
+    compose_framed_print_preview, cover_rounded_buffer, generate_sample_plates,
+    round_rgba_corners_in_place, FilmRecipePreset, RgbaBuffer,
 };
 use crate::theme::{AccentChoice, PaletteTokens, SurfacePalette, ThemeMode};
 
@@ -611,6 +612,9 @@ pub struct AppState {
 
     // Cached decoded handles & RGBA buffers for fast UI rendering
     pub thumb_handles: HashMap<u64, image::Handle>,
+    pub wall_thumbs: HashMap<u64, image::Handle>,
+    pub square_thumbs: HashMap<u64, image::Handle>,
+    pub strip_thumbs: HashMap<u64, image::Handle>,
     pub rgba_cache: HashMap<u64, RgbaBuffer>,
 
     // Darkroom
@@ -712,6 +716,9 @@ impl AppState {
             detail_photo_id: None,
             new_album_name: String::new(),
             thumb_handles: HashMap::new(),
+            wall_thumbs: HashMap::new(),
+            square_thumbs: HashMap::new(),
+            strip_thumbs: HashMap::new(),
             rgba_cache: HashMap::new(),
             active_photo_id: None,
             darkroom_tab: DarkroomTab::Adjust,
@@ -919,7 +926,12 @@ impl AppState {
     }
 
     pub fn ensure_thumbnail(&mut self, id: u64, path: &str, max_edge: u32) {
-        if self.thumb_handles.contains_key(&id) && self.rgba_cache.contains_key(&id) {
+        if self.thumb_handles.contains_key(&id)
+            && self.wall_thumbs.contains_key(&id)
+            && self.square_thumbs.contains_key(&id)
+            && self.strip_thumbs.contains_key(&id)
+            && self.rgba_cache.contains_key(&id)
+        {
             return;
         }
         if let Ok(frame) = self
@@ -927,20 +939,35 @@ impl AppState {
             .thumbnails
             .get_or_generate(Path::new(path), max_edge, None)
         {
+            let raw_buf = RgbaBuffer {
+                width: frame.width,
+                height: frame.height,
+                bytes: (*frame.rgba).clone(),
+            };
             let handle = image::Handle::from_rgba(
                 frame.width,
                 frame.height,
                 (*frame.rgba).clone(),
             );
+            // Pre-cropped anti-aliased rounded handles eliminate ContentFit::Cover bleed on all renderers
+            let wall = cover_rounded_buffer(&raw_buf, 600, 360, 14.0);
+            let sq = cover_rounded_buffer(&raw_buf, 112, 112, 22.0);
+            let strip = cover_rounded_buffer(&raw_buf, 128, 92, 14.0);
+
             self.thumb_handles.insert(id, handle);
-            self.rgba_cache.insert(
+            self.wall_thumbs.insert(
                 id,
-                RgbaBuffer {
-                    width: frame.width,
-                    height: frame.height,
-                    bytes: (*frame.rgba).clone(),
-                },
+                image::Handle::from_rgba(wall.width, wall.height, wall.bytes),
             );
+            self.square_thumbs.insert(
+                id,
+                image::Handle::from_rgba(sq.width, sq.height, sq.bytes),
+            );
+            self.strip_thumbs.insert(
+                id,
+                image::Handle::from_rgba(strip.width, strip.height, strip.bytes),
+            );
+            self.rgba_cache.insert(id, raw_buf);
         }
     }
 
@@ -966,10 +993,13 @@ impl AppState {
                 1400,
                 false,
             ) {
+                let mut orig_bytes = (*orig.rgba).clone();
+                let rad = (orig.width.min(orig.height) as f32 * 0.020).clamp(10.0, 24.0);
+                round_rgba_corners_in_place(&mut orig_bytes, orig.width, orig.height, rad);
                 self.darkroom_original = Some(image::Handle::from_rgba(
                     orig.width,
                     orig.height,
-                    (*orig.rgba).clone(),
+                    orig_bytes,
                 ));
             }
             self.render_darkroom_frame(false);
@@ -993,10 +1023,13 @@ impl AppState {
         ) {
             Ok(Some(frame)) => {
                 self.darkroom_histogram = Some(frame.histogram);
+                let mut px = (*frame.rgba).clone();
+                let rad = (frame.width.min(frame.height) as f32 * 0.020).clamp(10.0, 24.0);
+                round_rgba_corners_in_place(&mut px, frame.width, frame.height, rad);
                 self.darkroom_preview = Some(image::Handle::from_rgba(
                     frame.width,
                     frame.height,
-                    (*frame.rgba).clone(),
+                    px,
                 ));
             }
             Ok(None) => {}
@@ -1013,7 +1046,7 @@ impl AppState {
         };
         self.ensure_thumbnail(photo.id, &photo.path, 960);
         if let Some(src) = self.rgba_cache.get(&photo.id) {
-            let composed = compose_framed_print(src, &self.frame_recipe, 860);
+            let composed = compose_framed_print_preview(src, &self.frame_recipe, 860);
             self.frame_preview = Some(image::Handle::from_rgba(
                 composed.width,
                 composed.height,
@@ -1052,11 +1085,10 @@ impl AppState {
             .map(|opt| opt.and_then(|id| self.rgba_cache.get(&id)))
             .collect();
 
-        let composed = compose_board_image(
+        let composed = compose_board_image_preview(
             &self.board_config,
             &refs,
             &self.board_transforms,
-            Some(self.board_active_slot),
             1040,
         );
         self.board_preview = Some(image::Handle::from_rgba(

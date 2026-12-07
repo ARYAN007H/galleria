@@ -81,6 +81,13 @@ fn view_top_bar(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
         format!("{}%", (app.darkroom_zoom * 100.0).round() as i32)
     };
 
+    let cap_div = || {
+        container(space().width(1).height(16)).style(move |_| container::Style {
+            background: Some(Background::Color(t.border_default)),
+            ..Default::default()
+        })
+    };
+
     let center_capsule = container(
         row![
             button(
@@ -105,18 +112,20 @@ fn view_top_bar(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
             .padding(Padding::from([6, 11]))
             .style(move |_, s| tab_btn(t, app.compare_mode == CompareMode::Split, s))
             .on_press(Message::SetCompareMode(CompareMode::Split)),
+            cap_div(),
             button(text("−").font(FONT_MONO).size(13))
-                .padding(Padding::from([5, 8]))
+                .padding(Padding::from([5, 7]))
                 .style(move |_, s| ghost_btn(t, s))
                 .on_press(Message::ZoomDelta(-0.25)),
             button(text(zoom_label).font(FONT_UI_MEDIUM).size(12))
-                .padding(Padding::from([5, 9]))
+                .padding(Padding::from([5, 8]))
                 .style(move |_, s| ghost_btn(t, s))
                 .on_press(Message::ZoomReset),
             button(text("+").font(FONT_MONO).size(13))
-                .padding(Padding::from([5, 8]))
+                .padding(Padding::from([5, 7]))
                 .style(move |_, s| ghost_btn(t, s))
                 .on_press(Message::ZoomDelta(0.25)),
+            cap_div(),
             button(icon(
                 icons::UNDO,
                 14.0,
@@ -319,11 +328,11 @@ fn view_stage_and_filmstrip(app: &AppState, t: PaletteTokens) -> Element<'_, Mes
     let mut strip = Row::new().spacing(8).align_y(Alignment::Center);
     for p in app.photos.iter().take(24) {
         let is_cur = app.active_photo_id == Some(p.id);
-        let thumb: Element<'_, Message> = if let Some(h) = app.thumb_handles.get(&p.id) {
+        let thumb: Element<'_, Message> = if let Some(h) = app.strip_thumbs.get(&p.id) {
             image(h.clone())
                 .width(Length::Fixed(64.0))
                 .height(Length::Fixed(46.0))
-                .content_fit(ContentFit::Cover)
+                .content_fit(ContentFit::Contain)
                 .into()
         } else {
             container(text(&p.format).font(FONT_MONO).size(9))
@@ -336,29 +345,23 @@ fn view_stage_and_filmstrip(app: &AppState, t: PaletteTokens) -> Element<'_, Mes
         };
 
         strip = strip.push(
-            button(container(thumb).clip(true).style(|_| container::Style {
-                border: Border {
-                    radius: Radius::from(8.0),
+            button(thumb)
+                .padding(2)
+                .style(move |_, _| button::Style {
+                    background: Some(Background::Color(if is_cur {
+                        t.accent_subtle
+                    } else {
+                        Color::TRANSPARENT
+                    })),
+                    text_color: Color::WHITE,
+                    border: Border {
+                        color: if is_cur { t.accent } else { t.border_subtle },
+                        width: if is_cur { 2.0 } else { 1.0 },
+                        radius: Radius::from(10.0),
+                    },
                     ..Default::default()
-                },
-                ..Default::default()
-            }))
-            .padding(2)
-            .style(move |_, _| button::Style {
-                background: Some(Background::Color(if is_cur {
-                    t.accent_subtle
-                } else {
-                    Color::TRANSPARENT
-                })),
-                text_color: Color::WHITE,
-                border: Border {
-                    color: if is_cur { t.accent } else { t.border_subtle },
-                    width: if is_cur { 2.0 } else { 1.0 },
-                    radius: Radius::from(10.0),
-                },
-                ..Default::default()
-            })
-            .on_press(Message::OpenInDarkroom(p.id)),
+                })
+                .on_press(Message::OpenInDarkroom(p.id)),
         );
     }
 
@@ -902,7 +905,12 @@ fn view_adjust_tab(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
 
     column![light_card, detail_card, fx_card, opt_card]
         .spacing(10)
-        .padding(Padding::from([0, 4]))
+        .padding(Padding {
+            top: 0.0,
+            right: 14.0,
+            bottom: 6.0,
+            left: 2.0,
+        })
         .into()
 }
 
@@ -975,7 +983,12 @@ fn view_recipes_tab(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
 
     column![strength_bar, grid]
         .spacing(10)
-        .padding(Padding::from([0, 4]))
+        .padding(Padding {
+            top: 0.0,
+            right: 14.0,
+            bottom: 6.0,
+            left: 2.0,
+        })
         .into()
 }
 

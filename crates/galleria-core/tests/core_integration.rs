@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 use galleria_core::{
     apply_peer_bundle, build_photo_sync_key, compute_board_slots, constant_time_eq, export_bundle,
