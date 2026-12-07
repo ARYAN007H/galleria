@@ -180,6 +180,18 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
                     .padding(Padding::from([5, 10]))
                     .style(move |_, s| pill_btn(t, s))
                     .on_press(Message::BatchSoftDelete),
+                {
+                    let mut alb_row = row![].spacing(4);
+                    for al in app.core.catalog.albums().into_iter().take(3) {
+                        alb_row = alb_row.push(
+                            button(text(format!("+ {}", al.name)).font(FONT_UI_MEDIUM).size(10))
+                                .padding(Padding::from([5, 8]))
+                                .style(move |_, s| accent_subtle_pill_btn(t, s))
+                                .on_press(Message::BatchAddToAlbum(al.id)),
+                        );
+                    }
+                    alb_row
+                },
                 Space::new().width(Length::Fill),
                 button(text("Clear").font(FONT_UI_MEDIUM).size(11))
                     .padding(Padding::from([5, 10]))
@@ -1321,12 +1333,28 @@ fn view_detail_lightbox<'a>(app: &'a AppState, photo: &'a PhotoSummary) -> Eleme
                         text("").size(10)
                     },
                     if app.detail_zoom > 1.05 {
-                        text(format!("LOUPE {}%", (app.detail_zoom * 100.0).round() as u32))
-                            .font(FONT_MONO)
-                            .size(10)
-                            .color(Color::WHITE)
+                        row![
+                            text(format!("{}% Loupe · Drag to pan", (app.detail_zoom * 100.0).round() as u32))
+                                .font(FONT_MONO)
+                                .size(10)
+                                .color(Color::WHITE),
+                            button(text("Reset to Fit").font(FONT_UI_SEMIBOLD).size(10))
+                                .padding(Padding::from([3, 8]))
+                                .style(|_, _| button::Style {
+                                    background: Some(Background::Color(hex(0xEF4444))),
+                                    text_color: Color::WHITE,
+                                    border: Border {
+                                        radius: Radius::from(999.0),
+                                        ..Default::default()
+                                    },
+                                    ..Default::default()
+                                })
+                                .on_press(Message::DetailResetPan),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center)
                     } else {
-                        text("").size(10)
+                        row![].spacing(0)
                     },
                 ]
                 .spacing(12),

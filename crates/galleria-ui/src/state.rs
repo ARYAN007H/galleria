@@ -1632,7 +1632,6 @@ pub enum Message {
     ToggleDetailAutoNext,
     CycleDetailZoom,
     DetailZoomWheel(f32),
-    DetailPanDelta(f32, f32),
     DetailResetPan,
     ToggleDetailInfo,
     DetailKeywordChanged(String),
@@ -1679,7 +1678,6 @@ pub enum Message {
     CycleWbPreset,
     SetSlider(SliderField, f32),
     SetCurveChannel(CurveChannel),
-    SetToneCurvePoint(CurveChannel, usize, f32),
     SetToneCurvePointXY(CurveChannel, usize, f32, f32),
     AddToneCurvePoint(CurveChannel, f32, f32),
     RemoveToneCurvePoint(CurveChannel, usize),
@@ -3188,12 +3186,6 @@ impl AppState {
                     self.detail_pan = [0.0, 0.0];
                 }
             }
-            Message::DetailPanDelta(dx, dy) => {
-                if self.detail_zoom > 1.05 {
-                    self.detail_pan[0] = (self.detail_pan[0] + dx).clamp(-0.45, 0.45);
-                    self.detail_pan[1] = (self.detail_pan[1] + dy).clamp(-0.45, 0.45);
-                }
-            }
             Message::DetailResetPan => {
                 self.detail_zoom = 1.0;
                 self.detail_pan = [0.0, 0.0];
@@ -3394,6 +3386,7 @@ impl AppState {
                     let mut total_photos = 0usize;
                     let mut total_recipes = 0usize;
                     let mut last_peer = String::from("Peer");
+                    let mut last_ip = String::new();
                     for ev in incoming {
                         if let Ok(bundle) = serde_json::from_str::<LanSyncBundle>(&ev.bundle_json) {
                             if let Ok(rep) = apply_peer_bundle(
@@ -3404,6 +3397,7 @@ impl AppState {
                                 total_photos += rep.updated_photos;
                                 total_recipes += rep.merged_recipes;
                                 last_peer = ev.peer_name;
+                                last_ip = ev.peer_ip;
                             }
                         }
                     }
@@ -3425,7 +3419,7 @@ impl AppState {
                         }
                     }
                     self.set_toast(format!(
-                        "LAN Sync from {last_peer}: merged {total_photos} photos & {total_recipes} recipes"
+                        "LAN Sync from {last_peer} ({last_ip}): merged {total_photos} photos & {total_recipes} recipes"
                     ));
                 }
             }
@@ -3654,14 +3648,6 @@ impl AppState {
                 self.render_darkroom_frame(true);
             }
             Message::SetCurveChannel(ch) => self.curve_channel = ch,
-            Message::SetToneCurvePoint(ch, idx, ny) => {
-                let len = self.sliders.curve_for(ch).len();
-                if idx < len {
-                    let pts = self.sliders.curve_for_mut(ch);
-                    pts[idx].1 = ny.clamp(0.0, 1.0);
-                    self.render_darkroom_frame(true);
-                }
-            }
             Message::SetToneCurvePointXY(ch, idx, nx, ny) => {
                 let pts = self.sliders.curve_for_mut(ch);
                 let n = pts.len();
@@ -5166,12 +5152,12 @@ impl AppState {
                         }
                     }
                     "p" | "P" => {
-                        if let Some(id) = self.detail_photo_id {
+                        if let Some(id) = self.detail_photo_id.or(self.hovered_photo_id).or(self.active_photo_id) {
                             let _ = self.update(Message::SetPhotoFlag(id, "pick".into()));
                         }
                     }
                     "x" | "X" => {
-                        if let Some(id) = self.detail_photo_id {
+                        if let Some(id) = self.detail_photo_id.or(self.hovered_photo_id).or(self.active_photo_id) {
                             let _ = self.update(Message::SetPhotoFlag(id, "reject".into()));
                         }
                     }

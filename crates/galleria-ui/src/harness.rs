@@ -760,9 +760,9 @@ mod tests {
         s.lut_id = Some(LutPresetId::Kodak2383.core_id().unwrap().to_string());
 
         let json = s.to_lightcraft_json();
-        assert_eq!(json["lensBlur"]["bokeh"].as_str(), Some("pentagon"));
-        assert_eq!(json["hdr"]["maxEv"].as_f64(), Some(4.0));
-        assert_eq!(json["lut"].as_str(), Some("kodak-2383"));
+        assert_eq!(json["lens_blur"]["bokeh_shape"].as_str(), Some("pentagon"));
+        assert_eq!(json["hdr"]["max_ev"].as_f64(), Some(4.0));
+        assert_eq!(json["lut"]["id"].as_str(), Some("kodak-2383"));
 
         let decoded = DevelopSliders::from_lightcraft_json(&json);
         assert!(decoded.bw);
