@@ -93,11 +93,11 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
             format!(
                 "{} · {} · Proof: {}",
                 p.filename,
-                rec.aspect.label(),
+                aspect_label(rec.aspect),
                 app.frame_soft_proof.short_name()
             )
         } else {
-            format!("{} · {}", p.filename, rec.aspect.label())
+            format!("{} · {}", p.filename, aspect_label(rec.aspect))
         }
     } else {
         "No photograph selected".to_string()
@@ -115,7 +115,7 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
                 .color(t.text_muted),
         ]
         .spacing(12)
-        .align_y(Alignment::Baseline),
+        .align_y(Alignment::End),
         Space::new().width(Length::Fill),
         button(
             row![
@@ -245,11 +245,11 @@ fn build_archival_print_stage<'a>(
     let accent_col = parse_hex_color(&rec.accent_color);
     let muted_ink = Color::from_rgba(ink_col.r, ink_col.g, ink_col.b, 0.56);
 
-    let is_borderless = rec.template == FrameTemplateId::Borderless;
+    let is_borderless = rec.template == FrameTemplateId::None;
     let is_polaroid = rec.template == FrameTemplateId::PolaroidSx70;
     let is_film_strip = rec.template == FrameTemplateId::FilmStrip35mm;
-    let is_museum = rec.template == FrameTemplateId::ArchivalMuseum;
-    let is_fuji = rec.template == FrameTemplateId::FujifilmRecipe;
+    let is_museum = rec.template == FrameTemplateId::MuseumMat;
+    let is_fuji = rec.template == FrameTemplateId::FujiRecipe;
 
     let photo_w = if is_polaroid {
         440.0
@@ -498,7 +498,7 @@ fn frame_tab_frames(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
                             }),
                         ]
                         .align_y(Alignment::Center),
-                        text(desc.description).size(10).color(t.text_muted),
+                        text(desc.subtitle).size(10).color(t.text_muted),
                     ]
                     .spacing(3),
                 )
@@ -868,7 +868,7 @@ fn frame_tab_presets(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
                             .size(12)
                             .color(t.text_primary),
                         Space::new().width(Length::Fill),
-                        text(rec.aspect.label())
+                        text(aspect_label(rec.aspect))
                             .font(FONT_MONO)
                             .size(10)
                             .color(t.text_muted),
@@ -933,9 +933,19 @@ where
             text(formatted).font(FONT_MONO).size(11).color(t.text_primary),
         ],
         slider(range, value, on_change)
-            .step(1.0)
+            .step(1.0_f32)
             .style(move |_, s| studio_slider(t, s)),
     ]
     .spacing(4)
     .into()
+}
+
+fn aspect_label(a: FrameAspectPreset) -> &'static str {
+    match a {
+        FrameAspectPreset::Original => "ORIGINAL",
+        FrameAspectPreset::Portrait4x5 => "4:5",
+        FrameAspectPreset::Square1x1 => "1:1",
+        FrameAspectPreset::Classic3x2 => "3:2",
+        FrameAspectPreset::Cinema16x9 => "16:9",
+    }
 }

@@ -2309,7 +2309,7 @@ impl AppState {
                                         self.set_toast(format!(
                                             "Merged {} photos & {} recipes from {}",
                                             rep.updated_photos,
-                                            rep.merged_custom_recipes,
+                                            rep.merged_recipes,
                                             bundle.device_name
                                         ));
                                     }
@@ -2731,7 +2731,7 @@ impl AppState {
             Message::AddVirtualCopy => {
                 if let Some(id) = self.active_photo_id {
                     let dev = self.sliders.to_lightcraft_json();
-                    match self.core.catalog.create_variant(id, "Virtual Copy", &dev) {
+                    match self.core.catalog.add_variant(id, "Virtual Copy", &dev) {
                         Ok(_) => self.set_toast("Created non-destructive Virtual Copy in op-log"),
                         Err(e) => self.set_toast(format!("Virtual copy error: {e}")),
                     }

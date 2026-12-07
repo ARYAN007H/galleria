@@ -830,7 +830,7 @@ fn modal_export(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
                 slider(60.0..=100.0, app.export_quality as f32, |v| {
                     Message::SetExportQuality(v.round() as u8)
                 })
-                .step(1.0)
+                .step(1.0_f32)
                 .style(move |_, s| studio_slider(t, s)),
                 text(format!("{}%", app.export_quality))
                     .font(FONT_MONO)

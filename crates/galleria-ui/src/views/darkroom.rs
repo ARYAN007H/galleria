@@ -23,7 +23,7 @@ use crate::theme::{
 };
 use crate::widgets::color_wheel::color_wheel_canvas;
 use crate::widgets::darkroom_stage::{darkroom_stage_overlay, StageOverlayMode};
-use crate::widgets::histogram::histogram_canvas;
+use crate::widgets::histogram::live_histogram;
 use crate::widgets::tone_curve::tone_curve_canvas;
 
 pub fn view(app: &AppState) -> Element<'_, Message> {
@@ -384,59 +384,13 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
 
 fn darkroom_sidebar(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
     // 1. Live Histogram Card
-    let hist_header = row![
-        button(text("▲ RGB · LUMINANCE").font(FONT_MONO).size(9).color(
-            if app.show_shadow_clip {
-                t.accent
-            } else {
-                t.text_muted
-            }
-        ))
-        .padding(0)
-        .style(move |_, s| ghost_btn(t, s))
-        .on_press(Message::ToggleShadowClip),
-        Space::new().width(Length::Fill),
-        button(
-            text(if app.sliders.hdr {
-                "HDR P3 ▲"
-            } else {
-                "SDR sRGB ▲"
-            })
-            .font(FONT_MONO)
-            .size(9)
-            .color(if app.show_highlight_clip {
-                t.danger
-            } else {
-                t.text_muted
-            })
-        )
-        .padding(0)
-        .style(move |_, s| ghost_btn(t, s))
-        .on_press(Message::ToggleHighlightClip),
-    ]
-    .align_y(Alignment::Center);
-
-    let hist_card = container(
-        column![
-            hist_header,
-            histogram_canvas(
-                app.darkroom_histogram.as_ref(),
-                app.show_shadow_clip,
-                app.show_highlight_clip,
-            ),
-        ]
-        .spacing(6),
-    )
-    .padding(10)
-    .style(move |_| container::Style {
-        background: Some(Background::Color(hex(0x0B0C10))),
-        border: Border {
-            color: t.border_subtle,
-            width: 1.0,
-            radius: Radius::from(12.0),
-        },
-        ..Default::default()
-    });
+    let hist_card = live_histogram(
+        app.darkroom_histogram.as_ref(),
+        app.sliders.hdr,
+        app.show_shadow_clip,
+        app.show_highlight_clip,
+        t,
+    );
 
     // 2. 6-Tab Icon Navigation Strip
     let mut tab_row = row![].spacing(4);
@@ -800,7 +754,7 @@ fn tab_adjust_11_accordions(app: &AppState, t: PaletteTokens) -> Element<'_, Mes
                     .color(t.text_secondary)
                     .width(Length::Fixed(54.0)),
                 slider(-100.0..=100.0, val, move |v| Message::SetHslBand(i, v))
-                    .step(1.0)
+                    .step(1.0_f32)
                     .style(move |_, st| studio_slider(t, st)),
                 value_badge(t, format!("{val:.0}")),
             ]
@@ -1129,7 +1083,7 @@ fn tab_recipes(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
             app.sliders.recipe_strength,
             Message::RecipeStrengthChanged,
         )
-        .step(1.0)
+        .step(1.0_f32)
         .style(move |_, st| studio_slider(t, st)),
         value_badge(t, format!("{:.0}%", app.sliders.recipe_strength)),
     ]
@@ -1585,7 +1539,7 @@ where
             .color(t.text_secondary)
             .width(Length::Fixed(68.0)),
         slider(range, val, on_change)
-            .step(1.0)
+            .step(1.0_f32)
             .style(move |_, st| studio_slider(t, st)),
         value_badge(t, format!("{val:.0}")),
     ]
@@ -1671,7 +1625,7 @@ fn wheel_tile(
                 slider(-100.0..=100.0, val.lum, move |v| {
                     Message::SetColorWheelLum(id, v)
                 })
-                .step(1.0)
+                .step(1.0_f32)
                 .style(move |_, st| studio_slider(t, st)),
             ]
             .spacing(5)

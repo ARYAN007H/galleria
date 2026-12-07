@@ -35,7 +35,7 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
             .color(t.text_muted),
     ]
     .spacing(12)
-    .align_y(Alignment::Baseline);
+    .align_y(Alignment::End);
 
     let search_box = container(
         row![
@@ -252,7 +252,7 @@ pub fn filter_popover(app: &AppState) -> Element<'_, Message> {
     ]
     .spacing(6);
 
-    let albums = app.core.catalog.list_albums();
+    let albums = app.core.catalog.albums();
     let mut album_col = column![].spacing(6);
     if !albums.is_empty() {
         let mut arow = row![
@@ -356,7 +356,7 @@ fn sort_chip(
     field: LibrarySortField,
     current: LibrarySortField,
 ) -> Element<'static, Message> {
-    let active = current == field;
+    let active = std::mem::discriminant(&current) == std::mem::discriminant(&field);
     button(text(label).font(FONT_UI_MEDIUM).size(11))
         .padding(Padding::from([6, 10]))
         .style(move |_, status| card_select_btn(t, active, 999.0, status))
@@ -408,7 +408,7 @@ fn view_expressive_grid(app: &AppState, t: PaletteTokens) -> Element<'_, Message
         Space::new().width(Length::Fill),
         text("2026").font(FONT_MONO).size(12).color(t.text_muted),
     ]
-    .align_y(Alignment::Baseline)
+    .align_y(Alignment::End)
     .padding(Padding::from([2, 4]));
 
     let mut rows_col = column![month_header].spacing(14);
@@ -1170,7 +1170,12 @@ fn view_detail_lightbox<'a>(app: &'a AppState, photo: &'a PhotoSummary) -> Eleme
         .height(Length::Fill)
         .align_x(Alignment::Center)
         .align_y(Alignment::End)
-        .padding(Padding::from([0, 0, 20, 0]));
+        .padding(Padding {
+            top: 0.0,
+            right: 0.0,
+            bottom: 20.0,
+            left: 0.0,
+        });
         stage_layers.push(hud.into());
     }
 

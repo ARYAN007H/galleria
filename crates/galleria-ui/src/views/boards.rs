@@ -170,7 +170,7 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
             .color(t.text_muted),
         ]
         .spacing(12)
-        .align_y(Alignment::Baseline),
+        .align_y(Alignment::End),
         Space::new().width(Length::Fill),
         actions,
     ]
@@ -218,7 +218,7 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
                     .color(muted_ink),
             ]
             .width(Length::Fixed(sheet_w))
-            .align_y(Alignment::Baseline),
+            .align_y(Alignment::End),
         );
     }
     sheet_col = sheet_col.push(board_img);
