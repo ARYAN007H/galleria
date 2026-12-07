@@ -1,0 +1,24 @@
+[package]
+name = "galleria-ui"
+version = "0.28.0"
+edition = "2021"
+rust-version = "1.95"
+description = "Native Rust + iced 0.14 desktop studio for Galleria Expressive over galleria-core & LightCraft v0.22.0"
+
+[dependencies]
+galleria-core = { path = "../galleria-core" }
+lightcraft-catalog = { path = "../../../lightcraft/crates/catalog" }
+lightcraft-codecs = { path = "../../../lightcraft/crates/codecs" }
+lightcraft-raster = { path = "../../../lightcraft/crates/raster" }
+
+iced = { version = "0.14", features = ["canvas", "image", "svg", "tokio"] }
+iced_anim = "0.3.1"
+animate = "0.8.0"
+rfd = "0.15"
+
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+chrono = { version = "0.4", features = ["clock"] }
+dirs = "5.0"
+log = "0.4"
+env_logger = "0.11"

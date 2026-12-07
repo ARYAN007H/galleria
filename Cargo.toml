@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/galleria-core",
     "crates/galleria-android-jni",
+    "crates/galleria-ui",
 ]
 # Keep the legacy Tauri shell isolated on its own manifest until the native iced UI reaches parity (#71).
 exclude = [

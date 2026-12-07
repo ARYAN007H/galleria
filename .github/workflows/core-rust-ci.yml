@@ -41,6 +41,13 @@ jobs:
       - name: Link LightCraft engine to sibling path Cargo expects
         run: ln -s "$GITHUB_WORKSPACE/lightcraft" "$GITHUB_WORKSPACE/../lightcraft"
 
+      - name: Install Linux desktop GUI headers (iced 0.14 + rfd)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libfontconfig1-dev libxkbcommon-dev libwayland-dev \
+            libx11-dev libxcursor-dev libxi-dev libxrandr-dev libgtk-3-dev
+
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -58,7 +65,7 @@ jobs:
             exit 1
           fi
 
-      - name: Cargo check workspace (galleria-core + galleria-android-jni)
+      - name: Cargo check workspace (galleria-core + galleria-android-jni + galleria-ui)
         run: cargo check --workspace --all-targets
 
       - name: Cargo check galleria-core without SQLite migrator (Android profile)
