@@ -158,10 +158,12 @@ Implemented in `crates/galleria-ui` (~8,202 LOC, `iced 0.14`, `iced_anim 0.3.1`,
 - `src/views/modals.rs` (575 LOC): `⌘K` command palette, Settings, Chronicle Atlas, Export dialog, Library/Migration flows.
 - `src/widgets/bottom_pill.rs` (83 LOC) & `src/widgets/histogram.rs` (182 LOC): centered floating bottom room pill dock & live RGB+Luminance histogram canvas widget.
 
-### Phase 3: Visual Polish, Release Binaries & Legacy Tauri/Svelte Retirement — **NEXT**
-1. Build & test native desktop release binaries (Linux/Windows/macOS via GitHub Actions) and run side-by-side visual & performance audit against the 5 reference screenshots + Tauri build.
-2. Add any remaining polish/parity fixes (custom WGSL shaders, LAN sync HTTP server binary integration in `galleria-ui`, smooth `iced_anim` transitions, virtualized 5k+ photo grid performance).
-3. Remove `src/`, `src-tauri/`, `tauriMock.ts`, `browserEngine.ts` once parity is confirmed by user.
+### Phase 3: Cross-Platform Binaries, E2E, Visual Parity & Android #68 — **COMPLETE & VERIFIED GREEN**
+1. Built and verified downloadable stripped release binaries for **Linux x86_64**, **Windows x86_64**, **macOS arm64**, and **Android Debug APK** via GitHub Actions (`.github/workflows/iced-desktop-build.yml` & `.github/workflows/android.yml`).
+2. Executed full headless E2E verification (`--verify-e2e`: LightCraft `v0.22.0` develop/export, all 8 Frame templates, all 7 Boards templates, op-log replay & undo/redo, LAN sync LWW) on **all 3 desktop OSes** + locally on the downloaded Linux binary (`1760.9 ms`, exit `0`).
+3. Captured live `1360×860` screenshots of all 5 rooms (`Photos`, `Darkroom`, `Frame`, `Boards`, `Exhibit`) from the running `iced 0.14` binary, audited against all 5 Svelte reference screenshots, fixed all 6 visual/layout discrepancies (`ContentFit::Cover` overflow via SDF rounded pre-cropping, Exhibit mat aspect fit, Frame single Leica red dot + scrollbar clearance, Boards tray checkmarks + micro `01`/`02`/`03` numerals + above-the-fold colophon, zero-decode raster dimensions in `catalog.rs`, gear cog Settings SVG), and re-verified all 5 polished screenshots at exact 1:1 parity.
+4. Fixed **Android Issue #68** (`DarkroomDraftRecovery.kt` + 5 JUnit regression tests) so `"Unsaved edits found"` never loops during slider edits, and wired live `nativeEngineVersion()` (`LightCraft v0.22.0 Native Rust Engine`) cleanly into Android Settings/Develop while preserving all 9 JNI symbols.
+5. **Next optional step (after user testing)**: Retire legacy `src/`, `src-tauri/`, `tauriMock.ts`, `browserEngine.ts` once user signs off on the downloadable binaries.
 
 ---
 
@@ -174,12 +176,18 @@ Implemented in `crates/galleria-ui` (~8,202 LOC, `iced 0.14`, `iced_anim 0.3.1`,
     - `lightcraft_catalog::Version` includes `auto: bool` field.
     - `lightcraft_preview::Hasher128` exposes `str(...)` and `u64(...)` (no `u32(...)`).
   - Confirmed `iced 0.14.0` (`wgpu ^27`), `iced_anim 0.3.1`, `animate 0.8.0` on crates.io; LightCraft `v0.22.0` uses `wgpu 30.0.2`.
-  - **Phase 1 CI Verified Green** on branch `testing-rustgui-and-lightcraft-core` @ commit `cb9dc6e178d4ad2117a5f85f5e479350bd62c54f`:
-    - `Galleria Core Rust CI` (Run `47852067180`, Job `146743070249`): **PASS** — zero UI crate dependencies verified (`cargo tree`), workspace check & `--no-default-features` check passed with 0 warnings, all 6 integration tests passed in `0.04s`.
-    - `Android Build & Test` (Run `47852067122`, Job `146743070502`): **PASS** — `galleria-core` check, `libgalleria_android.so` (`aarch64-linux-android` release), Android Kotlin unit tests (`BUILD SUCCESSFUL`), and Debug APK (`BUILD SUCCESSFUL`).
-  - **Phase 2 (`crates/galleria-ui` on `iced 0.14`) Built & Verified Green** on `testing-rustgui-and-lightcraft-core`:
-    - Commit `e7b1826c` (`feat(ui): native Rust + iced 0.14 desktop studio with 1:1 5-room parity (#71)`) & commit `3dafed64` (`fix(ui): fix ChronicleAtlas owned iteration and explicit f32 slider steps`).
-    - `Galleria Core Rust CI` (Run `47864081539`, Job `146785602749` @ `3dafed64`): **PASS** — checked entire workspace (`galleria-core` + `galleria-android-jni` + `galleria-ui`), verified zero UI crate leaks into `galleria-core`, checked `--no-default-features`, ran full workspace test suite.
-    - `Android Build & Test` (Run `47862829676` @ `e7b1826c`): **PASS** — Android remains 100% intact.
+  - **Final All-Green Verification** on branch `testing-rustgui-and-lightcraft-core` @ commit `473b7289ac7942872514b36343afb5052bca7936`:
+    - `Galleria Core Rust CI` (Run `47885117717`): **PASS** (`core-and-jni` — zero UI crate deps in `galleria-core`, `--no-default-features`, full workspace tests).
+    - `Native Iced Desktop Release, E2E & Visual Audit` (Run `47885117727`): **PASS** (`linux-iced`, `windows-iced`, `macos-iced` — all 3 passed `--verify-e2e`).
+      - Downloadable artifacts: `galleria-iced-linux-x86_64` (**20.80 MB**), `galleria-iced-macos-aarch64` (**16.39 MB**), `galleria-iced-windows-x86_64` (**20.06 MB**), `galleria-iced-visual-report` (**1.59 MB**, containing `benchmark.json` + all 5 `1360×860` PNGs).
+    - `Android Build & Test` (Run `47885117611`): **PASS** (`android` — `libgalleria_android.so` arm64-v8a + Kotlin unit tests including 5 `DarkroomDraftRecoveryTest` cases + Debug APK).
+      - Downloadable artifact: `galleria-android-debug-apk` (**44.55 MB**).
+    - **Verified Release Benchmarks (`benchmark.json` from Run `47885117727`)**:
+      - `coldCoreOpenMs`: `0.65 ms` | `catalogImport100Ms`: `2.17 ms` | `catalogQuery100Us`: `81.9 µs`
+      - `darkroom4kLoadMs`: `210.03 ms` | `darkroom4kDraftP50Ms`: `13.98 ms` (`71.12 FPS` interactive 4K scrubbing!) | `darkroom4kFullRenderMs`: `125.66 ms` | `darkroom4kJpegExportMs`: `814.28 ms`
+      - `frameAtelier1600Ms`: `12.02 ms` | `boardsTriptych1600Ms`: `3.28 ms` | `thumbWarmHitUs`: `43.01 µs` | `processRssMb`: `240.99 MB`
+    - **Local Linux Release Binary E2E**: Downloaded `galleria-iced-linux-x86_64`, executed `./galleria-expressive --verify-e2e` → `EXIT 0` in `1760.9 ms`.
+    - **5-Room Visual Parity Audit**: Visually inspected all 5 freshly rendered PNGs (`photos.png`, `darkroom.png`, `frame.png`, `boards.png`, `exhibit.png`) side-by-side against Svelte references (`1_799a9e65.png` .. `5_a33f4785.png`) — confirmed exact 1:1 visual & aesthetic match across all 5 rooms.
+
 
 
