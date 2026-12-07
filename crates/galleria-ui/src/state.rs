@@ -662,14 +662,28 @@ pub struct AppState {
 }
 
 impl AppState {
+    #[allow(dead_code)]
     pub fn boot() -> (Self, Task<Message>) {
+        Self::boot_with(crate::harness::LaunchConfig::default())
+    }
+
+    pub fn boot_with(cfg: crate::harness::LaunchConfig) -> (Self, Task<Message>) {
         let base_data = dirs::data_local_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join("galleria-expressive");
-        let library_dir = base_data.join("library-v28");
-        let cache_dir = dirs::cache_dir()
-            .unwrap_or_else(|| base_data.clone())
-            .join("galleria-expressive");
+        let library_dir = cfg
+            .library_dir
+            .clone()
+            .unwrap_or_else(|| base_data.join("library-v28"));
+        let cache_dir = cfg
+            .library_dir
+            .as_ref()
+            .map(|d| d.join(".cache"))
+            .unwrap_or_else(|| {
+                dirs::cache_dir()
+                    .unwrap_or_else(|| base_data.clone())
+                    .join("galleria-expressive")
+            });
 
         let core = GalleriaCore::open(&library_dir, &cache_dir)
             .or_else(|_| GalleriaCore::in_memory())
@@ -680,7 +694,7 @@ impl AppState {
             library_dir,
             cache_dir,
             room: Room::Photos,
-            theme_mode: ThemeMode::Light,
+            theme_mode: cfg.theme_mode.unwrap_or(ThemeMode::Light),
             surface_palette: SurfacePalette::Coral,
             accent: AccentChoice::Indigo,
             modal: None,
@@ -749,6 +763,15 @@ impl AppState {
             app.exhibit_mood = first_ex.mood;
         }
 
+        if let Some(ref folder) = cfg.import_folder {
+            let cancel = AtomicBool::new(false);
+            let _ = app.core.catalog.import_folder(folder, &cancel, |_| {});
+            app.core
+                .domain
+                .register_library_root(&folder.to_string_lossy());
+            let _ = app.core.domain.save();
+        }
+
         // First launch experience: if library is completely empty, generate 6 exhibition plates
         // so the user immediately sees the exact Wall / Frame / Boards / Darkroom / Exhibit studio.
         if app.core.catalog.stats().active_photos == 0 {
@@ -765,6 +788,16 @@ impl AppState {
 
         app.refresh_photos();
         app.seed_initial_selections();
+
+        if let Some(p) = app.photos.get(cfg.photo_index).cloned() {
+            app.active_photo_id = Some(p.id);
+            app.frame_photo_id = Some(p.id);
+            app.exhibit_index = cfg.photo_index;
+        }
+
+        if cfg.initial_room != Room::Photos {
+            let _ = app.update(Message::SwitchRoom(cfg.initial_room));
+        }
         (app, Task::none())
     }
 

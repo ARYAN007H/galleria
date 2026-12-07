@@ -79,7 +79,7 @@ private data class NativeAutoWb(
 
 /**
  * Unified Darkroom develop controller:
- * - Uses the Rust LightCraft v0.21 JNI library (`libgalleria_android.so`) when loaded on device.
+ * - Uses the Rust LightCraft v0.22.0 JNI library (`libgalleria_android.so`) when loaded on device.
  * - Transparently falls back to the faithful pure-Kotlin pixel/LUT engine when the native library
  *   is unavailable (e.g. JVM unit tests or non-NDK debug runs).
  */
@@ -97,7 +97,7 @@ class DevelopSessionController {
         get() = NativeLightCraftBridge.isNativeAvailable && nativeLoaded
 
     val engineLabel: String
-        get() = if (NativeLightCraftBridge.isNativeAvailable) "LightCraft v0.21 Rust" else "Galleria Studio Engine"
+        get() = NativeLightCraftBridge.shortEngineLabel
 
     suspend fun loadPhoto(
         sourceKey: String,
@@ -312,7 +312,11 @@ class DevelopSessionController {
 
         val bitmap = acquireBitmap(w, h, reusePool)
         bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(packet, pixelOffset, expectedPixels.toInt()))
-        return RenderedFrame(bitmap = bitmap, histogram = hist, engineName = "LightCraft v0.21 Rust")
+        return RenderedFrame(
+            bitmap = bitmap,
+            histogram = hist,
+            engineName = NativeLightCraftBridge.shortEngineLabel,
+        )
     }
 
     private fun downsampleBins(src: List<Int>, targetBins: Int): IntArray {

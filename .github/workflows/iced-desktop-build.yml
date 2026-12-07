@@ -1,0 +1,195 @@
+name: Native Iced Desktop Release, E2E & Visual Audit
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'testing-rustgui-and-lightcraft-core'
+    paths:
+      - 'Cargo.toml'
+      - 'crates/galleria-core/**'
+      - 'crates/galleria-ui/**'
+      - '.github/workflows/iced-desktop-build.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: iced-desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-iced:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout LightCraft v0.22.0 stable (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: storytold/lightcraft
+          ref: 84fad67b66816941bd8b35adf86f60ec5155413c
+          path: lightcraft
+
+      - name: Link LightCraft engine to sibling path Cargo expects
+        run: ln -s "$GITHUB_WORKSPACE/lightcraft" "$GITHUB_WORKSPACE/../lightcraft"
+
+      - name: Install Linux GUI headers & headless visual capture tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libfontconfig1-dev libxkbcommon-dev libwayland-dev \
+            libx11-dev libxcursor-dev libxi-dev libxrandr-dev libgtk-3-dev \
+            xvfb xauth imagemagick openbox
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+
+      - name: Build stripped release binary (galleria-ui)
+        run: cargo build --release -p galleria-ui
+
+      - name: Run end-to-end binary verification (--verify-e2e)
+        run: ./target/release/galleria-ui --verify-e2e /tmp/galleria-e2e
+
+      - name: Run release performance benchmark (--benchmark)
+        run: ./target/release/galleria-ui --benchmark /tmp/visual-report/benchmark.json
+
+      - name: Capture live 1360x860 screenshots of all 5 rooms from running galleria-ui binary
+        run: |
+          mkdir -p /tmp/visual-report/screenshots /tmp/galleria-showcase-lib
+          export ICED_BACKEND=tiny-skia
+          for room in photos darkroom frame boards exhibit; do
+            echo "=== Capturing room: $room ==="
+            xvfb-run -a -s "-screen 0 1360x860x24" sh -c "
+              ./target/release/galleria-ui \
+                --library-dir /tmp/galleria-showcase-lib \
+                --room $room &
+              APP_PID=\$!
+              sleep 4
+              import -window root /tmp/visual-report/screenshots/${room}.png
+              kill \$APP_PID 2>/dev/null || true
+              wait \$APP_PID 2>/dev/null || true
+            "
+            ls -lh "/tmp/visual-report/screenshots/${room}.png"
+          done
+
+      - name: Package downloadable Linux release bundle
+        run: |
+          mkdir -p dist/galleria-iced-linux-x86_64
+          cp target/release/galleria-ui dist/galleria-iced-linux-x86_64/galleria-expressive
+          chmod +x dist/galleria-iced-linux-x86_64/galleria-expressive
+          cat > dist/galleria-iced-linux-x86_64/README.txt <<'EOF'
+          Galleria Expressive (Native Rust + iced 0.14 + LightCraft v0.22.0)
+          Run: ./galleria-expressive
+          Options:
+            --room <photos|darkroom|frame|boards|exhibit>
+            --library-dir <PATH>
+            --import-folder <PATH>
+            --verify-e2e <TEMP_DIR>
+            --benchmark <OUT_JSON>
+          EOF
+          tar -C dist -czf dist/galleria-iced-linux-x86_64.tar.gz galleria-iced-linux-x86_64
+          ls -lh dist/galleria-iced-linux-x86_64.tar.gz
+
+      - name: Upload Linux downloadable binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: galleria-iced-linux-x86_64
+          if-no-files-found: error
+          path: dist/galleria-iced-linux-x86_64.tar.gz
+
+      - name: Upload 5-room screenshots & performance benchmark report
+        uses: actions/upload-artifact@v4
+        with:
+          name: galleria-iced-visual-report
+          if-no-files-found: error
+          path: |
+            /tmp/visual-report/benchmark.json
+            /tmp/visual-report/screenshots/*.png
+
+  windows-iced:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout LightCraft v0.22.0 stable (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: storytold/lightcraft
+          ref: 84fad67b66816941bd8b35adf86f60ec5155413c
+          path: lightcraft
+
+      - name: Link LightCraft engine to sibling path Cargo expects (windows)
+        shell: pwsh
+        run: New-Item -ItemType SymbolicLink -Path "$env:GITHUB_WORKSPACE\..\lightcraft" -Target "$env:GITHUB_WORKSPACE\lightcraft" | Out-Null
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+
+      - name: Build stripped release binary (Windows)
+        run: cargo build --release -p galleria-ui
+
+      - name: Run end-to-end binary verification (Windows)
+        shell: pwsh
+        run: .\target\release\galleria-ui.exe --verify-e2e "$env:TEMP\galleria-e2e"
+
+      - name: Package downloadable Windows zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist\galleria-iced-windows-x86_64 | Out-Null
+          Copy-Item target\release\galleria-ui.exe dist\galleria-iced-windows-x86_64\galleria-expressive.exe
+          Compress-Archive -Path dist\galleria-iced-windows-x86_64\* -DestinationPath dist\galleria-iced-windows-x86_64.zip -Force
+
+      - name: Upload Windows downloadable binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: galleria-iced-windows-x86_64
+          if-no-files-found: error
+          path: dist/galleria-iced-windows-x86_64.zip
+
+  macos-iced:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout LightCraft v0.22.0 stable (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: storytold/lightcraft
+          ref: 84fad67b66816941bd8b35adf86f60ec5155413c
+          path: lightcraft
+
+      - name: Link LightCraft engine to sibling path Cargo expects (macos)
+        run: ln -s "$GITHUB_WORKSPACE/lightcraft" "$GITHUB_WORKSPACE/../lightcraft"
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+
+      - name: Build stripped release binary (macOS arm64)
+        run: cargo build --release -p galleria-ui
+
+      - name: Run end-to-end binary verification (macOS)
+        run: ./target/release/galleria-ui --verify-e2e /tmp/galleria-e2e
+
+      - name: Package downloadable macOS release bundle
+        run: |
+          mkdir -p dist/galleria-iced-macos-aarch64
+          cp target/release/galleria-ui dist/galleria-iced-macos-aarch64/galleria-expressive
+          chmod +x dist/galleria-iced-macos-aarch64/galleria-expressive
+          tar -C dist -czf dist/galleria-iced-macos-aarch64.tar.gz galleria-iced-macos-aarch64
+
+      - name: Upload macOS downloadable binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: galleria-iced-macos-aarch64
+          if-no-files-found: error
+          path: dist/galleria-iced-macos-aarch64.tar.gz

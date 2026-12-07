@@ -778,7 +778,7 @@ fun SettingsSheet(
                 Column {
                     Text("Galleria Expressive v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelMedium)
                     Text(
-                        text = if (NativeLightCraftBridge.isNativeAvailable) "LightCraft v0.21 Native Rust Engine" else "Galleria Portable Kotlin Engine",
+                        text = NativeLightCraftBridge.fullEngineLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = tokens.textSecondary,
                     )

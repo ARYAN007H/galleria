@@ -2,7 +2,7 @@ package com.galleria.android.engine
 
 /**
  * JNI bridge to `libgalleria_android.so` (Rust `crates/galleria-android-jni` wrapping
- * LightCraft v0.21 in `crates/galleria-core`).
+ * LightCraft v0.22.0 in `crates/galleria-core`).
  *
  * Gracefully degrades to `isNativeAvailable = false` on JVM unit tests or environments where
  * the native `.so` is not packaged, allowing pure-Kotlin fallback rendering.
@@ -16,6 +16,41 @@ object NativeLightCraftBridge {
     } catch (_: SecurityException) {
         false
     }
+
+    /** Raw version tag reported directly by `galleria-android-jni` (e.g. `lightcraft-0.22.0-android`). */
+    val engineVersionRaw: String by lazy {
+        if (!isNativeAvailable) {
+            "kotlin-fallback"
+        } else {
+            runCatching { nativeEngineVersion().trim() }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?: "lightcraft-0.22.0-android"
+        }
+    }
+
+    /** Formats a raw native engine string (e.g. `lightcraft-0.22.0-android`) as `v0.22.0`. */
+    fun formatEngineDisplayVersion(raw: String): String {
+        val cleaned = raw.trim()
+            .removePrefix("lightcraft-")
+            .removeSuffix("-android")
+            .removePrefix("v")
+        return if (cleaned.isNotBlank() && cleaned.first().isDigit()) "v$cleaned" else "v0.22.0"
+    }
+
+    val shortEngineLabel: String
+        get() = if (isNativeAvailable) {
+            "LightCraft ${formatEngineDisplayVersion(engineVersionRaw)} Rust"
+        } else {
+            "Galleria Studio Engine"
+        }
+
+    val fullEngineLabel: String
+        get() = if (isNativeAvailable) {
+            "LightCraft ${formatEngineDisplayVersion(engineVersionRaw)} Native Rust Engine"
+        } else {
+            "Galleria Portable Kotlin Engine"
+        }
 
     @JvmStatic
     external fun nativeEngineVersion(): String

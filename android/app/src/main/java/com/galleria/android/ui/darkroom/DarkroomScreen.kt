@@ -163,6 +163,7 @@ import com.galleria.android.ui.theme.GalleriaMonoFont
 import com.galleria.android.ui.theme.GalleriaTokens
 import com.galleria.android.ui.theme.LocalGalleriaTokens
 import com.galleria.android.ui.theme.studioTokensFor
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -261,11 +262,19 @@ fun DarkroomScreen(
     val snapshots = remember(photoUri) { mutableStateListOf<Pair<String, DevelopSettings>>() }
     var showHistorySheet by remember { mutableStateOf(false) }
     var newSnapshotName by remember { mutableStateOf("") }
-    var pendingDraft by remember(photoUri, savedDraftJson) {
-        mutableStateOf(
-            savedDraftJson?.takeIf { it.isNotBlank() }?.let { DevelopSettings.fromJson(it) }
-                ?.takeIf { it != initialSettings.sanitized() },
-        )
+    val draftRecovery = remember(photoUri) { DraftRecoveryController(initialSettings) }
+    var pendingDraft by remember(photoUri) { mutableStateOf<DevelopSettings?>(null) }
+    var draftSaveJob by remember(photoUri) { mutableStateOf<Job?>(null) }
+
+    LaunchedEffect(photoUri, savedDraftJson) {
+        pendingDraft = draftRecovery.onSavedDraftObserved(savedDraftJson)
+    }
+
+    DisposableEffect(photoUri) {
+        onDispose {
+            draftSaveJob?.cancel()
+            draftSaveJob = null
+        }
     }
 
     var originalBitmap by remember(photoUri) { mutableStateOf<Bitmap?>(null) }
@@ -356,7 +365,20 @@ fun DarkroomScreen(
             redoStack.clear()
         }
         settings = next
-        onSaveDraft(next)
+        when (val draftAction = draftRecovery.onEdit(next, commitToUndo)) {
+            is DraftPersistAction.SaveDebounced -> {
+                draftSaveJob?.cancel()
+                draftSaveJob = scope.launch {
+                    delay(350)
+                    onSaveDraft(draftAction.settings)
+                }
+            }
+            DraftPersistAction.Clear -> {
+                draftSaveJob?.cancel()
+                draftSaveJob = null
+                onClearDraft()
+            }
+        }
         if (!skipRender) {
             pushRender(next, draft = !commitToUndo)
         }
@@ -364,6 +386,8 @@ fun DarkroomScreen(
     }
 
     fun commitCurrent() {
+        draftSaveJob?.cancel()
+        draftSaveJob = null
         pushRender(settings, draft = false)
         onSettingsSaved(settings)
         onClearDraft()
@@ -936,17 +960,24 @@ fun DarkroomScreen(
                     )
                     TextButton(
                         onClick = {
-                            updateSettings(recovered, commitToUndo = true)
+                            val toRestore = draftRecovery.restore()
                             pendingDraft = null
-                            onClearDraft()
-                            onExportedMessage("Recovered unsaved Darkroom edits")
+                            if (toRestore != null) {
+                                updateSettings(toRestore, commitToUndo = true)
+                                onExportedMessage("Recovered unsaved Darkroom edits")
+                            } else {
+                                onClearDraft()
+                            }
                         },
                     ) {
                         Text("Restore", color = tokens.accent)
                     }
                     TextButton(
                         onClick = {
+                            draftRecovery.discard()
                             pendingDraft = null
+                            draftSaveJob?.cancel()
+                            draftSaveJob = null
                             onClearDraft()
                         },
                     ) {

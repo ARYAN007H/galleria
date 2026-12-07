@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 mod compositor;
+mod harness;
 mod icons;
 mod state;
 mod theme;
@@ -21,20 +22,60 @@ use galleria_core::Room;
 use iced::widget::{button, container, row, stack, text};
 use iced::{Alignment, Element, Length, Padding, Size, Subscription, Theme};
 
+use crate::harness::LaunchConfig;
 use crate::state::{AppState, Message};
 use crate::theme::{root_bg, toast_card, ThemeMode, FONT_UI, FONT_UI_MEDIUM};
 use crate::widgets::bottom_pill::bottom_pill;
 
+const FONT_PJS_REGULAR: &[u8] = include_bytes!("../assets/fonts/PlusJakartaSans-Regular.ttf");
+const FONT_PJS_MEDIUM: &[u8] = include_bytes!("../assets/fonts/PlusJakartaSans-Medium.ttf");
+const FONT_PJS_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/PlusJakartaSans-SemiBold.ttf");
+const FONT_PJS_BOLD: &[u8] = include_bytes!("../assets/fonts/PlusJakartaSans-Bold.ttf");
+const FONT_FRAUNCES_REGULAR: &[u8] = include_bytes!("../assets/fonts/Fraunces-Regular.ttf");
+const FONT_FRAUNCES_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Fraunces-SemiBold.ttf");
+const FONT_JBMONO_REGULAR: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf");
+const FONT_JBMONO_MEDIUM: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf");
+
 fn main() -> iced::Result {
     let _ = env_logger::try_init();
+    let cfg = LaunchConfig::from_env();
 
-    iced::application(AppState::boot, AppState::update, view_app)
-        .title(AppState::title)
-        .subscription(subscription)
-        .theme(iced_theme)
-        .default_font(FONT_UI)
-        .window_size(Size::new(1360.0, 860.0))
-        .run()
+    if let Some(ref work_dir) = cfg.verify_e2e_dir {
+        if let Err(err) = harness::run_e2e_verification(work_dir) {
+            eprintln!("E2E VERIFICATION FAILED: {err}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
+    if let Some(ref out_json) = cfg.benchmark_out {
+        if let Err(err) = harness::run_benchmark(out_json) {
+            eprintln!("BENCHMARK FAILED: {err}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
+    let boot_cfg = cfg.clone();
+    iced::application(
+        move || AppState::boot_with(boot_cfg.clone()),
+        AppState::update,
+        view_app,
+    )
+    .title(AppState::title)
+    .subscription(subscription)
+    .theme(iced_theme)
+    .font(FONT_PJS_REGULAR)
+    .font(FONT_PJS_MEDIUM)
+    .font(FONT_PJS_SEMIBOLD)
+    .font(FONT_PJS_BOLD)
+    .font(FONT_FRAUNCES_REGULAR)
+    .font(FONT_FRAUNCES_SEMIBOLD)
+    .font(FONT_JBMONO_REGULAR)
+    .font(FONT_JBMONO_MEDIUM)
+    .default_font(FONT_UI)
+    .window_size(Size::new(1360.0, 860.0))
+    .run()
 }
 
 fn iced_theme(app: &AppState) -> Theme {
