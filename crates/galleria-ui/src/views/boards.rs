@@ -65,34 +65,64 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
         };
 
         let is_assigned = assigned_idx.is_some();
-        tray_col = tray_col.push(
-            button(
-                container(thumb)
-                    .padding(3)
+        let framed_thumb = container(thumb)
+            .padding(3)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(if is_assigned {
+                    t.accent_subtle
+                } else {
+                    Color::TRANSPARENT
+                })),
+                border: Border {
+                    color: if is_assigned {
+                        t.accent
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                    width: if is_assigned { 2.0 } else { 0.0 },
+                    radius: Radius::from(14.0),
+                },
+                ..Default::default()
+            });
+
+        let tile_inner: Element<'_, Message> = if is_assigned {
+            let badge = container(
+                container(icon(icons::CHECK, 9.0, t.on_accent))
+                    .width(Length::Fixed(16.0))
+                    .height(Length::Fixed(16.0))
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center)
                     .style(move |_| container::Style {
-                        background: Some(Background::Color(if is_assigned {
-                            t.accent_subtle
-                        } else {
-                            Color::TRANSPARENT
-                        })),
+                        background: Some(Background::Color(t.accent)),
                         border: Border {
-                            color: if is_assigned {
-                                t.accent
-                            } else {
-                                Color::TRANSPARENT
-                            },
-                            width: if is_assigned { 2.0 } else { 0.0 },
-                            radius: Radius::from(14.0),
+                            color: t.bg_elevated,
+                            width: 1.5,
+                            radius: Radius::from(999.0),
                         },
                         ..Default::default()
                     }),
             )
-            .padding(0)
-            .style(|_, _| button::Style {
-                background: None,
-                ..Default::default()
-            })
-            .on_press(Message::AssignPhotoToActiveSlot(p.id)),
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::End)
+            .align_y(Alignment::Start)
+            .padding(2);
+            iced::widget::stack![framed_thumb, badge]
+                .width(Length::Fixed(58.0))
+                .height(Length::Fixed(58.0))
+                .into()
+        } else {
+            framed_thumb.into()
+        };
+
+        tray_col = tray_col.push(
+            button(tile_inner)
+                .padding(0)
+                .style(|_, _| button::Style {
+                    background: None,
+                    ..Default::default()
+                })
+                .on_press(Message::AssignPhotoToActiveSlot(p.id)),
         );
     }
 

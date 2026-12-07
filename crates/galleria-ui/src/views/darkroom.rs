@@ -61,6 +61,13 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
         format!("{zoom_pct}%")
     };
 
+    let sep = move || {
+        container(Space::new().width(1).height(16)).style(move |_| container::Style {
+            background: Some(Background::Color(t.border_default)),
+            ..Default::default()
+        })
+    };
+
     let center_bar = container(
         row![
             button(
@@ -93,6 +100,7 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
             .padding(Padding::from([6, 11]))
             .style(move |_, s| tab_btn(t, split_active, s))
             .on_press(Message::SetCompareMode(CompareMode::Split)),
+            sep(),
             button(
                 row![
                     icon(icons::ZOOM_IN, 13.0, t.text_secondary),
@@ -108,6 +116,7 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
             } else {
                 Message::ZoomReset
             }),
+            sep(),
             button(icon(icons::UNDO, 13.0, t.text_secondary))
                 .padding(Padding::from([6, 8]))
                 .style(move |_, s| ghost_btn(t, s))
