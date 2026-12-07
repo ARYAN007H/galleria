@@ -402,7 +402,7 @@ fn view_export_dialog(app: &AppState, t: PaletteTokens) -> Element<'_, Message> 
             slider(60.0..=100.0, app.export_quality as f32, |v| {
                 Message::SetExportQuality(v.round() as u8)
             })
-            .step(1.0)
+            .step(1.0_f32)
             .style(move |_, s| studio_slider(t, s)),
             text("MAX LONG EDGE").font(FONT_MONO).size(10).color(t.text_muted),
             edge_row,
@@ -440,10 +440,10 @@ fn view_chronicle_atlas(app: &AppState, t: PaletteTokens) -> Element<'_, Message
     let clusters = app.geo_clusters();
 
     let mut timeline = Column::new().spacing(6);
-    for b in buckets.iter().rev().take(8) {
+    for b in buckets.into_iter().rev().take(8) {
         timeline = timeline.push(
             row![
-                text(&b.month_key).font(FONT_MONO).size(12).color(t.text_primary),
+                text(b.month_key).font(FONT_MONO).size(12).color(t.text_primary),
                 space::horizontal(),
                 text(format!("{} photos", b.count))
                     .font(FONT_MONO)
@@ -463,7 +463,7 @@ fn view_chronicle_atlas(app: &AppState, t: PaletteTokens) -> Element<'_, Message
                 .color(t.text_muted),
         );
     } else {
-        for (cam, cnt) in gear.cameras.iter().take(6) {
+        for (cam, cnt) in gear.cameras.into_iter().take(6) {
             cams = cams.push(row![
                 text(cam).font(FONT_UI_MEDIUM).size(12),
                 space::horizontal(),

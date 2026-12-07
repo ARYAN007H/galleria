@@ -573,7 +573,7 @@ fn frame_slider<'a>(
             text(val_text).font(FONT_MONO).size(11).color(t.text_primary),
         ],
         slider(range, val, on_change)
-            .step(1.0)
+            .step(1.0_f32)
             .style(move |_, s| studio_slider(t, s)),
     ]
     .spacing(4)

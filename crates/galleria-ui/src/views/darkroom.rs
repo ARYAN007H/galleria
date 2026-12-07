@@ -270,7 +270,7 @@ fn view_stage_and_filmstrip(app: &AppState, t: PaletteTokens) -> Element<'_, Mes
                 row![
                     text("Split Balance").font(FONT_MONO).size(10).color(t.text_muted),
                     slider(0.1..=0.9, app.split_ratio, Message::SplitRatioChanged)
-                        .step(0.01)
+                        .step(0.01_f32)
                         .width(Length::Fixed(180.0))
                         .style(move |_, s| studio_slider(t, s)),
                 ]
@@ -925,7 +925,7 @@ fn view_recipes_tab(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
                 app.sliders.recipe_strength,
                 Message::RecipeStrengthChanged
             )
-            .step(1.0)
+            .step(1.0_f32)
             .style(move |_, s| studio_slider(t, s)),
         ]
         .spacing(6),
