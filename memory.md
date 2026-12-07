@@ -143,20 +143,25 @@ Saved reference screenshots in `/public/assets/aistudio/`:
 5. Updated CI workflows (`core-rust-ci.yml`, `android.yml`, `build.yml`, `release.yml`) LightCraft pin to `84fad67b66816941bd8b35adf86f60ec5155413c` (`v0.22.0`).
 6. Passed all 6 integration tests (`core_integration.rs`) with 0 warnings in 0.04s on GitHub Actions.
 
-### Phase 2: Native Rust + `iced 0.14` Desktop UI (`crates/galleria-ui`) (#71) — **NEXT**
-1. Scaffold `crates/galleria-ui` (`iced 0.14`, `iced_anim 0.3.1`, `animate 0.8.0`, `rfd`) as a workspace member.
-2. Build M3 Expressive design system (`theme.rs`: warm ivory light & obsidian dark tonal tokens, typography, elevation, rounded pills, spring animations, floating bottom navigation dock).
-3. Implement all 5 rooms with exact 1:1 visual parity to the reference screenshots:
-   - **Photos** (2-col archival grid + virtualized lazy grid, search, library switcher, `⌘K` command palette, filters, settings modal, Chronicle Atlas modal)
-   - **Darkroom** (live GPU preview via `InProcessFrame`, RGB+Luminance histogram canvas, 6 tool tabs, all develop sliders, before/after split, filmstrip, undo/redo, export dialog)
-   - **Frame Atelier** (left tray, live framed print compositor, 8 archival frame templates, aspect ratios, paper stocks, EXIF/Watermark/Preset tabs, JPG/PNG export)
-   - **Boards** (left tray with checkmarks, 7 storyboard layouts, slot drag/pan/zoom/swap, editorial colophon, PNG export)
-   - **Exhibit** (Daylight/Warm Spot/Obsidian ambient lighting, museum placard, Auto Walk timer, keyboard & arrow navigation, pagination dots)
-4. OS integration & dialogs (pure Rust via `rfd`, LAN sync HTTP server binary adapter, settings persistence).
+### Phase 2: Native Rust + `iced 0.14` Desktop UI (`crates/galleria-ui`) (#71) — **BUILT & COMPILING GREEN ON CI**
+Implemented in `crates/galleria-ui` (~8,202 LOC, `iced 0.14`, `iced_anim 0.3.1`, `animate 0.8.0`, `rfd 0.15`) and wired into the root Cargo workspace + `.github/workflows/core-rust-ci.yml`:
+- `src/main.rs` (222 LOC): iced 0.14 application entrypoint, keyboard shortcuts, window subscriptions, animation tick loop.
+- `src/state.rs` (2,110 LOC): full Elm/TEA state & message reducer wired directly to `galleria-core` (`GalleriaCore`, op-log catalog, undo/redo, async folder import, develop rendering, framing, boards, exhibit auto-walk, SQLite migration trigger, modals, `⌘K` palette).
+- `src/theme.rs` (675 LOC): M3 Expressive design system (warm ivory light & obsidian dark tonal palettes, elevation shadows, pill/card/slider styles).
+- `src/compositor.rs` (646 LOC): archival Frame Atelier print compositor & Boards multi-slot PNG/JPG export compositor.
+- `src/icons.rs` (63 LOC): vector icon set.
+- `src/views/photos.rs` (877 LOC): Room 1 (2-col archival grid, search, library bar, filter bar, Edit/Frame pills, Chronicle Atlas hook).
+- `src/views/darkroom.rs` (1,251 LOC): Room 2 (obsidian studio, top bar Original/Split/Fit/Undo/Redo + Frame/Save/Export, live preview, filmstrip, 6 tool tabs, Light & Color sliders, Copy/Paste/Sync/Reset bar).
+- `src/views/frame.rs` (605 LOC): Room 3 (left photo strip, archival framed preview, 4-tab inspector Frames/EXIF/Watermark/Presets, 8 frame templates, aspect ratios, paper stock chips, sliders).
+- `src/views/boards.rs` (546 LOC): Room 4 (left tray with checkmarks, mat colophon canvas, 7 storyboard layout templates, Slot Framing Swap/Reset/Zoom, Editorial Colophon inputs).
+- `src/views/exhibit.rs` (355 LOC): Room 5 (Daylight/Warm Spot/Obsidian moods, Auto Walk, framed print + museum wall placard, arrows, pagination dots).
+- `src/views/modals.rs` (575 LOC): `⌘K` command palette, Settings, Chronicle Atlas, Export dialog, Library/Migration flows.
+- `src/widgets/bottom_pill.rs` (83 LOC) & `src/widgets/histogram.rs` (182 LOC): centered floating bottom room pill dock & live RGB+Luminance histogram canvas widget.
 
-### Phase 3: Parity Verification & Legacy Tauri/Svelte Retirement
-1. Side-by-side visual & performance benchmarks vs Tauri build (cold start, idle RSS, 120Hz slider drag latency, 5k-photo scroll).
-2. Remove `src/`, `src-tauri/`, `tauriMock.ts`, `browserEngine.ts` once parity is verified.
+### Phase 3: Visual Polish, Release Binaries & Legacy Tauri/Svelte Retirement — **NEXT**
+1. Build & test native desktop release binaries (Linux/Windows/macOS via GitHub Actions) and run side-by-side visual & performance audit against the 5 reference screenshots + Tauri build.
+2. Add any remaining polish/parity fixes (custom WGSL shaders, LAN sync HTTP server binary integration in `galleria-ui`, smooth `iced_anim` transitions, virtualized 5k+ photo grid performance).
+3. Remove `src/`, `src-tauri/`, `tauriMock.ts`, `browserEngine.ts` once parity is confirmed by user.
 
 ---
 
@@ -170,12 +175,11 @@ Saved reference screenshots in `/public/assets/aistudio/`:
     - `lightcraft_preview::Hasher128` exposes `str(...)` and `u64(...)` (no `u32(...)`).
   - Confirmed `iced 0.14.0` (`wgpu ^27`), `iced_anim 0.3.1`, `animate 0.8.0` on crates.io; LightCraft `v0.22.0` uses `wgpu 30.0.2`.
   - **Phase 1 CI Verified Green** on branch `testing-rustgui-and-lightcraft-core` @ commit `cb9dc6e178d4ad2117a5f85f5e479350bd62c54f`:
-    - `Galleria Core Rust CI` (Run `47852067180`, Job `146743070249`): **PASS** — zero UI crate dependencies verified (`cargo tree`), workspace check & `--no-default-features` check passed with 0 warnings, all 6 integration tests passed in `0.04s`:
-      - `engine_v022_develop_render_export_and_xmp_roundtrip`
-      - `oplog_catalog_lock_import_cancel_undo_redo_and_replay`
-      - `sqlite_v027_migration_is_lossless_readonly_and_idempotent`
-      - `preview_cache_is_disposable_and_rebuilds_cleanly`
-      - `lan_sync_lww_translates_peer_bundle_into_linear_op_batch`
-      - `domain_models_board_layouts_and_atomic_persistence`
+    - `Galleria Core Rust CI` (Run `47852067180`, Job `146743070249`): **PASS** — zero UI crate dependencies verified (`cargo tree`), workspace check & `--no-default-features` check passed with 0 warnings, all 6 integration tests passed in `0.04s`.
     - `Android Build & Test` (Run `47852067122`, Job `146743070502`): **PASS** — `galleria-core` check, `libgalleria_android.so` (`aarch64-linux-android` release), Android Kotlin unit tests (`BUILD SUCCESSFUL`), and Debug APK (`BUILD SUCCESSFUL`).
+  - **Phase 2 (`crates/galleria-ui` on `iced 0.14`) Built & Verified Green** on `testing-rustgui-and-lightcraft-core`:
+    - Commit `e7b1826c` (`feat(ui): native Rust + iced 0.14 desktop studio with 1:1 5-room parity (#71)`) & commit `3dafed64` (`fix(ui): fix ChronicleAtlas owned iteration and explicit f32 slider steps`).
+    - `Galleria Core Rust CI` (Run `47864081539`, Job `146785602749` @ `3dafed64`): **PASS** — checked entire workspace (`galleria-core` + `galleria-android-jni` + `galleria-ui`), verified zero UI crate leaks into `galleria-core`, checked `--no-default-features`, ran full workspace test suite.
+    - `Android Build & Test` (Run `47862829676` @ `e7b1826c`): **PASS** — Android remains 100% intact.
+
 
