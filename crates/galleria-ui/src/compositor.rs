@@ -33,10 +33,10 @@ pub fn builtin_film_recipes() -> Vec<FilmRecipePreset> {
             stock_code: "K400",
             swatch: [0xd9a87e, 0x8e6c56, 0x3d332c],
             settings: serde_json::json!({
-                "wb": { "temp": 6950.0, "tint": 6.0 },
+                "wb": { "mode": "custom", "temp": 6950.0, "tint": 6.0 },
                 "light": { "exposure": 0.15, "contrast": 8.0, "highlights": -18.0, "shadows": 22.0, "blacks": 8.0 },
                 "color": { "vibrance": 14.0, "saturation": -4.0 },
-                "effects": { "grain_amount": 18.0, "grain_size": 22.0, "grain_roughness": 48.0 }
+                "grain": { "amount": 18.0, "size": 22.0, "roughness": 48.0 }
             }),
         },
         FilmRecipePreset {
@@ -46,10 +46,11 @@ pub fn builtin_film_recipes() -> Vec<FilmRecipePreset> {
             stock_code: "CCHR",
             swatch: [0x698791, 0xb59d82, 0x262b30],
             settings: serde_json::json!({
-                "wb": { "temp": 6250.0, "tint": -4.0 },
+                "wb": { "mode": "custom", "temp": 6250.0, "tint": -4.0 },
                 "light": { "contrast": 22.0, "highlights": -20.0, "shadows": -10.0, "blacks": -8.0 },
-                "color": { "clarity": 10.0, "vibrance": -10.0, "saturation": -16.0 },
-                "effects": { "grain_amount": 14.0, "grain_size": 20.0 }
+                "color": { "vibrance": -10.0, "saturation": -16.0 },
+                "effects": { "clarity": 10.0 },
+                "grain": { "amount": 14.0, "size": 20.0 }
             }),
         },
         FilmRecipePreset {
@@ -59,10 +60,12 @@ pub fn builtin_film_recipes() -> Vec<FilmRecipePreset> {
             stock_code: "800T",
             swatch: [0x3c99a8, 0xe06944, 0x161b26],
             settings: serde_json::json!({
-                "wb": { "temp": 5150.0, "tint": -6.0 },
+                "wb": { "mode": "custom", "temp": 5150.0, "tint": -6.0 },
                 "light": { "contrast": 24.0, "highlights": -12.0, "shadows": 14.0 },
-                "color": { "dehaze": 8.0, "vibrance": 20.0 },
-                "effects": { "vignette_amount": -18.0, "grain_amount": 24.0, "grain_size": 28.0 }
+                "color": { "vibrance": 20.0 },
+                "effects": { "dehaze": 8.0 },
+                "vignette": { "amount": -18.0 },
+                "grain": { "amount": 24.0, "size": 28.0 }
             }),
         },
         FilmRecipePreset {
@@ -72,10 +75,11 @@ pub fn builtin_film_recipes() -> Vec<FilmRecipePreset> {
             stock_code: "KR64",
             swatch: [0xb84333, 0xd4a146, 0x212936],
             settings: serde_json::json!({
-                "wb": { "temp": 6750.0, "tint": 0.0 },
+                "wb": { "mode": "custom", "temp": 6750.0, "tint": 0.0 },
                 "light": { "contrast": 28.0, "highlights": -10.0, "shadows": -14.0, "whites": 10.0, "blacks": -12.0 },
-                "color": { "clarity": 14.0, "vibrance": 18.0, "saturation": 8.0 },
-                "effects": { "grain_amount": 12.0, "grain_size": 16.0 }
+                "color": { "vibrance": 18.0, "saturation": 8.0 },
+                "effects": { "clarity": 14.0 },
+                "grain": { "amount": 12.0, "size": 16.0 }
             }),
         },
         FilmRecipePreset {
@@ -85,10 +89,11 @@ pub fn builtin_film_recipes() -> Vec<FilmRecipePreset> {
             stock_code: "E100",
             swatch: [0x3b74b8, 0xd97a54, 0x1b2838],
             settings: serde_json::json!({
-                "wb": { "temp": 5900.0, "tint": 4.0 },
+                "wb": { "mode": "custom", "temp": 5900.0, "tint": 4.0 },
                 "light": { "contrast": 18.0, "highlights": -8.0, "shadows": 8.0 },
-                "color": { "vibrance": 26.0, "saturation": 10.0, "clarity": 12.0 },
-                "effects": { "grain_amount": 10.0, "grain_size": 15.0 }
+                "color": { "vibrance": 26.0, "saturation": 10.0 },
+                "effects": { "clarity": 12.0 },
+                "grain": { "amount": 10.0, "size": 15.0 }
             }),
         },
         FilmRecipePreset {
@@ -98,10 +103,12 @@ pub fn builtin_film_recipes() -> Vec<FilmRecipePreset> {
             stock_code: "SX70",
             swatch: [0xc7b589, 0x75917a, 0x35312c],
             settings: serde_json::json!({
-                "wb": { "temp": 7200.0, "tint": -10.0 },
+                "wb": { "mode": "custom", "temp": 7200.0, "tint": -10.0 },
                 "light": { "contrast": -12.0, "highlights": -16.0, "shadows": 24.0, "blacks": 26.0 },
-                "color": { "saturation": -18.0, "dehaze": -10.0 },
-                "effects": { "vignette_amount": -22.0, "grain_amount": 22.0, "grain_size": 32.0 }
+                "color": { "saturation": -18.0 },
+                "effects": { "dehaze": -10.0 },
+                "vignette": { "amount": -22.0 },
+                "grain": { "amount": 22.0, "size": 32.0 }
             }),
         },
         FilmRecipePreset {
@@ -111,9 +118,10 @@ pub fn builtin_film_recipes() -> Vec<FilmRecipePreset> {
             stock_code: "HP5+",
             swatch: [0xd6d6d6, 0x7a7a7a, 0x1e1e1e],
             settings: serde_json::json!({
+                "treatment": "bw",
                 "light": { "contrast": 22.0, "highlights": -14.0, "shadows": 12.0, "blacks": -8.0 },
-                "color": { "saturation": -100.0, "clarity": 14.0 },
-                "effects": { "grain_amount": 28.0, "grain_size": 28.0, "grain_roughness": 60.0 }
+                "effects": { "clarity": 14.0 },
+                "grain": { "amount": 28.0, "size": 28.0, "roughness": 60.0 }
             }),
         },
         FilmRecipePreset {
@@ -123,9 +131,11 @@ pub fn builtin_film_recipes() -> Vec<FilmRecipePreset> {
             stock_code: "M11M",
             swatch: [0xf0f0f0, 0x585858, 0x0d0d0d],
             settings: serde_json::json!({
+                "treatment": "bw",
                 "light": { "contrast": 38.0, "highlights": -8.0, "shadows": -14.0, "whites": 16.0, "blacks": -22.0 },
-                "color": { "saturation": -100.0, "clarity": 26.0, "texture": 18.0 },
-                "effects": { "vignette_amount": -14.0, "grain_amount": 10.0, "grain_size": 16.0 }
+                "effects": { "clarity": 26.0, "texture": 18.0 },
+                "vignette": { "amount": -14.0 },
+                "grain": { "amount": 10.0, "size": 16.0 }
             }),
         },
         FilmRecipePreset {
@@ -135,9 +145,9 @@ pub fn builtin_film_recipes() -> Vec<FilmRecipePreset> {
             stock_code: "AG-1",
             swatch: [0xdfd9ce, 0x80796e, 0x24211d],
             settings: serde_json::json!({
+                "treatment": "bw",
                 "light": { "contrast": 16.0, "highlights": -18.0, "shadows": 18.0, "blacks": 6.0 },
-                "color": { "saturation": -100.0 },
-                "effects": { "grain_amount": 16.0, "grain_size": 22.0 }
+                "grain": { "amount": 16.0, "size": 22.0 }
             }),
         },
         FilmRecipePreset {
@@ -147,9 +157,10 @@ pub fn builtin_film_recipes() -> Vec<FilmRecipePreset> {
             stock_code: "NRD",
             swatch: [0xb7c2c7, 0x6c7a82, 0x262d33],
             settings: serde_json::json!({
-                "wb": { "temp": 5850.0, "tint": -4.0 },
+                "wb": { "mode": "custom", "temp": 5850.0, "tint": -4.0 },
                 "light": { "contrast": -8.0, "highlights": -24.0, "shadows": 20.0, "blacks": 18.0 },
-                "color": { "saturation": -22.0, "vibrance": 8.0, "clarity": 8.0 }
+                "color": { "saturation": -22.0, "vibrance": 8.0 },
+                "effects": { "clarity": 8.0 }
             }),
         },
         FilmRecipePreset {
@@ -159,10 +170,10 @@ pub fn builtin_film_recipes() -> Vec<FilmRecipePreset> {
             stock_code: "GLD",
             swatch: [0xe0b06d, 0x9e7045, 0x2c2017],
             settings: serde_json::json!({
-                "wb": { "temp": 7600.0, "tint": 8.0 },
+                "wb": { "mode": "custom", "temp": 7600.0, "tint": 8.0 },
                 "light": { "exposure": 0.15, "contrast": 14.0, "highlights": -16.0, "shadows": 16.0 },
                 "color": { "vibrance": 18.0 },
-                "effects": { "vignette_amount": -12.0 }
+                "vignette": { "amount": -12.0 }
             }),
         },
         FilmRecipePreset {
@@ -172,10 +183,11 @@ pub fn builtin_film_recipes() -> Vec<FilmRecipePreset> {
             stock_code: "TYO",
             swatch: [0x489fb5, 0xd9534f, 0x121721],
             settings: serde_json::json!({
-                "wb": { "temp": 5400.0, "tint": 6.0 },
+                "wb": { "mode": "custom", "temp": 5400.0, "tint": 6.0 },
                 "light": { "exposure": -0.1, "contrast": 30.0, "highlights": -20.0, "shadows": 18.0 },
-                "color": { "clarity": 18.0, "dehaze": 14.0, "vibrance": 24.0 },
-                "effects": { "vignette_amount": -20.0 }
+                "color": { "vibrance": 24.0 },
+                "effects": { "clarity": 18.0, "dehaze": 14.0 },
+                "vignette": { "amount": -20.0 }
             }),
         },
     ]
@@ -823,233 +835,450 @@ fn compose_board_internal(
         }
     }
 
+    // Editorial Zine Spread realistic center magazine spine fold shadow
+    if config.template == galleria_core::StoryboardTemplateId::ZineSpread {
+        let mid = (canvas_w / 2) as i32;
+        let half_w = ((canvas_w as f32 * 0.032).round() as i32).max(12);
+        for dx in -half_w..=half_w {
+            let x = mid + dx;
+            if x < 0 || x >= canvas_w as i32 {
+                continue;
+            }
+            let dist = (dx.abs() as f32 / half_w as f32).clamp(0.0, 1.0);
+            let alpha = ((1.0 - dist).powf(2.4) * 34.0) as u8;
+            if alpha > 0 {
+                for y in 0..canvas_h as i32 {
+                    out.set_pixel(x, y, [0, 0, 0, alpha]);
+                }
+            }
+        }
+    }
+
     out
 }
 
-/// Generates 6 crisp, high-detail exhibition plates (`1440 × 960`) into `dest_dir`
-/// so first-time users immediately see rich photographic tone, horizons, reflections, and light.
+// ── Print Lab Soft Proofing, Out-of-Gamut & Physical Print Sizing (1:1 softProof.ts) ──
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SoftProofProfileId {
+    #[default]
+    Off,
+    MatteRag,
+    GlossyBaryta,
+    CmykCoated,
+    Newsprint,
+}
+
+impl SoftProofProfileId {
+    pub const ALL: [Self; 5] = [
+        Self::Off,
+        Self::MatteRag,
+        Self::GlossyBaryta,
+        Self::CmykCoated,
+        Self::Newsprint,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Off => "Soft Proof Off",
+            Self::MatteRag => "Hahnemühle Cotton Rag 308g",
+            Self::GlossyBaryta => "Ilford Gold Fibre Baryta",
+            Self::CmykCoated => "FOGRA39 CMYK Coated Press",
+            Self::Newsprint => "Uncoated Zine Newsprint",
+        }
+    }
+
+    pub fn short_name(self) -> &'static str {
+        match self {
+            Self::Off => "None",
+            Self::MatteRag => "Matte Rag",
+            Self::GlossyBaryta => "Baryta",
+            Self::CmykCoated => "CMYK Press",
+            Self::Newsprint => "Newsprint",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Off => "Native display rendering without paper simulation",
+            Self::MatteRag => "Warm archival matte cotton paper with soft lifted blacks",
+            Self::GlossyBaryta => "Deep silver-halide D-max blacks with neutral crisp whites",
+            Self::CmykCoated => "Offset magazine/monograph CMYK gamut compression",
+            Self::Newsprint => "Warm grey-cream uncoated stock with high dot-gain lift",
+        }
+    }
+
+    pub fn params(self) -> ([f32; 3], f32, f32, f32) {
+        match self {
+            Self::Off => ([1.0, 1.0, 1.0], 0.0, 1.0, 1.0),
+            Self::MatteRag => ([0.975, 0.962, 0.938], 0.055, 0.78, 0.92),
+            Self::GlossyBaryta => ([0.992, 0.990, 0.985], 0.018, 0.90, 0.98),
+            Self::CmykCoated => ([0.985, 0.982, 0.968], 0.032, 0.72, 0.95),
+            Self::Newsprint => ([0.925, 0.905, 0.860], 0.110, 0.62, 0.84),
+        }
+    }
+}
+
+pub fn apply_soft_proof_rgba(
+    rgba: &mut [u8],
+    profile: SoftProofProfileId,
+    highlight_gamut_warning: bool,
+) -> f32 {
+    if profile == SoftProofProfileId::Off {
+        return 0.0;
+    }
+    let (paper_white, black_lift, gamut_limit, contrast_scale) = profile.params();
+    let total_pixels = (rgba.len() / 4).max(1);
+    let mut oog = 0usize;
+
+    for px in rgba.chunks_exact_mut(4) {
+        if px[3] == 0 {
+            continue;
+        }
+        let r = px[0] as f32 / 255.0;
+        let g = px[1] as f32 / 255.0;
+        let b = px[2] as f32 / 255.0;
+        let max_c = r.max(g).max(b);
+        let min_c = r.min(g).min(b);
+        let chroma = max_c - min_c;
+        let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        let cyan_bias = if g > 0.65 && b > 0.65 && r < 0.25 { 0.12 } else { 0.0 };
+        let is_oog = chroma + cyan_bias > gamut_limit;
+        if is_oog {
+            oog += 1;
+        }
+        if is_oog && highlight_gamut_warning {
+            px[0] = ((r * 0.35 + 0.94 * 0.65) * 255.0).round() as u8;
+            px[1] = ((g * 0.35 + 0.16 * 0.65) * 255.0).round() as u8;
+            px[2] = ((b * 0.35 + 0.45 * 0.65) * 255.0).round() as u8;
+            continue;
+        }
+        let sat_factor = if chroma > gamut_limit {
+            gamut_limit / chroma.max(1e-5)
+        } else {
+            1.0
+        };
+        let pr = lum + (r - lum) * sat_factor;
+        let pg = lum + (g - lum) * sat_factor;
+        let pb = lum + (b - lum) * sat_factor;
+        let tone = |v: f32, w: f32| {
+            let c = (0.5 + (v - 0.5) * contrast_scale).clamp(0.0, 1.0);
+            let lifted = black_lift + c * (1.0 - black_lift);
+            (lifted * w).clamp(0.0, 1.0)
+        };
+        px[0] = (tone(pr, paper_white[0]) * 255.0).round() as u8;
+        px[1] = (tone(pg, paper_white[1]) * 255.0).round() as u8;
+        px[2] = (tone(pb, paper_white[2]) * 255.0).round() as u8;
+    }
+    (oog as f32 / total_pixels as f32) * 100.0
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PrintSizeId {
+    #[default]
+    Original,
+    In4x6,
+    In5x7,
+    In8x10,
+    In11x14,
+    In16x20,
+    IsoA4,
+    IsoA3,
+}
+
+impl PrintSizeId {
+    pub const ALL: [Self; 8] = [
+        Self::Original,
+        Self::In4x6,
+        Self::In5x7,
+        Self::In8x10,
+        Self::In11x14,
+        Self::In16x20,
+        Self::IsoA4,
+        Self::IsoA3,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Original => "Native Aspect",
+            Self::In4x6 => "4×6\"",
+            Self::In5x7 => "5×7\"",
+            Self::In8x10 => "8×10\"",
+            Self::In11x14 => "11×14\"",
+            Self::In16x20 => "16×20\"",
+            Self::IsoA4 => "ISO A4",
+            Self::IsoA3 => "ISO A3",
+        }
+    }
+
+    pub fn metric(self) -> &'static str {
+        match self {
+            Self::Original => "Source Ratio",
+            Self::In4x6 => "10×15 cm",
+            Self::In5x7 => "13×18 cm",
+            Self::In8x10 => "20×25 cm",
+            Self::In11x14 => "28×36 cm",
+            Self::In16x20 => "40×50 cm",
+            Self::IsoA4 => "210×297 mm",
+            Self::IsoA3 => "297×420 mm",
+        }
+    }
+
+    pub fn inches(self) -> (f32, f32) {
+        match self {
+            Self::Original => (0.0, 0.0),
+            Self::In4x6 => (4.0, 6.0),
+            Self::In5x7 => (5.0, 7.0),
+            Self::In8x10 => (8.0, 10.0),
+            Self::In11x14 => (11.0, 14.0),
+            Self::In16x20 => (16.0, 20.0),
+            Self::IsoA4 => (8.27, 11.69),
+            Self::IsoA3 => (11.69, 16.54),
+        }
+    }
+}
+
+pub fn compute_print_layout(
+    size: PrintSizeId,
+    src_w: u32,
+    src_h: u32,
+    include_bleed: bool,
+) -> (u32, u32, u32, &'static str) {
+    let dpi = 300.0f32;
+    let sw = src_w.max(1);
+    let sh = src_h.max(1);
+    let bleed = if include_bleed { 38u32 } else { 0 };
+    if size == PrintSizeId::Original {
+        return (sw + bleed * 2, sh + bleed * 2, 300, "Archival 300+");
+    }
+    let (a, b) = size.inches();
+    let landscape = sw >= sh;
+    let (w_in, h_in) = if landscape { (a.max(b), a.min(b)) } else { (a.min(b), a.max(b)) };
+    let tw = (w_in * dpi).round() as u32 + bleed * 2;
+    let th = (h_in * dpi).round() as u32 + bleed * 2;
+    let eff = ((sw as f32 / w_in).min(sh as f32 / h_in)).round() as u32;
+    let verdict = if eff >= 280 {
+        "Archival 300+"
+    } else if eff >= 180 {
+        "Gallery 200+"
+    } else {
+        "Draft <200"
+    };
+    (tw, th, eff, verdict)
+}
+
+// ── Built-in 3D Cinema LUTs ──
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LutPresetId {
+    #[default]
+    None,
+    Kodak2383,
+    Fuji3513,
+    NocturneCobalt,
+    SilverGelatin,
+}
+
+impl LutPresetId {
+    pub const ALL: [Self; 5] = [
+        Self::None,
+        Self::Kodak2383,
+        Self::Fuji3513,
+        Self::NocturneCobalt,
+        Self::SilverGelatin,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Kodak2383 => "Kodak 2383 Print",
+            Self::Fuji3513 => "Fuji 3513 Eterna",
+            Self::NocturneCobalt => "Nocturne Cobalt",
+            Self::SilverGelatin => "Silver Gelatin Fiber",
+        }
+    }
+}
+
+pub fn apply_builtin_lut_rgba(rgba: &mut [u8], lut: LutPresetId) {
+    if lut == LutPresetId::None {
+        return;
+    }
+    for px in rgba.chunks_exact_mut(4) {
+        if px[3] == 0 {
+            continue;
+        }
+        let r = px[0] as f32 / 255.0;
+        let g = px[1] as f32 / 255.0;
+        let b = px[2] as f32 / 255.0;
+        let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        let (nr, ng, nb) = match lut {
+            LutPresetId::None => (r, g, b),
+            LutPresetId::Kodak2383 => {
+                // Warm cinema highlights, teal-cyan shadows, film S-curve
+                let s = |v: f32| (v * v * (3.0 - 2.0 * v)).clamp(0.0, 1.0);
+                let cr = s(r) * 1.05 + lum * 0.03;
+                let cg = s(g) * 0.99 + (1.0 - lum) * 0.03;
+                let cb = s(b) * 0.92 + (1.0 - lum) * 0.07;
+                (cr, cg, cb)
+            }
+            LutPresetId::Fuji3513 => {
+                // Soft emerald shadows, creamy skin highlights
+                let cr = r * 0.98 + lum * 0.04;
+                let cg = g * 1.02 + (1.0 - lum) * 0.035;
+                let cb = b * 0.96 + (1.0 - lum) * 0.02;
+                (cr, cg, cb)
+            }
+            LutPresetId::NocturneCobalt => {
+                // Deep cobalt shadows + amber highlights
+                let hi = lum.powf(2.0);
+                let sh = (1.0 - lum).powf(2.0);
+                let cr = r * 0.92 + hi * 0.14 - sh * 0.04;
+                let cg = g * 0.96 + hi * 0.05;
+                let cb = b * 1.06 + sh * 0.15 - hi * 0.06;
+                (cr, cg, cb)
+            }
+            LutPresetId::SilverGelatin => {
+                // Selenium-toned silver halide monochrome
+                let m = (lum * lum * (3.0 - 2.0 * lum)).clamp(0.0, 1.0);
+                (m * 1.01, m * 0.98, m * 0.94)
+            }
+        };
+        px[0] = (nr.clamp(0.0, 1.0) * 255.0).round() as u8;
+        px[1] = (ng.clamp(0.0, 1.0) * 255.0).round() as u8;
+        px[2] = (nb.clamp(0.0, 1.0) * 255.0).round() as u8;
+    }
+}
+
+/// Fast Sobel edge detector for DetailView Focus Peaking (amber highlight overlay matching 03:52).
+pub fn apply_focus_peaking_rgba(src: &RgbaBuffer) -> RgbaBuffer {
+    let w = src.width as usize;
+    let h = src.height as usize;
+    let mut out = src.clone();
+    if w < 3 || h < 3 {
+        return out;
+    }
+    let luma = |x: usize, y: usize| -> f32 {
+        let i = (y * w + x) * 4;
+        0.299 * src.bytes[i] as f32 + 0.587 * src.bytes[i + 1] as f32 + 0.114 * src.bytes[i + 2] as f32
+    };
+    for y in 1..(h - 1) {
+        for x in 1..(w - 1) {
+            let gx = -luma(x - 1, y - 1) - 2.0 * luma(x - 1, y) - luma(x - 1, y + 1)
+                + luma(x + 1, y - 1)
+                + 2.0 * luma(x + 1, y)
+                + luma(x + 1, y + 1);
+            let gy = -luma(x - 1, y - 1) - 2.0 * luma(x, y - 1) - luma(x + 1, y - 1)
+                + luma(x - 1, y + 1)
+                + 2.0 * luma(x, y + 1)
+                + luma(x + 1, y + 1);
+            let mag = (gx * gx + gy * gy).sqrt();
+            if mag > 96.0 {
+                let i = (y * w + x) * 4;
+                out.bytes[i] = 245;
+                out.bytes[i + 1] = 178;
+                out.bytes[i + 2] = 28;
+            }
+        }
+    }
+    out
+}
+
+/// Splices Before (left) and After (right) RGBA frames cleanly at normalized `split_x`.
+pub fn compose_split_preview(orig: &RgbaBuffer, dev: &RgbaBuffer, split_x: f32) -> RgbaBuffer {
+    if orig.width != dev.width || orig.height != dev.height {
+        return dev.clone();
+    }
+    let w = dev.width as usize;
+    let h = dev.height as usize;
+    let cut = ((split_x.clamp(0.05, 0.95) * w as f32).round() as usize).min(w);
+    let mut bytes = dev.bytes.clone();
+    for y in 0..h {
+        let row_start = y * w * 4;
+        let cut_bytes = cut * 4;
+        bytes[row_start..row_start + cut_bytes]
+            .copy_from_slice(&orig.bytes[row_start..row_start + cut_bytes]);
+    }
+    RgbaBuffer {
+        width: dev.width,
+        height: dev.height,
+        bytes,
+    }
+}
+
+/// Samples dominant chroma-weighted midtone RGB from a photograph (exact port of `ambientColor.ts`).
+pub fn sample_dominant_rgb(buf: &RgbaBuffer) -> [u8; 3] {
+    if buf.width == 0 || buf.height == 0 {
+        return [120, 125, 138];
+    }
+    let step_x = (buf.width / 24).max(1);
+    let step_y = (buf.height / 24).max(1);
+    let mut r_sum = 0.0f32;
+    let mut g_sum = 0.0f32;
+    let mut b_sum = 0.0f32;
+    let mut w_sum = 0.0f32;
+    let mut y = 0;
+    while y < buf.height {
+        let mut x = 0;
+        while x < buf.width {
+            let idx = ((y * buf.width + x) * 4) as usize;
+            let r = buf.bytes[idx] as f32;
+            let g = buf.bytes[idx + 1] as f32;
+            let b = buf.bytes[idx + 2] as f32;
+            let max_c = r.max(g).max(b);
+            let min_c = r.min(g).min(b);
+            let chroma = (max_c - min_c) / 255.0;
+            let lum = (r + g + b) / 765.0;
+            let lum_w = if lum > 0.12 && lum < 0.90 { 1.0 } else { 0.25 };
+            let w = (0.35 + chroma * 2.2) * lum_w;
+            r_sum += r * w;
+            g_sum += g * w;
+            b_sum += b * w;
+            w_sum += w;
+            x += step_x;
+        }
+        y += step_y;
+    }
+    if w_sum <= 0.0 {
+        return [120, 125, 138];
+    }
+    [
+        (r_sum / w_sum).clamp(0.0, 255.0) as u8,
+        (g_sum / w_sum).clamp(0.0, 255.0) as u8,
+        (b_sum / w_sum).clamp(0.0, 255.0) as u8,
+    ]
+}
+
+// ── Real Bundled Exhibition Photography Samples ──
+
+const SAMPLE_01: &[u8] = include_bytes!("../assets/samples/01-dolomites-dawn.jpg");
+const SAMPLE_02: &[u8] = include_bytes!("../assets/samples/02-amalfi-coast.jpg");
+const SAMPLE_03: &[u8] = include_bytes!("../assets/samples/03-kyoto-rain.jpg");
+const SAMPLE_04: &[u8] = include_bytes!("../assets/samples/04-brutalist-light.jpg");
+const SAMPLE_05: &[u8] = include_bytes!("../assets/samples/05-botanical-shadow.jpg");
+const SAMPLE_06: &[u8] = include_bytes!("../assets/samples/06-window-portrait.jpg");
+
+/// Writes 6 real high-resolution bundled exhibition photographs into `dest_dir`
+/// so first-time users immediately see gallery-grade photography across all 5 rooms.
 pub fn generate_sample_plates(dest_dir: &Path) -> Result<usize, String> {
     std::fs::create_dir_all(dest_dir).map_err(|e| format!("Failed creating sample folder: {e}"))?;
 
-    let w = 1440u32;
-    let h = 960u32;
-    let wf = w as f32;
-    let hf = h as f32;
-
-    let names: &[(&str, u8)] = &[
-        ("liquid-ribbons.png", 0),
-        ("lofoten-sundown.png", 1),
-        ("marina-bay-twilight.png", 2),
-        ("alpine-monastery.png", 3),
-        ("kyoto-autumn-ridge.png", 4),
-        ("nordic-fjord-mist.png", 5),
+    let plates: &[(&str, &[u8])] = &[
+        ("01-dolomites-dawn.jpg", SAMPLE_01),
+        ("02-amalfi-coast.jpg", SAMPLE_02),
+        ("03-kyoto-rain.jpg", SAMPLE_03),
+        ("04-brutalist-light.jpg", SAMPLE_04),
+        ("05-botanical-shadow.jpg", SAMPLE_05),
+        ("06-window-portrait.jpg", SAMPLE_06),
     ];
 
     let mut created = 0usize;
-    for &(name, pattern) in names {
+    for &(name, bytes) in plates {
         let path = dest_dir.join(name);
-        if path.exists() {
-            continue;
+        if !path.exists() {
+            std::fs::write(&path, bytes)
+                .map_err(|e| format!("Failed writing sample plate {name}: {e}"))?;
+            created += 1;
         }
-        let mut buf = RgbaBuffer::filled(w, h, [0, 0, 0, 255]);
-
-        for y in 0..h {
-            let fy = y as f32 / hf;
-            for x in 0..w {
-                let fx = x as f32 / wf;
-                let (r, g, b) = match pattern {
-                    // 0: Liquid metallic copper & teal ribbons on deep obsidian with golden sparks
-                    0 => {
-                        let dx = (fx - 0.5) * 1.5;
-                        let dy = fy - 0.5;
-                        let rad = dx.hypot(dy);
-                        let ang = dy.atan2(dx);
-                        let twist1 = (rad * 22.0 - ang * 3.0 + (fx * 8.0).sin() * 1.4).sin();
-                        let twist2 = (rad * 18.0 + ang * 2.0 + (fy * 9.0).cos() * 1.6).cos();
-                        let band1 = (1.0 - twist1.abs()).powf(3.2);
-                        let band2 = (1.0 - twist2.abs()).powf(3.0);
-                        let spec = (band1 * band2).powf(1.5);
-                        let env = (1.0 - (rad * 1.05).powf(1.8)).clamp(0.05, 1.0);
-                        // Crisp metallic teal + warm copper highlights
-                        let rr = (6.0 + env * (band2 * 245.0 + band1 * 28.0 + spec * 255.0));
-                        let gg = (14.0 + env * (band1 * 186.0 + band2 * 132.0 + spec * 215.0));
-                        let bb = (24.0 + env * (band1 * 228.0 + band2 * 36.0 + spec * 180.0));
-                        // Specular bokeh dust
-                        let h_cell = (((x / 3) * 374761393).wrapping_add((y / 3) * 668265263)) ^ 0x5bf03635;
-                        let spark = if (h_cell & 0x3FF) == 0 { 165.0 * env } else { 0.0 };
-                        (rr + spark, gg + spark * 0.72, bb + spark * 0.25)
-                    }
-                    // 1: Lofoten Arctic Sundown — jagged alpine peak, fiery magenta-amber sky, reflective fjord
-                    1 => {
-                        let horizon = 0.57;
-                        let peak_h = 0.22 * (1.0 - ((fx - 0.62) * 3.1).abs()).max(0.0).powf(1.3)
-                            + 0.14 * (1.0 - ((fx - 0.28) * 3.8).abs()).max(0.0).powf(1.4)
-                            + 0.06 * ((fx * 27.0).sin().abs()) * (1.0 - (fx - 0.55).abs() * 1.6).max(0.0)
-                            + 0.025 * (fx * 61.0).cos().abs();
-                        let ridge_y = horizon - peak_h;
-                        if fy < horizon {
-                            if fy < ridge_y {
-                                // Twilight arctic sky gradient: deep indigo top -> magenta -> fiery orange-gold horizon
-                                let t = (fy / horizon).clamp(0.0, 1.0);
-                                let glow = (1.0 - ((fx - 0.34).abs() * 1.5)).clamp(0.0, 1.0) * t.powf(2.0);
-                                let rr = 18.0 + 175.0 * t.powf(1.5) + 85.0 * glow;
-                                let gg = 16.0 + 92.0 * t.powf(2.3) + 120.0 * glow;
-                                let bb = 68.0 + 54.0 * (1.0 - (t - 0.4).abs() * 2.0).max(0.0) - 38.0 * t.powf(2.0);
-                                (rr, gg, bb)
-                            } else {
-                                // Crisp snow-lined dark mountain face
-                                let depth = ((fy - ridge_y) / (horizon - ridge_y).max(0.01)).clamp(0.0, 1.0);
-                                let snow = ((fx * 48.0 + fy * 32.0).sin() * 0.5 + 0.5).powf(4.0) * (1.0 - depth * 0.5);
-                                let rim = (1.0 - depth * 6.0).max(0.0) * 90.0;
-                                (
-                                    16.0 + snow * 115.0 + rim * 1.0,
-                                    22.0 + snow * 125.0 + rim * 0.5,
-                                    40.0 + snow * 145.0 + rim * 0.3,
-                                )
-                            }
-                        } else {
-                            // Shimmering fjord water reflection with horizontal ripple bands
-                            let ry = (horizon - (fy - horizon) * 0.85).clamp(0.0, horizon);
-                            let ripple = ((fy * 190.0 + (fx * 22.0).sin() * 2.0).sin() * 0.5 + 0.5) * 0.14;
-                            let t = (ry / horizon).clamp(0.0, 1.0);
-                            let in_mtn_ref = ry >= ridge_y;
-                            let glow = (1.0 - ((fx - 0.34).abs() * 1.5)).clamp(0.0, 1.0) * t.powf(1.8);
-                            if in_mtn_ref {
-                                (
-                                    12.0 + ripple * 45.0 + glow * 40.0,
-                                    26.0 + ripple * 65.0 + glow * 30.0,
-                                    58.0 + ripple * 85.0,
-                                )
-                            } else {
-                                (
-                                    24.0 + 160.0 * t.powf(1.4) + 90.0 * glow + ripple * 45.0,
-                                    24.0 + 96.0 * t.powf(2.0) + 115.0 * glow + ripple * 35.0,
-                                    62.0 + (1.0 - t) * 70.0 + ripple * 30.0,
-                                )
-                            }
-                        }
-                    }
-                    // 2: Marina Bay Architectural Twilight — glowing supertrees & skyline lights
-                    2 => {
-                        let horizon = 0.66;
-                        let tower1 = (fx - 0.38).abs() < 0.055 && fy > 0.24 && fy < horizon;
-                        let tower2 = (fx - 0.50).abs() < 0.055 && fy > 0.22 && fy < horizon;
-                        let tower3 = (fx - 0.62).abs() < 0.055 && fy > 0.25 && fy < horizon;
-                        let skybridge = fx > 0.30 && fx < 0.72 && fy > 0.19 && fy < 0.245;
-                        let tree_r = (fx - 0.78).hypot((fy - 0.44) * 1.2);
-                        let tree_glow = (1.0 - tree_r * 4.5).clamp(0.0, 1.0).powf(2.0);
-                        if skybridge || tower1 || tower2 || tower3 {
-                            let win = (((x / 6) % 2 == 0) && ((y / 8) % 2 == 0)) as u8 as f32;
-                            let warm = win * (0.45 + 0.55 * ((x as f32 * 0.17 + y as f32 * 0.11).sin().abs()));
-                            (
-                                18.0 + warm * 225.0,
-                                36.0 + warm * 175.0,
-                                56.0 + warm * 85.0,
-                            )
-                        } else if fy < horizon {
-                            let t = (fy / horizon).clamp(0.0, 1.0);
-                            (
-                                10.0 + t * 24.0 + tree_glow * 180.0,
-                                32.0 + t * 62.0 + tree_glow * 135.0,
-                                54.0 + t * 68.0 + tree_glow * 165.0,
-                            )
-                        } else {
-                            // Harbor reflections
-                            let shimmer = ((fx * 90.0).sin() * (fy * 140.0).cos()).abs();
-                            let col_lit = if fx > 0.32 && fx < 0.68 { 1.0 } else { 0.25 };
-                            (
-                                10.0 + col_lit * shimmer * 140.0 + tree_glow * 90.0,
-                                34.0 + col_lit * shimmer * 125.0 + tree_glow * 85.0,
-                                52.0 + col_lit * shimmer * 78.0 + tree_glow * 110.0,
-                            )
-                        }
-                    }
-                    // 3: Himalayan Alpine Monastery — crisp snow-capped peaks & blue mist valleys
-                    3 => {
-                        let p1 = 0.42 - 0.28 * (1.0 - ((fx - 0.52) * 2.2).abs()).max(0.0)
-                            - 0.05 * (fx * 29.0).sin().abs();
-                        let p2 = 0.58 - 0.16 * (1.0 - ((fx - 0.22) * 2.6).abs()).max(0.0)
-                            - 0.04 * (fx * 19.0).cos().abs();
-                        let p3 = 0.72 - 0.10 * ((fx * 7.0).sin() * 0.5 + 0.5);
-                        if fy < p1 {
-                            let t = (fy / p1.max(0.01)).clamp(0.0, 1.0);
-                            (188.0 + t * 44.0, 204.0 + t * 34.0, 218.0 + t * 22.0)
-                        } else if fy < p2 {
-                            let ridge = ((fx * 54.0 - fy * 40.0).sin() * 0.5 + 0.5).powf(2.0);
-                            let mist = ((fy - p1) / (p2 - p1).max(0.01)).clamp(0.0, 1.0);
-                            (
-                                122.0 + ridge * 105.0 - mist * 35.0,
-                                138.0 + ridge * 98.0 - mist * 28.0,
-                                156.0 + ridge * 92.0 - mist * 20.0,
-                            )
-                        } else if fy < p3 {
-                            let tex = ((fx * 80.0 + fy * 45.0).sin() * 0.5 + 0.5) * 28.0;
-                            (58.0 + tex, 84.0 + tex, 96.0 + tex)
-                        } else {
-                            let pine = ((fx * 120.0).sin().abs() * (fy * 65.0).cos().abs()) * 26.0;
-                            (28.0 + pine * 0.6, 56.0 + pine, 58.0 + pine * 0.9)
-                        }
-                    }
-                    // 4: Kyoto Autumn Dusk — crimson maple glow & layered misty mountain ridges
-                    4 => {
-                        let r1 = 0.52 - 0.14 * ((fx * 4.2 + 0.4).sin() * 0.5 + 0.5) - 0.03 * (fx * 23.0).sin();
-                        let r2 = 0.68 - 0.11 * ((fx * 5.6 + 1.8).cos() * 0.5 + 0.5);
-                        let sun = (1.0 - (fx - 0.68).hypot((fy - 0.34) * 1.1) * 3.4).clamp(0.0, 1.0);
-                        if fy < r1 {
-                            let t = (fy / r1.max(0.01)).clamp(0.0, 1.0);
-                            (
-                                56.0 + t * 165.0 + sun * 75.0,
-                                28.0 + t * 92.0 + sun * 110.0,
-                                68.0 + (1.0 - t) * 48.0 + sun * 30.0,
-                            )
-                        } else if fy < r2 {
-                            let mist = ((fy - r1) / (r2 - r1).max(0.01)).clamp(0.0, 1.0);
-                            (96.0 - mist * 36.0 + sun * 42.0, 38.0 - mist * 10.0 + sun * 22.0, 56.0 - mist * 12.0)
-                        } else {
-                            let foliage = ((fx * 72.0).sin() * (fy * 52.0).cos()).abs() * 48.0;
-                            (54.0 + foliage * 1.4, 22.0 + foliage * 0.45, 30.0 + foliage * 0.2)
-                        }
-                    }
-                    // 5: Nordic Fjord Mist — crisp icy silver horizon & glacier silhouette
-                    _ => {
-                        let horizon = 0.54;
-                        let cliff = horizon - 0.19 * (1.0 - ((fx - 0.36) * 2.4).abs()).max(0.0)
-                            - 0.14 * (1.0 - ((fx - 0.76) * 2.8).abs()).max(0.0)
-                            - 0.02 * (fx * 37.0).sin().abs();
-                        if fy < cliff {
-                            let t = (fy / horizon).clamp(0.0, 1.0);
-                            (130.0 + t * 88.0, 152.0 + t * 78.0, 168.0 + t * 66.0)
-                        } else if fy < horizon {
-                            let depth = ((fy - cliff) / (horizon - cliff).max(0.01)).clamp(0.0, 1.0);
-                            let rock = ((fx * 64.0 + fy * 28.0).sin() * 0.5 + 0.5) * 34.0;
-                            (44.0 + rock + depth * 45.0, 62.0 + rock + depth * 48.0, 74.0 + rock + depth * 52.0)
-                        } else {
-                            let t = ((fy - horizon) / (1.0 - horizon)).clamp(0.0, 1.0);
-                            let ripple = ((fy * 160.0 + (fx * 18.0).sin()).sin() * 0.5 + 0.5) * 14.0;
-                            (
-                                156.0 - t * 98.0 + ripple,
-                                176.0 - t * 96.0 + ripple,
-                                188.0 - t * 86.0 + ripple,
-                            )
-                        }
-                    }
-                };
-
-                buf.set_pixel(
-                    x as i32,
-                    y as i32,
-                    [
-                        r.clamp(0.0, 255.0) as u8,
-                        g.clamp(0.0, 255.0) as u8,
-                        b.clamp(0.0, 255.0) as u8,
-                        255,
-                    ],
-                );
-            }
-        }
-        buf.save_png(&path)?;
-        created += 1;
     }
-
     Ok(created)
 }

@@ -135,6 +135,11 @@ fn view_app(app: &AppState) -> Element<'_, Message> {
         layers.push(pill_overlay.into());
     }
 
+    // Floating top-right Filter Popover in Photos room
+    if app.room == Room::Photos && app.filter_popover_open && app.detail_photo_id.is_none() {
+        layers.push(views::photos::filter_popover(app));
+    }
+
     // Modal overlay
     if let Some(modal_el) = views::modals::view(app) {
         layers.push(modal_el);

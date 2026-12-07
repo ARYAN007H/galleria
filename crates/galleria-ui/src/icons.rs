@@ -20,6 +20,16 @@ macro_rules! icon_svg {
     };
 }
 
+macro_rules! icon_svg_filled {
+    ($name:ident, $body:expr) => {
+        pub const $name: &str = concat!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">"#,
+            $body,
+            "</svg>"
+        );
+    };
+}
+
 icon_svg!(PHOTOS, r#"<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M4 17l5-5 4 4 3-3 4 4"/>"#);
 icon_svg!(FRAME, r#"<path d="M6 3v18M18 3v18M3 6h18M3 18h18"/>"#);
 icon_svg!(BOARDS, r#"<rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/>"#);
@@ -34,6 +44,7 @@ icon_svg!(SETTINGS, r#"<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.6
 icon_svg!(ARROW_LEFT, r#"<path d="M19 12H5M11 6l-6 6 6 6"/>"#);
 icon_svg!(CHEVRON_LEFT, r#"<path d="M15 5l-7 7 7 7"/>"#);
 icon_svg!(CHEVRON_RIGHT, r#"<path d="M9 5l7 7-7 7"/>"#);
+icon_svg!(CHEVRON_DOWN, r#"<path d="M6 9l6 6 6-6"/>"#);
 icon_svg!(EYE, r#"<path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.5"/>"#);
 icon_svg!(SPLIT, r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 2v20"/>"#);
 icon_svg!(UNDO, r#"<path d="M9 7L4 12l5 5"/><path d="M4 12h11a5 5 0 0 1 0 10h-2"/>"#);
@@ -54,10 +65,21 @@ icon_svg!(SHUFFLE, r#"<path d="M4 7h4l8 10h4M17 4l3 3-3 3M4 17h4l2-2.5M14 9.5L16
 icon_svg!(PLAY, r#"<polygon points="7 5 19 12 7 19 7 5"/>"#);
 icon_svg!(PAUSE, r#"<rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/>"#);
 icon_svg!(HEART, r#"<path d="M12 20s-7-4.5-8.5-8.8A4.8 4.8 0 0 1 12 6.8a4.8 4.8 0 0 1 8.5 4.4C19 15.5 12 20 12 20z"/>"#);
+icon_svg_filled!(HEART_FILLED, r#"<path d="M12 20s-7-4.5-8.5-8.8A4.8 4.8 0 0 1 12 6.8a4.8 4.8 0 0 1 8.5 4.4C19 15.5 12 20 12 20z"/>"#);
 icon_svg!(STAR, r#"<polygon points="12 3 14.9 9 21 9.8 16.5 14 17.6 20.5 12 17.3 6.4 20.5 7.5 14 3 9.8 9.1 9 12 3"/>"#);
+icon_svg_filled!(STAR_FILLED, r#"<polygon points="12 3 14.9 9 21 9.8 16.5 14 17.6 20.5 12 17.3 6.4 20.5 7.5 14 3 9.8 9.1 9 12 3"/>"#);
 icon_svg!(CHECK, r#"<path d="M5 13l4 4L19 7"/>"#);
 icon_svg!(CLOSE, r#"<path d="M6 6l12 12M18 6L6 18"/>"#);
 icon_svg!(SWAP, r#"<path d="M4 8h16M16 4l4 4-4 4M20 16H4M8 12l-4 4 4 4"/>"#);
 icon_svg!(COMPASS, r#"<circle cx="12" cy="12" r="9"/><polygon points="15.5 8.5 13.5 13.5 8.5 15.5 10.5 10.5 15.5 8.5"/>"#);
 icon_svg!(PLUS, r#"<path d="M12 5v14M5 12h14"/>"#);
 icon_svg!(TRASH, r#"<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>"#);
+icon_svg!(INFO, r#"<circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/>"#);
+icon_svg!(PRINTER, r#"<path d="M6 9V3h12v6"/><rect x="6" y="14" width="12" height="7" rx="1"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/>"#);
+icon_svg!(BOOK_OPEN, r#"<path d="M2 5h7a3 3 0 0 1 3 3v12a2 2 0 0 0-2-2H2V5z"/><path d="M22 5h-7a3 3 0 0 0-3 3v12a2 2 0 0 1 2-2h8V5z"/>"#);
+icon_svg!(QR_CODE, r#"<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM18 18h3v3h-3zM14 20h2"/>"#);
+icon_svg!(FOCUS, r#"<circle cx="12" cy="12" r="3"/><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/>"#);
+icon_svg!(CROSSHAIR, r#"<circle cx="12" cy="12" r="8"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>"#);
+icon_svg!(WIFI, r#"<path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="19.5" r="0.8"/>"#);
+icon_svg!(CAMERA, r#"<path d="M4 7h3l2-2h6l2 2h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2z"/><circle cx="12" cy="13" r="3.5"/>"#);
+icon_svg!(ZOOM_IN, r#"<circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21M11 8v6M8 11h6"/>"#);

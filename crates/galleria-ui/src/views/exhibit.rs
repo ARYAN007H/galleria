@@ -1,372 +1,364 @@
-//! Exhibit room — full-bleed ambient museum gallery wall with 3 lighting moods,
-//! hanging matted archival frame, museum wall placard, Auto Walk, and windowed pagination dots.
-//! Exact 1:1 fidelity with screenshot 3 (`3_351f4785.png`) and `ExhibitionMode.svelte`.
+//! Exhibit Room — 1:1 with Screenshot 3 & `svelte_lite.mp4` (`01:46–01:55`).
+//! Features photo-adaptive radial museum spotlight backdrop (`gallery_wall_canvas`),
+//! 3 lighting moods (`Daylight`, `Warm Spot`, `Obsidian`), all 5 top-right pills
+//! (`Wall Sync`, `Monograph`, `Auto Walk`, `Edit`, `Frame`), and clean museum placard.
+
+use std::path::Path;
 
 use galleria_core::ExhibitionMood;
 use iced::border::Radius;
-use iced::widget::{button, column, container, image, row, space, text, Row};
+use iced::widget::{button, column, container, image, row, stack, text, Space};
 use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Padding, Shadow, Vector};
 
 use crate::icons::{self, icon};
 use crate::state::{AppState, Message};
-use crate::theme::{hex, rgba, FONT_DISPLAY, FONT_MONO, FONT_UI_MEDIUM};
+use crate::theme::{hex, rgba, FONT_DISPLAY_SEMIBOLD, FONT_MONO, FONT_UI_MEDIUM};
+use crate::widgets::gallery_wall::gallery_wall_canvas;
 
 pub fn view(app: &AppState) -> Element<'_, Message> {
-    let (wall_bg, ink_primary, ink_muted, mat_bg, pill_bg, pill_active_bg, pill_border, dot_accent) =
-        match app.exhibit_mood {
-            ExhibitionMood::Daylight => (
-                hex(0xEFEAE0),
-                hex(0x1C1917),
-                hex(0x78716C),
-                hex(0xFAF8F3),
-                rgba(255, 255, 255, 0.84),
-                rgba(205, 217, 232, 0.72),
-                rgba(28, 25, 23, 0.12),
-                hex(0xA67C46),
-            ),
-            ExhibitionMood::WarmSpot => (
-                hex(0x141311),
-                hex(0xF5EFE6),
-                hex(0xA69B8C),
-                hex(0xF8F5EE),
-                rgba(30, 28, 25, 0.86),
-                rgba(212, 163, 89, 0.25),
-                rgba(255, 245, 225, 0.14),
-                hex(0xD4A359),
-            ),
-            ExhibitionMood::Obsidian => (
-                hex(0x090A0C),
-                hex(0xF3F4F6),
-                hex(0x8C92A4),
-                hex(0x16181F),
-                rgba(22, 24, 30, 0.88),
-                rgba(126, 178, 255, 0.22),
-                rgba(255, 255, 255, 0.12),
-                hex(0x7EB2FF),
-            ),
-        };
+    let mood = app.exhibit_mood;
+    let is_dark_wall = mood != ExhibitionMood::Daylight;
 
-    let mood_pill = |mood: ExhibitionMood, label: &'static str, svg_ic: &'static str| {
-        let active = app.exhibit_mood == mood;
+    let (mat_bg, ink_primary, ink_muted, pill_bg, pill_border, pill_active_bg) = match mood {
+        ExhibitionMood::Daylight => (
+            hex(0xFAF8F4),
+            hex(0x1C1917),
+            hex(0x78716C),
+            rgba(255, 255, 255, 0.88),
+            rgba(28, 25, 23, 0.12),
+            rgba(218, 227, 238, 0.96),
+        ),
+        ExhibitionMood::WarmSpot => (
+            hex(0xF6F2EA),
+            hex(0xF5EFE6),
+            hex(0xB8A996),
+            rgba(38, 33, 28, 0.86),
+            rgba(255, 235, 200, 0.16),
+            rgba(180, 130, 70, 0.34),
+        ),
+        ExhibitionMood::Obsidian => (
+            hex(0xF4F4F6),
+            hex(0xF3F4F6),
+            hex(0x9CA3AF),
+            rgba(24, 26, 32, 0.88),
+            rgba(255, 255, 255, 0.14),
+            rgba(126, 178, 255, 0.28),
+        ),
+    };
+
+    let exhibit_pill = move |active: bool| {
+        move |_theme: &iced::Theme, status: button::Status| {
+            let bg = if active {
+                pill_active_bg
+            } else if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                if is_dark_wall {
+                    rgba(255, 255, 255, 0.16)
+                } else {
+                    Color::WHITE
+                }
+            } else {
+                pill_bg
+            };
+            button::Style {
+                background: Some(Background::Color(bg)),
+                text_color: ink_primary,
+                border: Border {
+                    color: if active {
+                        Color::from_rgba(ink_primary.r, ink_primary.g, ink_primary.b, 0.36)
+                    } else {
+                        pill_border
+                    },
+                    width: 1.0,
+                    radius: Radius::from(999.0),
+                },
+                ..Default::default()
+            }
+        }
+    };
+
+    let photo = app.photos.get(app.exhibit_index);
+    let photo_id = photo.map(|p| p.id).unwrap_or_default();
+
+    // ── Top Bar (3 Moods Left + 5 Studio Pills Right) ─────────────────────────
+    let moods_left = row![
         button(
             row![
-                icon(svg_ic, 14.0, ink_primary),
-                text(label)
-                    .font(FONT_UI_MEDIUM)
-                    .size(12)
-                    .color(ink_primary),
+                icon(icons::SUN, 13.0, ink_primary),
+                text("Daylight").font(FONT_UI_MEDIUM).size(12),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
         )
-        .padding(Padding::from([7, 14]))
-        .style(move |_, _| button::Style {
-            background: Some(Background::Color(if active {
-                pill_active_bg
-            } else {
-                pill_bg
-            })),
-            text_color: ink_primary,
-            border: Border {
-                color: if active { dot_accent } else { pill_border },
-                width: 1.0,
-                radius: Radius::from(999.0),
-            },
-            ..Default::default()
-        })
-        .on_press(Message::SetExhibitMood(mood))
-    };
-
-    let current = app.photos.get(app.exhibit_index);
-
-    let top_bar = row![
-        row![
-            mood_pill(ExhibitionMood::Daylight, "Daylight", icons::SUN),
-            mood_pill(ExhibitionMood::WarmSpot, "Warm Spot", icons::LAMP),
-            mood_pill(ExhibitionMood::Obsidian, "Obsidian", icons::MOON),
-        ]
-        .spacing(8),
-        space::horizontal(),
-        row![
-            button(
-                row![
-                    icon(
-                        if app.auto_walk { icons::PAUSE } else { icons::PLAY },
-                        13.0,
-                        ink_primary
-                    ),
-                    text(if app.auto_walk { "Pause" } else { "Auto Walk" })
-                        .font(FONT_UI_MEDIUM)
-                        .size(12)
-                        .color(ink_primary),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            )
-            .padding(Padding::from([7, 14]))
-            .style(move |_, _| button::Style {
-                background: Some(Background::Color(if app.auto_walk {
-                    pill_active_bg
-                } else {
-                    pill_bg
-                })),
-                text_color: ink_primary,
-                border: Border {
-                    color: pill_border,
-                    width: 1.0,
-                    radius: Radius::from(999.0),
-                },
-                ..Default::default()
-            })
-            .on_press(Message::ToggleAutoWalk),
-            button(
-                row![
-                    icon(icons::SLIDERS, 13.0, ink_primary),
-                    text("Edit").font(FONT_UI_MEDIUM).size(12).color(ink_primary),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            )
-            .padding(Padding::from([7, 14]))
-            .style(move |_, _| button::Style {
-                background: Some(Background::Color(pill_bg)),
-                text_color: ink_primary,
-                border: Border {
-                    color: pill_border,
-                    width: 1.0,
-                    radius: Radius::from(999.0),
-                },
-                ..Default::default()
-            })
-            .on_press_maybe(current.map(|p| Message::OpenInDarkroom(p.id))),
-            button(
-                row![
-                    icon(icons::FRAME, 13.0, ink_primary),
-                    text("Frame").font(FONT_UI_MEDIUM).size(12).color(ink_primary),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            )
-            .padding(Padding::from([7, 14]))
-            .style(move |_, _| button::Style {
-                background: Some(Background::Color(pill_bg)),
-                text_color: ink_primary,
-                border: Border {
-                    color: pill_border,
-                    width: 1.0,
-                    radius: Radius::from(999.0),
-                },
-                ..Default::default()
-            })
-            .on_press_maybe(current.map(|p| Message::OpenInFrame(p.id))),
-        ]
-        .spacing(8),
+        .padding(Padding::from([8, 14]))
+        .style(exhibit_pill(mood == ExhibitionMood::Daylight))
+        .on_press(Message::SetExhibitMood(ExhibitionMood::Daylight)),
+        button(
+            row![
+                icon(icons::LAMP, 13.0, ink_primary),
+                text("Warm Spot").font(FONT_UI_MEDIUM).size(12),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .padding(Padding::from([8, 14]))
+        .style(exhibit_pill(mood == ExhibitionMood::WarmSpot))
+        .on_press(Message::SetExhibitMood(ExhibitionMood::WarmSpot)),
+        button(
+            row![
+                icon(icons::MOON, 13.0, ink_primary),
+                text("Obsidian").font(FONT_UI_MEDIUM).size(12),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .padding(Padding::from([8, 14]))
+        .style(exhibit_pill(mood == ExhibitionMood::Obsidian))
+        .on_press(Message::SetExhibitMood(ExhibitionMood::Obsidian)),
     ]
-    .padding(Padding::from([16, 24]))
-    .align_y(Alignment::Center);
+    .spacing(8);
 
-    let center_stage: Element<'_, Message> = if let Some(photo) = current {
-        let aspect = if photo.width > 0 && photo.height > 0 {
-            (photo.width as f32 / photo.height as f32).clamp(0.55, 2.2)
-        } else {
-            1.5
-        };
-        let max_w = 680.0f32;
-        let max_h = 460.0f32;
-        let (art_w, art_h) = if max_w / aspect <= max_h {
-            (max_w, (max_w / aspect).round())
-        } else {
-            ((max_h * aspect).round(), max_h)
-        };
+    let actions_right = row![
+        button(
+            row![
+                icon(icons::SPARKLES, 12.0, ink_primary),
+                text("Wall Sync").font(FONT_UI_MEDIUM).size(12),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding(Padding::from([8, 13]))
+        .style(exhibit_pill(app.exhibit_wall_sync))
+        .on_press(Message::ToggleExhibitWallSync),
+        button(
+            row![
+                icon(icons::BOOK_OPEN, 12.0, ink_primary),
+                text("Monograph").font(FONT_UI_MEDIUM).size(12),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding(Padding::from([8, 13]))
+        .style(exhibit_pill(false))
+        .on_press(Message::ExportExhibitMonograph),
+        button(
+            row![
+                icon(
+                    if app.auto_walk {
+                        icons::PAUSE
+                    } else {
+                        icons::PLAY
+                    },
+                    12.0,
+                    ink_primary,
+                ),
+                text(if app.auto_walk { "Walking" } else { "Auto Walk" })
+                    .font(FONT_UI_MEDIUM)
+                    .size(12),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .padding(Padding::from([8, 13]))
+        .style(exhibit_pill(app.auto_walk))
+        .on_press(Message::ToggleAutoWalk),
+        button(
+            row![
+                icon(icons::SLIDERS, 12.0, ink_primary),
+                text("Edit").font(FONT_UI_MEDIUM).size(12),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding(Padding::from([8, 13]))
+        .style(exhibit_pill(false))
+        .on_press(Message::OpenInDarkroom(photo_id)),
+        button(
+            row![
+                icon(icons::FRAME, 12.0, ink_primary),
+                text("Frame").font(FONT_UI_MEDIUM).size(12),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding(Padding::from([8, 13]))
+        .style(exhibit_pill(false))
+        .on_press(Message::OpenInFrame(photo_id)),
+    ]
+    .spacing(8);
 
-        let art: Element<'_, Message> = if let Some(h) = app.thumb_handles.get(&photo.id) {
+    let top_bar = row![moods_left, Space::new().width(Length::Fill), actions_right]
+        .align_y(Alignment::Center);
+
+    // ── Center Museum Frame + Gallery Placard ─────────────────────────────────
+    let art_frame: Element<'_, Message> = if let Some(p) = photo {
+        let img_el: Element<'_, Message> = if let Some(h) = app.thumb_handles.get(&p.id) {
             image(h.clone())
-                .width(Length::Fixed(art_w))
-                .height(Length::Fixed(art_h))
+                .width(Length::Fixed(640.0))
+                .height(Length::Fixed(430.0))
                 .content_fit(ContentFit::Contain)
                 .into()
         } else {
-            container(
-                text(&photo.filename)
-                    .font(FONT_DISPLAY)
-                    .size(22)
-                    .color(ink_primary),
-            )
-            .width(Length::Fixed(art_w))
-            .height(Length::Fixed(art_h))
-            .center_x(Length::Fixed(art_w))
-            .center_y(Length::Fixed(art_h))
-            .into()
+            container(text(&p.filename).color(ink_muted))
+                .width(Length::Fixed(640.0))
+                .height(Length::Fixed(430.0))
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center)
+                .into()
         };
-
-        let hanging_frame = container(art)
-            .padding(36)
+        container(img_el)
+            .padding(28)
             .style(move |_| container::Style {
                 background: Some(Background::Color(mat_bg)),
                 border: Border {
-                    color: rgba(0, 0, 0, 0.06),
+                    color: rgba(0, 0, 0, if is_dark_wall { 0.40 } else { 0.06 }),
                     width: 1.0,
-                    radius: Radius::from(3.0),
+                    radius: Radius::from(4.0),
                 },
                 shadow: Shadow {
-                    color: rgba(0, 0, 0, 0.24),
+                    color: rgba(0, 0, 0, if is_dark_wall { 0.62 } else { 0.16 }),
                     offset: Vector::new(0.0, 22.0),
                     blur_radius: 48.0,
                 },
                 ..Default::default()
-            });
+            })
+            .into()
+    } else {
+        container(text("No plates in exhibition").color(ink_muted)).into()
+    };
 
-        let plate_label = format!(
-            "PLATE {:02}  /  {}",
-            app.exhibit_index + 1,
-            app.photos.len()
-        );
-        let date_str = photo
-            .captured
-            .as_deref()
-            .unwrap_or(&photo.imported)
-            .get(..10)
-            .unwrap_or("2026");
-        let folder = if photo.folder_rel.is_empty() {
-            "Collection"
-        } else {
-            photo.folder_rel.as_str()
-        };
-        let meta_sub = format!("{folder}  ·  {date_str}");
-        let gear = photo.camera.as_deref().unwrap_or("");
-
-        let rule = container(space().width(Length::Fill).height(1)).style(move |_| {
-            container::Style {
-                background: Some(Background::Color(pill_border)),
-                ..Default::default()
-            }
-        });
-
-        let mut placard_col = column![
-            text(plate_label)
+    let placard = if let Some(p) = photo {
+        let stem = Path::new(&p.filename)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&p.filename)
+            .replace('-', " ");
+        column![
+            text(format!(
+                "PLATE {:02}  /  {}",
+                app.exhibit_index + 1,
+                app.photos.len()
+            ))
+            .font(FONT_MONO)
+            .size(10)
+            .color(ink_muted),
+            text(stem)
+                .font(FONT_DISPLAY_SEMIBOLD)
+                .size(28)
+                .color(ink_primary),
+            container(Space::new().width(Length::Fixed(240.0)).height(1)).style(move |_| {
+                container::Style {
+                    background: Some(Background::Color(pill_border)),
+                    ..Default::default()
+                }
+            }),
+            text(format!(
+                "{} · {}",
+                p.folder_rel,
+                p.captured.as_deref().unwrap_or(&p.imported)
+            ))
                 .font(FONT_MONO)
                 .size(11)
                 .color(ink_muted),
-            text(&photo.filename)
-                .font(FONT_DISPLAY)
-                .size(28)
-                .color(ink_primary),
-            rule,
-            text(meta_sub).font(FONT_MONO).size(11).color(ink_muted),
+            text(format!("{} × {} px", p.width, p.height))
+                .font(FONT_MONO)
+                .size(10)
+                .color(ink_muted),
         ]
         .spacing(12)
-        .width(Length::Fixed(310.0));
-
-        if !gear.is_empty() {
-            placard_col = placard_col.push(
-                text(gear).font(FONT_MONO).size(11).color(ink_muted),
-            );
-        }
-
-        let nav_arrow = |svg_ic: &'static str, delta: i32| {
-            button(icon(svg_ic, 16.0, ink_primary))
-                .padding(12)
-                .style(move |_, _| button::Style {
-                    background: Some(Background::Color(pill_bg)),
-                    text_color: ink_primary,
-                    border: Border {
-                        color: pill_border,
-                        width: 1.0,
-                        radius: Radius::from(999.0),
-                    },
-                    ..Default::default()
-                })
-                .on_press(Message::ExhibitStep(delta))
-        };
-
-        row![
-            nav_arrow(icons::CHEVRON_LEFT, -1),
-            space::horizontal(),
-            hanging_frame,
-            space().width(52),
-            placard_col,
-            space::horizontal(),
-            nav_arrow(icons::CHEVRON_RIGHT, 1),
-        ]
-        .padding(Padding::from([0, 22]))
-        .align_y(Alignment::Center)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+        .width(Length::Fixed(280.0))
     } else {
-        container(
-            text("Import photographs to curate an exhibition")
-                .font(FONT_DISPLAY)
-                .size(22)
-                .color(ink_muted),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .center_x(Length::Fill)
-        .center_y(Length::Fill)
-        .into()
+        column![].width(Length::Fixed(280.0))
     };
 
-    // Windowed pagination dots (<= 15 dots + active elongated dash + `+N` overflow)
-    let total = app.photos.len();
-    let max_dots = 15usize;
-    let start = if total <= max_dots {
-        0
-    } else {
-        app.exhibit_index
-            .saturating_sub(max_dots / 2)
-            .min(total - max_dots)
-    };
-    let end = (start + max_dots).min(total);
-    let mut dots = Row::new().spacing(6).align_y(Alignment::Center);
-    for idx in start..end {
-        let active = idx == app.exhibit_index;
-        let w = if active { 24.0 } else { 6.0 };
-        let col = if active { dot_accent } else { rgba(130, 126, 120, 0.45) };
+    let nav_left = button(icon(icons::CHEVRON_LEFT, 16.0, ink_primary))
+        .padding(11)
+        .style(exhibit_pill(false))
+        .on_press(Message::ExhibitStep(-1));
+
+    let nav_right = button(icon(icons::CHEVRON_RIGHT, 16.0, ink_primary))
+        .padding(11)
+        .style(exhibit_pill(false))
+        .on_press(Message::ExhibitStep(1));
+
+    let center_stage = row![
+        nav_left,
+        Space::new().width(Length::Fill),
+        art_frame,
+        Space::new().width(Length::Fixed(42.0)),
+        placard,
+        Space::new().width(Length::Fill),
+        nav_right,
+    ]
+    .align_y(Alignment::Center)
+    .height(Length::Fill);
+
+    // ── Bottom Dot Pagination Strip ───────────────────────────────────────────
+    let mut dots = row![].spacing(6).align_y(Alignment::Center);
+    let visible = app.photos.len().min(14);
+    for i in 0..visible {
+        let active = i == app.exhibit_index;
         dots = dots.push(
-            button(space().width(w).height(6))
-                .padding(0)
-                .style(move |_, _| button::Style {
-                    background: Some(Background::Color(col)),
-                    text_color: Color::TRANSPARENT,
-                    border: Border {
-                        radius: Radius::from(999.0),
+            button(
+                container(Space::new().width(if active { 24 } else { 7 }).height(7)).style(
+                    move |_| container::Style {
+                        background: Some(Background::Color(if active {
+                            hex(0xB46B2A)
+                        } else {
+                            Color::from_rgba(ink_muted.r, ink_muted.g, ink_muted.b, 0.45)
+                        })),
+                        border: Border {
+                            radius: Radius::from(999.0),
+                            ..Default::default()
+                        },
                         ..Default::default()
                     },
-                    ..Default::default()
-                })
-                .on_press(Message::ExhibitJump(idx)),
+                ),
+            )
+            .padding(0)
+            .style(|_, _| button::Style {
+                background: None,
+                ..Default::default()
+            })
+            .on_press(Message::ExhibitJump(i)),
         );
     }
-    if total > end {
+    if app.photos.len() > visible {
         dots = dots.push(
-            text(format!("+{}", total - end))
+            text(format!("+{}", app.photos.len() - visible))
                 .font(FONT_MONO)
                 .size(10)
                 .color(ink_muted),
         );
     }
 
-    let dots_wrap = container(dots)
-        .width(Length::Fill)
-        .center_x(Length::Fill)
-        .padding(Padding {
-            top: 0.0,
-            right: 0.0,
-            bottom: 84.0,
-            left: 0.0,
-        });
-
-    container(
-        column![top_bar, center_stage, dots_wrap]
-            .width(Length::Fill)
-            .height(Length::Fill),
+    let foreground = container(
+        column![
+            top_bar,
+            center_stage,
+            container(dots)
+                .width(Length::Fill)
+                .align_x(Alignment::Center)
+                .padding(Padding {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 72.0,
+                    left: 0.0,
+                }),
+        ]
+        .spacing(10)
+        .padding(Padding::from([20, 26])),
     )
     .width(Length::Fill)
-    .height(Length::Fill)
-    .style(move |_| container::Style {
-        background: Some(Background::Color(wall_bg)),
-        ..Default::default()
-    })
-    .into()
+    .height(Length::Fill);
+
+    let wall_rgb = if app.exhibit_wall_sync {
+        app.exhibit_ambient_rgb
+    } else {
+        [152, 146, 138]
+    };
+
+    stack![gallery_wall_canvas(mood, wall_rgb), foreground]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
 }

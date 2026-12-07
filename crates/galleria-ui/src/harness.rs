@@ -18,7 +18,8 @@ use serde::Serialize;
 use crate::compositor::{
     compose_board_image, compose_framed_print, generate_sample_plates, RgbaBuffer,
 };
-use crate::theme::ThemeMode;
+use crate::state::{ActiveModal, DarkroomTab, FrameTab, GalleryViewMode};
+use crate::theme::{AccentChoice, SurfacePalette, ThemeMode};
 
 #[derive(Debug, Clone)]
 pub struct LaunchConfig {
@@ -26,6 +27,13 @@ pub struct LaunchConfig {
     pub import_folder: Option<PathBuf>,
     pub initial_room: Room,
     pub theme_mode: Option<ThemeMode>,
+    pub palette: Option<SurfacePalette>,
+    pub accent: Option<AccentChoice>,
+    pub view_mode: Option<GalleryViewMode>,
+    pub darkroom_tab: Option<DarkroomTab>,
+    pub frame_tab: Option<FrameTab>,
+    pub initial_modal: Option<ActiveModal>,
+    pub open_detail: bool,
     pub photo_index: usize,
     pub verify_e2e_dir: Option<PathBuf>,
     pub benchmark_out: Option<PathBuf>,
@@ -38,6 +46,13 @@ impl Default for LaunchConfig {
             import_folder: None,
             initial_room: Room::Photos,
             theme_mode: None,
+            palette: None,
+            accent: None,
+            view_mode: None,
+            darkroom_tab: None,
+            frame_tab: None,
+            initial_modal: None,
+            open_detail: false,
             photo_index: 0,
             verify_e2e_dir: None,
             benchmark_out: None,
@@ -80,6 +95,81 @@ impl LaunchConfig {
                             _ => None,
                         };
                     }
+                }
+                "--palette" => {
+                    if let Some(v) = args.next() {
+                        cfg.palette = match v.to_ascii_lowercase().as_str() {
+                            "pure" => Some(SurfacePalette::Pure),
+                            "lavender" => Some(SurfacePalette::Lavender),
+                            "sage" => Some(SurfacePalette::Sage),
+                            "coral" => Some(SurfacePalette::Coral),
+                            "ocean" => Some(SurfacePalette::Ocean),
+                            "mauve" => Some(SurfacePalette::Mauve),
+                            _ => None,
+                        };
+                    }
+                }
+                "--accent" => {
+                    if let Some(v) = args.next() {
+                        cfg.accent = match v.to_ascii_lowercase().as_str() {
+                            "cobalt" => Some(AccentChoice::Cobalt),
+                            "indigo" => Some(AccentChoice::Indigo),
+                            "violet" => Some(AccentChoice::Violet),
+                            "teal" => Some(AccentChoice::Teal),
+                            "sage" => Some(AccentChoice::Sage),
+                            "brass" => Some(AccentChoice::Brass),
+                            _ => None,
+                        };
+                    }
+                }
+                "--view-mode" => {
+                    if let Some(v) = args.next() {
+                        cfg.view_mode = match v.to_ascii_lowercase().as_str() {
+                            "expressive" => Some(GalleryViewMode::Expressive),
+                            "wall" => Some(GalleryViewMode::Wall),
+                            "mosaic" => Some(GalleryViewMode::Mosaic),
+                            "contact" => Some(GalleryViewMode::ContactSheet),
+                            "list" => Some(GalleryViewMode::List),
+                            _ => None,
+                        };
+                    }
+                }
+                "--darkroom-tab" => {
+                    if let Some(v) = args.next() {
+                        cfg.darkroom_tab = match v.to_ascii_lowercase().as_str() {
+                            "recipes" => Some(DarkroomTab::Recipes),
+                            "crop" => Some(DarkroomTab::Crop),
+                            "masks" => Some(DarkroomTab::Masks),
+                            "heal" => Some(DarkroomTab::Heal),
+                            "history" => Some(DarkroomTab::History),
+                            _ => Some(DarkroomTab::Adjust),
+                        };
+                    }
+                }
+                "--frame-tab" => {
+                    if let Some(v) = args.next() {
+                        cfg.frame_tab = match v.to_ascii_lowercase().as_str() {
+                            "print" => Some(FrameTab::Print),
+                            "exif" => Some(FrameTab::Exif),
+                            "mark" | "watermark" => Some(FrameTab::Watermark),
+                            "presets" => Some(FrameTab::Presets),
+                            _ => Some(FrameTab::Frames),
+                        };
+                    }
+                }
+                "--modal" => {
+                    if let Some(v) = args.next() {
+                        cfg.initial_modal = match v.to_ascii_lowercase().as_str() {
+                            "settings" => Some(ActiveModal::Settings),
+                            "tour" => Some(ActiveModal::WelcomeTour),
+                            "command" => Some(ActiveModal::CommandPalette),
+                            "atlas" => Some(ActiveModal::ChronicleAtlas),
+                            _ => None,
+                        };
+                    }
+                }
+                "--detail" => {
+                    cfg.open_detail = true;
                 }
                 "--photo-index" => {
                     if let Some(v) = args.next() {

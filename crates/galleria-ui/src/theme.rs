@@ -420,6 +420,28 @@ pub fn panel_card(t: PaletteTokens, radius: f32) -> container::Style {
     }
 }
 
+pub fn popover_card(t: PaletteTokens) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(if t.is_dark {
+            rgba(22, 24, 30, 0.97)
+        } else {
+            rgba(255, 253, 251, 0.98)
+        })),
+        text_color: Some(t.text_primary),
+        border: Border {
+            color: t.border_default,
+            width: 1.0,
+            radius: Radius::from(20.0),
+        },
+        shadow: Shadow {
+            color: rgba(12, 10, 8, if t.is_dark { 0.52 } else { 0.16 }),
+            offset: Vector::new(0.0, 14.0),
+            blur_radius: 34.0,
+        },
+        ..Default::default()
+    }
+}
+
 pub fn archival_wall_card(t: PaletteTokens) -> container::Style {
     container::Style {
         background: Some(Background::Color(if t.is_dark {
@@ -502,6 +524,23 @@ pub fn toast_card(t: PaletteTokens) -> container::Style {
     }
 }
 
+pub fn scrim_overlay_btn(status: button::Status) -> button::Style {
+    let bg = match status {
+        button::Status::Hovered | button::Status::Pressed => rgba(255, 255, 255, 0.28),
+        _ => rgba(16, 18, 24, 0.72),
+    };
+    button::Style {
+        background: Some(Background::Color(bg)),
+        text_color: Color::WHITE,
+        border: Border {
+            color: rgba(255, 255, 255, 0.20),
+            width: 1.0,
+            radius: Radius::from(999.0),
+        },
+        ..Default::default()
+    }
+}
+
 // ── Iced 0.14 Button Styles ───────────────────────────────────────────────────
 
 pub fn pill_btn(t: PaletteTokens, status: button::Status) -> button::Style {
@@ -574,7 +613,12 @@ pub fn ghost_btn(t: PaletteTokens, status: button::Status) -> button::Style {
     }
 }
 
-pub fn card_select_btn(t: PaletteTokens, selected: bool, radius: f32, status: button::Status) -> button::Style {
+pub fn card_select_btn(
+    t: PaletteTokens,
+    selected: bool,
+    radius: f32,
+    status: button::Status,
+) -> button::Style {
     let bg = if selected {
         t.accent_subtle
     } else {
@@ -609,13 +653,13 @@ pub fn tab_btn(t: PaletteTokens, active: bool, status: button::Status) -> button
     };
     button::Style {
         background: bg,
-        text_color: if active {
-            if t.is_dark { t.accent } else { t.accent }
-        } else {
-            t.text_secondary
-        },
+        text_color: if active { t.accent } else { t.text_secondary },
         border: Border {
-            color: if active { t.accent_border } else { Color::TRANSPARENT },
+            color: if active {
+                t.accent_border
+            } else {
+                Color::TRANSPARENT
+            },
             width: if active { 1.0 } else { 0.0 },
             radius: Radius::from(10.0),
         },
@@ -636,7 +680,7 @@ pub fn studio_slider(t: PaletteTokens, status: slider::Status) -> slider::Style 
                 Background::Color(t.accent),
                 Background::Color(with_alpha(t.text_muted, 0.30)),
             ),
-            width: 3.0,
+            width: 3.5,
             border: Border {
                 color: Color::TRANSPARENT,
                 width: 0.0,
@@ -647,7 +691,7 @@ pub fn studio_slider(t: PaletteTokens, status: slider::Status) -> slider::Style 
             shape: slider::HandleShape::Circle {
                 radius: handle_radius,
             },
-            background: Background::Color(if t.is_dark { t.accent } else { Color::WHITE }),
+            background: Background::Color(if t.is_dark { Color::WHITE } else { Color::WHITE }),
             border_width: 2.0,
             border_color: t.accent,
         },

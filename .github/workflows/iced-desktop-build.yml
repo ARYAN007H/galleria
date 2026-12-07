@@ -48,6 +48,9 @@ jobs:
       - name: Rust cache
         uses: swatinem/rust-cache@v2
 
+      - name: Run unit tests (galleria-ui)
+        run: cargo test -p galleria-ui
+
       - name: Build stripped release binary (galleria-ui)
         run: cargo build --release -p galleria-ui
 
@@ -57,33 +60,41 @@ jobs:
       - name: Run release performance benchmark (--benchmark)
         run: ./target/release/galleria-ui --benchmark /tmp/visual-report/benchmark.json
 
-      - name: Capture live 1360x860 screenshots of all 5 rooms from running galleria-ui binary
+      - name: Capture live 1360x860 screenshots of all rooms, modes & modals from running galleria-ui binary
         run: |
           mkdir -p /tmp/visual-report/screenshots /tmp/galleria-showcase-lib
           export ICED_BACKEND=tiny-skia
           export WINIT_UNIX_BACKEND=x11
-          for spec in "photos:0" "darkroom:1" "frame:2" "boards:0" "exhibit:0"; do
-            room="${spec%%:*}"
-            idx="${spec##*:}"
-            echo "=== Capturing room: $room (photo index $idx) ==="
+          capture_shot() {
+            local name="$1"
+            shift
+            echo "=== Capturing ${name}.png ($*) ==="
             xvfb-run -a -s "-screen 0 1360x860x24" sh -c "
-              ./target/release/galleria-ui \
-                --library-dir /tmp/galleria-showcase-lib \
-                --room $room \
-                --photo-index $idx &
+              ./target/release/galleria-ui --library-dir /tmp/galleria-showcase-lib $* &
               APP_PID=\$!
               sleep 4
-              import -window root /tmp/visual-report/screenshots/${room}.png
+              import -window root /tmp/visual-report/screenshots/${name}.png
               kill \$APP_PID 2>/dev/null || true
               wait \$APP_PID 2>/dev/null || true
             "
-            SIZE=$(stat -c%s "/tmp/visual-report/screenshots/${room}.png")
-            echo "Captured ${room}.png (${SIZE} bytes)"
-            if [ "$SIZE" -lt 10000 ]; then
-              echo "ERROR: ${room}.png appears blank (${SIZE} bytes)!"
+            local sz
+            sz=$(stat -c%s "/tmp/visual-report/screenshots/${name}.png")
+            echo "Captured ${name}.png (${sz} bytes)"
+            if [ "$sz" -lt 10000 ]; then
+              echo "ERROR: ${name}.png appears blank (${sz} bytes)!"
               exit 1
             fi
-          done
+          }
+          capture_shot photos           --room photos --photo-index 0
+          capture_shot photos_wall      --room photos --photo-index 0 --view-mode wall
+          capture_shot detail           --room photos --photo-index 0 --detail
+          capture_shot darkroom         --room darkroom --photo-index 1
+          capture_shot darkroom_recipes --room darkroom --photo-index 1 --darkroom-tab recipes
+          capture_shot frame            --room frame --photo-index 2
+          capture_shot frame_print      --room frame --photo-index 2 --frame-tab print
+          capture_shot boards           --room boards --photo-index 0
+          capture_shot exhibit          --room exhibit --photo-index 0
+          capture_shot settings         --room photos --photo-index 0 --modal settings
 
       - name: Package downloadable Linux release bundle
         run: |
