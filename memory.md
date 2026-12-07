@@ -129,21 +129,21 @@ Saved reference screenshots in `/public/assets/aistudio/`:
 
 ## 5. Multi-Phase Execution Plan
 
-### Phase 1: Core Upgrade, Op-Log Backend & Domain Architecture (#67 + #69 + #70) — **CURRENT**
-1. Add root Cargo workspace (`Cargo.toml`) uniting `crates/galleria-core`, `crates/galleria-android-jni`, and later `crates/galleria-ui` (keeping `src-tauri` compatible until retirement).
-2. Upgrade `crates/galleria-core` to LightCraft **`v0.22.0`** (`84fad67b`), remove inaccurate `"lightcraft-0.21"` strings, add `InProcessFrame` zero-IPC render output.
-3. Build `galleria-core` modules (`#![forbid(unsafe_code)]`, zero UI dependencies):
+### Phase 1: Core Upgrade, Op-Log Backend & Domain Architecture (#67 + #69 + #70) — **COMPLETE & VERIFIED GREEN**
+1. Added root Cargo workspace (`Cargo.toml` with `[profile.dev.package."*"] opt-level = 2` and `[profile.release]` thin LTO/strip) uniting `crates/galleria-core` and `crates/galleria-android-jni` (keeping `src-tauri` compatible until retirement).
+2. Upgraded `crates/galleria-core` to LightCraft **`v0.22.0`** (`84fad67b`), fixed engine version strings (`"lightcraft-0.22.0"`), added `InProcessFrame` zero-IPC render output.
+3. Built `galleria-core` modules (`#![forbid(unsafe_code)]`, zero UI dependencies enforced by CI `cargo tree` check):
    - `domain`: `Room`, full `FrameRecipe` + `.galleria-recipe.json`, `BoardProject` + layout solver, `ExhibitionScene`, `Chronicle` analytics/clusters, `SmartAlbum`, atomic `DomainStore`.
    - `catalog`: op-log `LibraryCatalog` wrapping `lightcraft-catalog` (`Journal`, `FsStore`, `LibraryLock`, undo/redo via inverse `Op`s, explicit snapshot policy, folder import with progress & cancellation, search/filter/sort, albums, tags, favorites, variants).
    - `preview`: disposable `ThumbnailService` wrapping `lightcraft-preview::PreviewCache` (`DiskCache` + memory LRU).
    - `migration`: read-only, resumable, idempotent SQLite v0.27.x → op-log migrator (behind `sqlite-migrate` feature).
    - `sync`: zero-cloud LAN sync protocol, pairing validation, and LWW → `Vec<Op>` batch translator.
    - `service`: unified `GalleriaCore` façade callable from both `iced` and Android JNI.
-4. Keep `crates/galleria-android-jni` compiling cleanly and passing tests without breaking any JNI signature.
-5. Update CI workflows (`build.yml`, `release.yml`, `android.yml`) LightCraft pin to `84fad67b66816941bd8b35adf86f60ec5155413c` (`v0.22.0`) and add `galleria-core` test checks.
-6. Comprehensive Rust test suite (`cargo test` across `galleria-core` + `galleria-android-jni`): op-log durability, undo/redo, snapshot & replay, SQLite fixture migration (including camelCase legacy edits, albums, tags, favorites, variants, idempotency, original DB untouched), LAN sync LWW op translation, preview cache rebuild after deletion, develop render & export smoke tests.
+4. Kept `crates/galleria-android-jni` 100% intact (all 9 JNI symbols preserved, `default-features = false` without SQLite C lib, arm64-v8a `.so` + Kotlin unit tests + Debug APK all green).
+5. Updated CI workflows (`core-rust-ci.yml`, `android.yml`, `build.yml`, `release.yml`) LightCraft pin to `84fad67b66816941bd8b35adf86f60ec5155413c` (`v0.22.0`).
+6. Passed all 6 integration tests (`core_integration.rs`) with 0 warnings in 0.04s on GitHub Actions.
 
-### Phase 2: Native Rust + `iced 0.14` Desktop UI (`crates/galleria-ui`) (#71)
+### Phase 2: Native Rust + `iced 0.14` Desktop UI (`crates/galleria-ui`) (#71) — **NEXT**
 1. Scaffold `crates/galleria-ui` (`iced 0.14`, `iced_anim 0.3.1`, `animate 0.8.0`, `rfd`) as a workspace member.
 2. Build M3 Expressive design system (`theme.rs`: warm ivory light & obsidian dark tonal tokens, typography, elevation, rounded pills, spring animations, floating bottom navigation dock).
 3. Implement all 5 rooms with exact 1:1 visual parity to the reference screenshots:
@@ -163,7 +163,19 @@ Saved reference screenshots in `/public/assets/aistudio/`:
 ## 6. Verification Log
 
 - **2026-12-07**:
-  - Installed `rustc 1.100.1` / `cargo 1.100.1`.
-  - Cloned `storytold/lightcraft` `v0.22.0` (`84fad67b66816941bd8b35adf86f60ec5155413c`) into `/app/lightcraft`.
+  - Verified LightCraft `v0.22.0` (`84fad67b66816941bd8b35adf86f60ec5155413c`) exact API details via CI:
+    - `lightcraft_engine::files::load_vec(bytes, max_edge, RawDecode::default())` (3 args).
+    - `DevelopSettings::from_untrusted_json(&val)` parses and clamps untrusted/migrated/peer JSON safely via `keep_in_range`.
+    - `lightcraft_catalog::Version` includes `auto: bool` field.
+    - `lightcraft_preview::Hasher128` exposes `str(...)` and `u64(...)` (no `u32(...)`).
   - Confirmed `iced 0.14.0` (`wgpu ^27`), `iced_anim 0.3.1`, `animate 0.8.0` on crates.io; LightCraft `v0.22.0` uses `wgpu 30.0.2`.
-  - Verified baseline `cargo check` on existing `galleria-core` against LightCraft `v0.22.0`: only 3 `load_vec` arity errors!
+  - **Phase 1 CI Verified Green** on branch `testing-rustgui-and-lightcraft-core` @ commit `cb9dc6e178d4ad2117a5f85f5e479350bd62c54f`:
+    - `Galleria Core Rust CI` (Run `47852067180`, Job `146743070249`): **PASS** — zero UI crate dependencies verified (`cargo tree`), workspace check & `--no-default-features` check passed with 0 warnings, all 6 integration tests passed in `0.04s`:
+      - `engine_v022_develop_render_export_and_xmp_roundtrip`
+      - `oplog_catalog_lock_import_cancel_undo_redo_and_replay`
+      - `sqlite_v027_migration_is_lossless_readonly_and_idempotent`
+      - `preview_cache_is_disposable_and_rebuilds_cleanly`
+      - `lan_sync_lww_translates_peer_bundle_into_linear_op_batch`
+      - `domain_models_board_layouts_and_atomic_persistence`
+    - `Android Build & Test` (Run `47852067122`, Job `146743070502`): **PASS** — `galleria-core` check, `libgalleria_android.so` (`aarch64-linux-android` release), Android Kotlin unit tests (`BUILD SUCCESSFUL`), and Debug APK (`BUILD SUCCESSFUL`).
+
