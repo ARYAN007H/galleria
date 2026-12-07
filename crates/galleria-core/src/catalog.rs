@@ -855,6 +855,7 @@ impl LibraryCatalog {
             name: name.into(),
             settings: Arc::new(parsed),
             created: Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            auto: false,
         });
         self.apply_ops(vec![Op::SetVersions { id: pid, versions }])
     }

@@ -12,7 +12,6 @@ use galleria_core::{
     SyncedPhotoRecord, SyncedRecipeRecord, ThumbnailService, DOMAIN_SCHEMA_VERSION, ENGINE_VERSION,
     LAN_SYNC_SCHEMA_V1,
 };
-use lightcraft_catalog::Flag;
 use lightcraft_codecs::encode::{encode_png, EncodeImage, EncodeMeta};
 use lightcraft_raster::Rgba8;
 use tempfile::tempdir;

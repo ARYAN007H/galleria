@@ -72,13 +72,13 @@ impl ThumbnailService {
     pub fn cache_key(path: &Path, max_edge: u32, develop_tag: Option<&str>) -> Hash128 {
         let mut h = Hasher128::new();
         h.str(path.to_string_lossy().as_ref());
-        h.u32(max_edge);
+        h.u64(u64::from(max_edge));
         if let Ok(meta) = std::fs::metadata(path) {
             h.u64(meta.len());
             if let Ok(mtime) = meta.modified() {
                 if let Ok(dur) = mtime.duration_since(UNIX_EPOCH) {
                     h.u64(dur.as_secs());
-                    h.u32(dur.subsec_nanos());
+                    h.u64(u64::from(dur.subsec_nanos()));
                 }
             }
         }

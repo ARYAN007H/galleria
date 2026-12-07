@@ -296,7 +296,7 @@ pub fn normalize_legacy_edit_params(value: &serde_json::Value) -> serde_json::Va
 /// and legacy camelCase `edit_params` blobs).
 pub fn parse_develop_settings(value: &serde_json::Value) -> Result<DevelopSettings, String> {
     let cleaned = normalize_legacy_edit_params(value);
-    DevelopSettings::from_json_clamped(&cleaned)
+    DevelopSettings::from_untrusted_json(&cleaned)
         .map_err(|e| format!("Invalid LightCraft v0.22.0 settings: {e}"))
 }
 

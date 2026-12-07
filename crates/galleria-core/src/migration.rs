@@ -357,6 +357,7 @@ pub fn migrate_sqlite_to_catalog(
                                 name: vname.clone(),
                                 settings: Arc::new(parsed),
                                 created: vcreated.clone(),
+                                auto: false,
                             });
                             report.variants_migrated += 1;
                         }
