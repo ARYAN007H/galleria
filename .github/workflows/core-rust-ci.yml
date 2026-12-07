@@ -1,0 +1,68 @@
+name: Galleria Core Rust CI
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'testing-rustgui-and-lightcraft-core'
+      - 'main'
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/**'
+      - '.github/workflows/core-rust-ci.yml'
+  pull_request:
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/**'
+      - '.github/workflows/core-rust-ci.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: core-rust-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core-and-jni:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout LightCraft v0.22.0 stable (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: storytold/lightcraft
+          ref: 84fad67b66816941bd8b35adf86f60ec5155413c
+          path: lightcraft
+
+      - name: Link LightCraft engine to sibling path Cargo expects
+        run: ln -s "$GITHUB_WORKSPACE/lightcraft" "$GITHUB_WORKSPACE/../lightcraft"
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+
+      - name: Verify galleria-core has zero UI crate dependencies (#69)
+        run: |
+          TREE=$(cargo tree -p galleria-core)
+          echo "$TREE" | grep -E "lightcraft-(engine|catalog|preview) v0\.22\.0"
+          if echo "$TREE" | grep -iE "(^|[[:space:]])(iced|egui|eframe|tauri|winit)[-_[:space:]]"; then
+            echo "ERROR: UI crate leaked into galleria-core!"
+            exit 1
+          fi
+
+      - name: Cargo check workspace (galleria-core + galleria-android-jni)
+        run: cargo check --workspace --all-targets
+
+      - name: Cargo check galleria-core without SQLite migrator (Android profile)
+        run: cargo check -p galleria-core --no-default-features
+
+      - name: Run galleria-core & workspace test suite
+        run: cargo test --workspace -- --nocapture

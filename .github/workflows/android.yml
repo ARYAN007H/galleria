@@ -7,6 +7,7 @@ on:
   push:
     branches:
       - 'feat/android-native-port'
+      - 'testing-rustgui-and-lightcraft-core'
       - 'main'
     paths:
       - 'android/**'
@@ -37,7 +38,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: storytold/lightcraft
-          ref: 662df66f1c08bdb1b1f1d0c1c638c4cef936d0b0
+          ref: 84fad67b66816941bd8b35adf86f60ec5155413c
           path: lightcraft
 
       - name: Link LightCraft engine to sibling path Cargo expects

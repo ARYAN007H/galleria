@@ -23,6 +23,8 @@ _site
 *.njsproj
 *.sln
 *.sw?
+/target/
+crates/*/target/
 src-tauri/target/
 vscode_history_flatpak/*
 vscode_history_oss/-4a8c90a/*

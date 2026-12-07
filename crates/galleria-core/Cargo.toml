@@ -1,15 +1,18 @@
 [package]
 name = "galleria-core"
-version = "0.21.0"
+version = "0.28.0"
 edition = "2021"
-rust-version = "1.78"
-description = "UI-agnostic Rust core for Galleria Expressive: LightCraft v0.21 GPU develop session, framing recipes, XMP & Lightroom catalog interop."
+rust-version = "1.95"
+description = "UI-agnostic Rust core for Galleria Expressive: LightCraft v0.22.0 engine, op-log catalog, preview cache, domain models, and zero-cloud LAN sync."
 
 [features]
-default = []
-# Enable LightCraft v0.21 AI subject/sky/object masking (SAM ONNX runtime)
+default = ["sqlite-migrate"]
+# Read-only one-way migrator from legacy v0.27.x SQLite libraries into the op-log catalog.
+# Disabled on Android builds (default-features = false) to avoid compiling bundled libsqlite3.
+sqlite-migrate = ["dep:rusqlite"]
+# Enable LightCraft v0.22.0 AI subject/sky/object masking (SAM 3 ONNX runtime)
 ai-masks = ["lightcraft-engine/sam"]
-# Enable LightCraft v0.21 neural denoise
+# Enable LightCraft v0.22.0 neural denoise
 denoise = ["lightcraft-engine/denoise"]
 
 [dependencies]
@@ -17,13 +20,13 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 bytemuck = "1"
 base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+walkdir = "2"
+thiserror = "2"
+rusqlite = { version = "0.32", features = ["bundled"], optional = true }
 
-# LightCraft v0.21 develop engine (https://github.com/storytold/lightcraft), MIT OR Apache-2.0.
-# Upgraded from v0.14.0 -> v0.21.0 (HDR mode, Lens Blur + AI focus, Point Color,
-# Process V4 film grain, 4x faster GPU median filter, Lightroom catalog ZIP import,
-# hot pixel removal, security budgets on presets/XMP/HEIF).
-# Consume from sibling checkout `../../../lightcraft/crates/*` (or switch to git = "https://github.com/storytold/lightcraft", tag = "v0.21.0").
-avif-serialize = "=0.8.9"
+# LightCraft v0.22.0 stable (https://github.com/storytold/lightcraft, tag v0.22.0,
+# commit 84fad67b66816941bd8b35adf86f60ec5155413c), MIT OR Apache-2.0.
 lightcraft-engine = { path = "../../../lightcraft/crates/engine", default-features = false }
 lightcraft-gpu = { path = "../../../lightcraft/crates/gpu" }
 lightcraft-pipeline = { path = "../../../lightcraft/crates/pipeline" }
@@ -33,3 +36,7 @@ lightcraft-raster = { path = "../../../lightcraft/crates/raster" }
 lightcraft-raw = { path = "../../../lightcraft/crates/raw" }
 lightcraft-meta = { path = "../../../lightcraft/crates/meta" }
 lightcraft-catalog = { path = "../../../lightcraft/crates/catalog" }
+lightcraft-preview = { path = "../../../lightcraft/crates/preview" }
+
+[dev-dependencies]
+tempfile = "3"

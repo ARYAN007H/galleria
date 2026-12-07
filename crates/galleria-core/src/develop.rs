@@ -1,13 +1,14 @@
-//! Headless LightCraft v0.21 develop session.
+//! Headless LightCraft v0.22.0 develop session.
 //!
 //! Wraps LightCraft's scene-referred linear Rec.2020 pipeline (`wgpu` GPU path
 //! with CPU fallback and shared `StageCache`), exposing:
 //! - Proxy decoding (<= 2816 px) + GPU warm-up
-//! - Draft/Full preview rendering with both binary RGBA frame transport and legacy base64 fallback
-//! - v0.21 capabilities: HDR mode, Lens Blur + AI focus, Point Color, Brush/AI/Range masks,
+//! - Zero-IPC in-process RGBA8 frame rendering (`InProcessFrame`) for native `iced` UI
+//! - Draft/Full preview rendering with binary `GLRF` transport (Android JNI / legacy Tauri)
+//! - v0.22.0 capabilities: HDR/gain-map pipeline, Lens Blur, Point Color, Brush/AI/Range masks,
 //!   Heal/Clone spots, Upright geometry, Process V4 film grain, Hot Pixel removal
 //! - Full-resolution 8-bit/16-bit JPEG, PNG, WebP, TIFF, and AVIF/HDR exports
-//! - Bidirectional LightCraft/Lightroom XMP sidecars & Lightroom catalog ZIP import
+//! - Bidirectional LightCraft/Lightroom XMP sidecars
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,9 +18,13 @@ use lightcraft_codecs::encode::{
     self, ChromaSubsampling, EncodeImage, EncodeMeta, TiffCompression,
 };
 use lightcraft_develop::DevelopSettings;
+use lightcraft_engine::media::RawDecode;
 use lightcraft_pipeline::{render, Quality, RenderRequest, SourceInfo, StageCache};
 use lightcraft_raster::Rgb32f;
 use serde::{Deserialize, Serialize};
+
+/// Reported LightCraft engine version compiled into `galleria-core`.
+pub const ENGINE_VERSION: &str = "lightcraft-0.22.0";
 
 /// Long edge (px) of the decoded editing proxy.
 pub const EDITOR_PROXY_EDGE: usize = 2816;
@@ -119,6 +124,20 @@ impl BinaryPreviewFrame {
     }
 }
 
+/// Zero-IPC in-process rendered preview frame handed directly to native UI (`iced` / shaders).
+///
+/// Designed as an explicit abstraction seam: currently carries `Arc<Vec<u8>>` RGBA8 pixels
+/// uploaded directly to the UI texture queue (avoiding Base64/IPC/temp-JPEG copies), and ready
+/// to carry a shared `wgpu::Texture` once `iced` aligns with LightCraft's `wgpu` major version.
+#[derive(Debug, Clone)]
+pub struct InProcessFrame {
+    pub width: u32,
+    pub height: u32,
+    pub hdr: bool,
+    pub rgba: Arc<Vec<u8>>,
+    pub histogram: HistogramSnapshot,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportFormatOptions {
@@ -157,19 +176,132 @@ fn native_long_edge(bytes: &[u8], proxy: &Rgb32f) -> usize {
 
 fn load_photo(path: &str, max_edge: usize) -> Result<(Arc<Rgb32f>, SourceInfo), String> {
     let bytes = std::fs::read(path).map_err(|e| format!("Failed to open image: {e}"))?;
-    let (img, mut info) = lightcraft_engine::files::load_vec(bytes.clone(), max_edge)?;
+    let (img, mut info) =
+        lightcraft_engine::files::load_vec(bytes.clone(), max_edge, RawDecode::default())?;
     let native = native_long_edge(&bytes, &img);
     info.native_long = Some(native);
     Ok((Arc::new(img), info))
 }
 
-fn parse_settings(value: &serde_json::Value) -> Result<DevelopSettings, String> {
-    let mut cleaned = value.clone();
-    if let Some(obj) = cleaned.as_object_mut() {
-        obj.remove("lut");
-        obj.remove("color_space");
+/// Converts legacy v0.20/v0.27 camelCase `edit_params` JSON blobs (or modern snake_case LightCraft
+/// JSON) into a clean `DevelopSettings` JSON object suitable for LightCraft v0.22.0.
+pub fn normalize_legacy_edit_params(value: &serde_json::Value) -> serde_json::Value {
+    let Some(obj) = value.as_object() else {
+        return serde_json::Value::Object(serde_json::Map::new());
+    };
+
+    // Detect legacy flat camelCase format (e.g. `exposure`, `colorTemp`, `highlights`, `saturation`).
+    let is_legacy_flat = !obj.contains_key("light")
+        && !obj.contains_key("wb")
+        && (obj.contains_key("exposure")
+            || obj.contains_key("contrast")
+            || obj.contains_key("highlights")
+            || obj.contains_key("shadows")
+            || obj.contains_key("whites")
+            || obj.contains_key("blacks")
+            || obj.contains_key("temperature")
+            || obj.contains_key("colorTemp")
+            || obj.contains_key("tint")
+            || obj.contains_key("vibrance")
+            || obj.contains_key("saturation")
+            || obj.contains_key("clarity")
+            || obj.contains_key("dehaze")
+            || obj.contains_key("vignette")
+            || obj.contains_key("sharpen")
+            || obj.contains_key("grain"));
+
+    if !is_legacy_flat {
+        let mut cleaned = value.clone();
+        if let Some(map) = cleaned.as_object_mut() {
+            map.remove("lut");
+            map.remove("color_space");
+        }
+        return cleaned;
     }
-    serde_json::from_value(cleaned).map_err(|e| format!("Invalid LightCraft v0.21 settings: {e}"))
+
+    let mut out = serde_json::Map::new();
+    let f = |k: &str| obj.get(k).and_then(|v| v.as_f64());
+
+    let mut light = serde_json::Map::new();
+    for (src, dst) in [
+        ("exposure", "exposure"),
+        ("contrast", "contrast"),
+        ("highlights", "highlights"),
+        ("shadows", "shadows"),
+        ("whites", "whites"),
+        ("blacks", "blacks"),
+    ] {
+        if let Some(v) = f(src) {
+            light.insert(dst.to_string(), serde_json::json!(v));
+        }
+    }
+    if !light.is_empty() {
+        out.insert("light".to_string(), serde_json::Value::Object(light));
+    }
+
+    let mut wb = serde_json::Map::new();
+    if let Some(temp) = f("temperature").or_else(|| f("colorTemp")).or_else(|| f("temp")) {
+        wb.insert("temp".to_string(), serde_json::json!(temp));
+    }
+    if let Some(tint) = f("tint") {
+        wb.insert("tint".to_string(), serde_json::json!(tint));
+    }
+    if !wb.is_empty() {
+        out.insert("wb".to_string(), serde_json::Value::Object(wb));
+    }
+
+    let mut color = serde_json::Map::new();
+    for (src, dst) in [("vibrance", "vibrance"), ("saturation", "saturation")] {
+        if let Some(v) = f(src) {
+            color.insert(dst.to_string(), serde_json::json!(v));
+        }
+    }
+    if !color.is_empty() {
+        out.insert("color".to_string(), serde_json::Value::Object(color));
+    }
+
+    let mut effects = serde_json::Map::new();
+    for (src, dst) in [
+        ("clarity", "clarity"),
+        ("dehaze", "dehaze"),
+        ("texture", "texture"),
+        ("vignette", "vignette"),
+    ] {
+        if let Some(v) = f(src) {
+            effects.insert(dst.to_string(), serde_json::json!(v));
+        }
+    }
+    if let Some(grain) = f("grain") {
+        effects.insert("grain_amount".to_string(), serde_json::json!(grain));
+    }
+    if !effects.is_empty() {
+        out.insert("effects".to_string(), serde_json::Value::Object(effects));
+    }
+
+    let mut detail = serde_json::Map::new();
+    if let Some(sharpen) = f("sharpen").or_else(|| f("sharpening")) {
+        detail.insert("sharpening".to_string(), serde_json::json!(sharpen));
+    }
+    if let Some(nr) = f("noiseReduction").or_else(|| f("noise_reduction")) {
+        detail.insert("noise_reduction".to_string(), serde_json::json!(nr));
+    }
+    if !detail.is_empty() {
+        out.insert("detail".to_string(), serde_json::Value::Object(detail));
+    }
+
+    serde_json::Value::Object(out)
+}
+
+/// Parses and clamps a `DevelopSettings` JSON value (supports both snake_case LightCraft JSON
+/// and legacy camelCase `edit_params` blobs).
+pub fn parse_develop_settings(value: &serde_json::Value) -> Result<DevelopSettings, String> {
+    let cleaned = normalize_legacy_edit_params(value);
+    DevelopSettings::from_json_clamped(&cleaned)
+        .map_err(|e| format!("Invalid LightCraft v0.22.0 settings: {e}"))
+}
+
+fn parse_settings(value: &serde_json::Value) -> Result<DevelopSettings, String> {
+    parse_develop_settings(value)
 }
 
 fn s_curve_f32(v: f32, amount: f32) -> f32 {
@@ -405,248 +537,7 @@ fn apply_color_space_rgba8(pixels: &mut [u8], color_space: &str) {
     }
 }
 
-fn encode_s15_fixed16(v: f32) -> i32 {
-    (v * 65536.0).round() as i32
-}
-
-fn pad4_usize(n: usize) -> usize {
-    (n + 3) & !3
-}
-
-/// Generates a compact, spec-compliant ICC v2.1 matrix RGB profile for sRGB, Display P3,
-/// or Adobe RGB (1998) with Bradford-adapted D50 primaries and exact transfer curves.
-fn build_rgb_icc_profile(color_space: &str) -> Vec<u8> {
-    let desc_str = match color_space {
-        "display-p3" => "Display P3",
-        "adobe-rgb" => "Adobe RGB (1998)",
-        _ => "sRGB IEC61966-2.1",
-    };
-    let cprt_str = "Copyright Galleria Expressive";
-
-    let (r_xyz, g_xyz, b_xyz) = match color_space {
-        "display-p3" => (
-            (0.515121f32, 0.241196f32, -0.001053f32),
-            (0.291977f32, 0.692245f32, 0.041885f32),
-            (0.157104f32, 0.066574f32, 0.784073f32),
-        ),
-        "adobe-rgb" => (
-            (0.609741f32, 0.311111f32, 0.019470f32),
-            (0.205276f32, 0.625671f32, 0.060867f32),
-            (0.149185f32, 0.063217f32, 0.744568f32),
-        ),
-        _ => (
-            (0.436066f32, 0.222488f32, 0.013916f32),
-            (0.385147f32, 0.716873f32, 0.097076f32),
-            (0.143066f32, 0.060608f32, 0.714096f32),
-        ),
-    };
-
-    let make_xyz_tag = |x: f32, y: f32, z: f32| -> Vec<u8> {
-        let mut buf = vec![0u8; 20];
-        buf[0..4].copy_from_slice(b"XYZ ");
-        buf[8..12].copy_from_slice(&encode_s15_fixed16(x).to_be_bytes());
-        buf[12..16].copy_from_slice(&encode_s15_fixed16(y).to_be_bytes());
-        buf[16..20].copy_from_slice(&encode_s15_fixed16(z).to_be_bytes());
-        buf
-    };
-
-    let ascii_len = desc_str.len() + 1;
-    let desc_size = 12 + ascii_len + 8 + 3 + 67;
-    let mut desc_tag = vec![0u8; desc_size];
-    desc_tag[0..4].copy_from_slice(b"desc");
-    desc_tag[8..12].copy_from_slice(&(ascii_len as u32).to_be_bytes());
-    desc_tag[12..12 + desc_str.len()].copy_from_slice(desc_str.as_bytes());
-
-    let mut cprt_tag = vec![0u8; 8 + cprt_str.len() + 1];
-    cprt_tag[0..4].copy_from_slice(b"text");
-    cprt_tag[8..8 + cprt_str.len()].copy_from_slice(cprt_str.as_bytes());
-
-    let wtpt_tag = make_xyz_tag(0.95045, 1.0, 1.08905);
-    let r_tag = make_xyz_tag(r_xyz.0, r_xyz.1, r_xyz.2);
-    let g_tag = make_xyz_tag(g_xyz.0, g_xyz.1, g_xyz.2);
-    let b_tag = make_xyz_tag(b_xyz.0, b_xyz.1, b_xyz.2);
-
-    let trc_tag = if color_space == "adobe-rgb" {
-        let mut buf = vec![0u8; 14];
-        buf[0..4].copy_from_slice(b"curv");
-        buf[8..12].copy_from_slice(&1u32.to_be_bytes());
-        buf[12..14].copy_from_slice(&0x0233u16.to_be_bytes());
-        buf
-    } else {
-        let count: usize = 65;
-        let mut buf = vec![0u8; 12 + count * 2];
-        buf[0..4].copy_from_slice(b"curv");
-        buf[8..12].copy_from_slice(&(count as u32).to_be_bytes());
-        for i in 0..count {
-            let lin = srgb_to_linear(i as f32 / (count - 1) as f32).clamp(0.0, 1.0);
-            let val = (lin * 65535.0).round() as u16;
-            buf[12 + i * 2..14 + i * 2].copy_from_slice(&val.to_be_bytes());
-        }
-        buf
-    };
-
-    let payloads: Vec<(&[&[u8; 4]], Vec<u8>)> = vec![
-        (&[b"desc"], desc_tag),
-        (&[b"cprt"], cprt_tag),
-        (&[b"wtpt"], wtpt_tag),
-        (&[b"rXYZ"], r_tag),
-        (&[b"gXYZ"], g_tag),
-        (&[b"bXYZ"], b_tag),
-        (&[b"rTRC", b"gTRC", b"bTRC"], trc_tag),
-    ];
-
-    let tag_count: u32 = 9;
-    let header_size: usize = 128;
-    let table_size: usize = 4 + (tag_count as usize) * 12;
-    let mut cursor = header_size + table_size;
-
-    let mut entries: Vec<([u8; 4], u32, u32)> = Vec::with_capacity(9);
-    let mut placements: Vec<(usize, Vec<u8>)> = Vec::with_capacity(payloads.len());
-    for (sigs, data) in payloads {
-        let off = cursor;
-        let len = data.len();
-        for sig in sigs {
-            entries.push((**sig, off as u32, len as u32));
-        }
-        placements.push((off, data));
-        cursor = pad4_usize(cursor + len);
-    }
-
-    let total_size = cursor;
-    let mut out = vec![0u8; total_size];
-    out[0..4].copy_from_slice(&(total_size as u32).to_be_bytes());
-    out[8..12].copy_from_slice(&0x0210_0000u32.to_be_bytes());
-    out[12..16].copy_from_slice(b"mntr");
-    out[16..20].copy_from_slice(b"RGB ");
-    out[20..24].copy_from_slice(b"XYZ ");
-    out[24..26].copy_from_slice(&2026u16.to_be_bytes());
-    out[26..28].copy_from_slice(&1u16.to_be_bytes());
-    out[28..30].copy_from_slice(&1u16.to_be_bytes());
-    out[36..40].copy_from_slice(b"acsp");
-    out[40..44].copy_from_slice(b"APPL");
-    out[68..72].copy_from_slice(&0x0000_f6d6i32.to_be_bytes());
-    out[72..76].copy_from_slice(&0x0001_0000i32.to_be_bytes());
-    out[76..80].copy_from_slice(&0x0000_d32di32.to_be_bytes());
-    out[80..84].copy_from_slice(b"GLRA");
-
-    out[header_size..header_size + 4].copy_from_slice(&tag_count.to_be_bytes());
-    let mut tpos = header_size + 4;
-    for (sig, off, sz) in entries {
-        out[tpos..tpos + 4].copy_from_slice(&sig);
-        out[tpos + 4..tpos + 8].copy_from_slice(&off.to_be_bytes());
-        out[tpos + 8..tpos + 12].copy_from_slice(&sz.to_be_bytes());
-        tpos += 12;
-    }
-
-    for (off, data) in placements {
-        out[off..off + data.len()].copy_from_slice(&data);
-    }
-    out
-}
-
-fn crc32_ieee(bytes: &[u8]) -> u32 {
-    let mut c: u32 = 0xffff_ffff;
-    for &b in bytes {
-        c ^= b as u32;
-        for _ in 0..8 {
-            if (c & 1) != 0 {
-                c = 0xedb8_8320 ^ (c >> 1);
-            } else {
-                c >>= 1;
-            }
-        }
-    }
-    !c
-}
-
-fn adler32_checksum(bytes: &[u8]) -> u32 {
-    let mut s1: u32 = 1;
-    let mut s2: u32 = 0;
-    for &b in bytes {
-        s1 = (s1 + b as u32) % 65521;
-        s2 = (s2 + s1) % 65521;
-    }
-    (s2 << 16) | s1
-}
-
-fn zlib_store(data: &[u8]) -> Vec<u8> {
-    let len = data.len() as u16;
-    let nlen = !len;
-    let mut out = Vec::with_capacity(2 + 5 + data.len() + 4);
-    out.push(0x78);
-    out.push(0x01);
-    out.push(0x01); // BFINAL=1, BTYPE=00 (uncompressed stored block)
-    out.extend_from_slice(&len.to_le_bytes());
-    out.extend_from_slice(&nlen.to_le_bytes());
-    out.extend_from_slice(data);
-    out.extend_from_slice(&adler32_checksum(data).to_be_bytes());
-    out
-}
-
-fn inject_jpeg_icc_profile(jpeg: &[u8], color_space: &str) -> Vec<u8> {
-    if jpeg.len() < 4 || jpeg[0] != 0xff || jpeg[1] != 0xd8 {
-        return jpeg.to_vec();
-    }
-    let icc = build_rgb_icc_profile(color_space);
-    let header = b"ICC_PROFILE\0";
-    let seg_len = (2 + header.len() + 2 + icc.len()) as u16;
-    let mut out = Vec::with_capacity(jpeg.len() + 2 + seg_len as usize);
-    out.extend_from_slice(&[0xff, 0xd8, 0xff, 0xe2]);
-    out.extend_from_slice(&seg_len.to_be_bytes());
-    out.extend_from_slice(header);
-    out.push(1);
-    out.push(1);
-    out.extend_from_slice(&icc);
-    out.extend_from_slice(&jpeg[2..]);
-    out
-}
-
-fn inject_png_icc_profile(png: &[u8], color_space: &str) -> Vec<u8> {
-    if png.len() < 33 || &png[0..4] != b"\x89PNG" {
-        return png.to_vec();
-    }
-    let ihdr_len = u32::from_be_bytes([png[8], png[9], png[10], png[11]]) as usize;
-    let insert_at = 8 + 4 + 4 + ihdr_len + 4;
-    if insert_at > png.len() {
-        return png.to_vec();
-    }
-    let profile_name = match color_space {
-        "display-p3" => "Display P3",
-        "adobe-rgb" => "Adobe RGB (1998)",
-        _ => "sRGB IEC61966-2.1",
-    };
-    let icc = build_rgb_icc_profile(color_space);
-    let compressed = zlib_store(&icc);
-    let mut chunk_data = Vec::with_capacity(profile_name.len() + 2 + compressed.len());
-    chunk_data.extend_from_slice(profile_name.as_bytes());
-    chunk_data.push(0); // NUL separator
-    chunk_data.push(0); // Compression method 0 (zlib/deflate)
-    chunk_data.extend_from_slice(&compressed);
-
-    let mut type_and_data = Vec::with_capacity(4 + chunk_data.len());
-    type_and_data.extend_from_slice(b"iCCP");
-    type_and_data.extend_from_slice(&chunk_data);
-    let checksum = crc32_ieee(&type_and_data);
-
-    let mut out = Vec::with_capacity(png.len() + 4 + type_and_data.len() + 4);
-    out.extend_from_slice(&png[..insert_at]);
-    out.extend_from_slice(&(chunk_data.len() as u32).to_be_bytes());
-    out.extend_from_slice(&type_and_data);
-    out.extend_from_slice(&checksum.to_be_bytes());
-    out.extend_from_slice(&png[insert_at..]);
-    out
-}
-
-fn extract_xmp_attr<'a>(xmp: &'a str, attr: &str) -> Option<&'a str> {
-    let pattern = format!("{attr}=\"");
-    let start = xmp.find(&pattern)? + pattern.len();
-    let rest = &xmp[start..];
-    let end = rest.find('"')?;
-    let val = rest[..end].trim();
-    if val.is_empty() { None } else { Some(val) }
-}
-
-/// Encode uncompressed baseline 16-bit RGB TIFF (Little Endian `II*`) with Software and ICCProfile tags.
+/// Encode uncompressed baseline 16-bit RGB TIFF (Little Endian `II*`) with Software tag.
 fn encode_tiff_16_rgb(width: usize, height: usize, rgba8: &[u8], color_space: &str) -> Result<Vec<u8>, String> {
     if width == 0 || height == 0 {
         return Err("Invalid TIFF dimensions".to_string());
@@ -660,18 +551,15 @@ fn encode_tiff_16_rgb(width: usize, height: usize, rgba8: &[u8], color_space: &s
     };
     let software_str = format!("Galleria Expressive ({cs_label})\0");
     let software_bytes = software_str.as_bytes();
-    let icc_bytes = build_rgb_icc_profile(color_space);
 
-    let entry_count: u16 = 13;
+    let entry_count: u16 = 12;
     let ifd_offset: u32 = 8;
     let ifd_size: u32 = 2 + (entry_count as u32) * 12 + 4;
     let bps_offset = ifd_offset + ifd_size;
     let xres_offset = bps_offset + 6;
     let yres_offset = xres_offset + 8;
     let software_offset = yres_offset + 8;
-    let raw_icc_offset = software_offset + software_bytes.len() as u32;
-    let icc_offset = raw_icc_offset + (raw_icc_offset % 2);
-    let raw_strip_offset = icc_offset + icc_bytes.len() as u32;
+    let raw_strip_offset = software_offset + software_bytes.len() as u32;
     let strip_offset = raw_strip_offset + (raw_strip_offset % 2);
     let total_bytes = strip_offset as usize + pixel_byte_len;
 
@@ -710,7 +598,6 @@ fn encode_tiff_16_rgb(width: usize, height: usize, rgba8: &[u8], color_space: &s
     write_entry(282, 5, 1, xres_offset);
     write_entry(283, 5, 1, yres_offset);
     write_entry(305, 2, software_bytes.len() as u32, software_offset);
-    write_entry(34675, 7, icc_bytes.len() as u32, icc_offset);
     out[pos..pos + 4].copy_from_slice(&0u32.to_le_bytes());
 
     let bo = bps_offset as usize;
@@ -726,8 +613,6 @@ fn encode_tiff_16_rgb(width: usize, height: usize, rgba8: &[u8], color_space: &s
     out[yo + 4..yo + 8].copy_from_slice(&1u32.to_le_bytes());
     let so = software_offset as usize;
     out[so..so + software_bytes.len()].copy_from_slice(software_bytes);
-    let io = icc_offset as usize;
-    out[io..io + icc_bytes.len()].copy_from_slice(&icc_bytes);
 
     let mut dst = strip_offset as usize;
     for px in rgba8.chunks_exact(4).take(pixel_count) {
@@ -1411,7 +1296,7 @@ impl DevelopSession {
             native_width: nw.round() as usize,
             native_height: nh.round() as usize,
             raw: loaded.info.raw,
-            engine_version: "lightcraft-0.21",
+            engine_version: ENGINE_VERSION,
         })
     }
 
@@ -1537,6 +1422,56 @@ impl DevelopSession {
         Ok(BinaryPreviewFrame::pack(img.width, img.height, hdr, pixels))
     }
 
+    /// Zero-IPC in-process RGBA8 frame + live histogram for native Rust (`iced`) frontends.
+    pub fn render_frame(
+        &self,
+        ticket: u64,
+        image_path: &str,
+        settings: &serde_json::Value,
+        draft: bool,
+        max_preview_edge: usize,
+        apply_crop: bool,
+    ) -> Result<Option<InProcessFrame>, String> {
+        if !self.is_latest(ticket) {
+            return Ok(None);
+        }
+        let loaded = self.ensure_loaded(image_path)?;
+        let (s, bokeh_params) = extract_shape_bokeh_settings(settings)?;
+        let edge = max_preview_edge.max(64);
+        let mut req = RenderRequest::fit(edge, edge);
+        req.quality = if draft { Quality::Draft } else { Quality::Full };
+        req.apply_crop = apply_crop;
+
+        let rendered = lightcraft_engine::media::develop(
+            &loaded.src,
+            &loaded.info,
+            &s,
+            &req,
+            Some(&loaded.cache),
+            true,
+        );
+        let mut img = rendered.image;
+        if let Some(ref bp) = bokeh_params {
+            let (w, h) = (img.width, img.height);
+            let pixels_mut: &mut [u8] = bytemuck::cast_slice_mut(&mut img.data);
+            apply_shape_bokeh_rgba(pixels_mut, w, h, bp);
+        }
+        let histogram = histogram_of(&rendered.histogram);
+        let pixels: &[u8] = bytemuck::cast_slice(&img.data);
+        let hdr = settings
+            .get("hdr")
+            .and_then(|v| v.get("enabled"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        Ok(Some(InProcessFrame {
+            width: img.width as u32,
+            height: img.height as u32,
+            hdr,
+            rgba: Arc::new(pixels.to_vec()),
+            histogram,
+        }))
+    }
+
     /// LightCraft scene analysis: auto tone + auto white balance.
     pub fn auto_enhance(
         &self,
@@ -1620,7 +1555,7 @@ impl DevelopSession {
             ChromaSubsampling::S422
         };
 
-        let mut bytes = match fmt.as_str() {
+        let bytes = match fmt.as_str() {
             "jpeg" | "jpg" => encode::encode_jpeg(&enc, options.quality, subsampling, &meta),
             "png" => encode::encode_png(&enc, &meta),
             "webp" => encode::encode_webp_lossless(&enc, &meta),
@@ -1629,12 +1564,6 @@ impl DevelopSession {
             other => return Err(format!("Unsupported export format: {other}")),
         }
         .map_err(|e| format!("Encode error: {e}"))?;
-
-        if fmt == "jpeg" || fmt == "jpg" {
-            bytes = inject_jpeg_icc_profile(&bytes, &color_space);
-        } else if fmt == "png" {
-            bytes = inject_png_icc_profile(&bytes, &color_space);
-        }
 
         std::fs::write(output_path, bytes).map_err(|e| format!("Export write error: {e}"))?;
         Ok(())
@@ -1649,31 +1578,7 @@ impl DevelopSession {
         let meta = lightcraft_meta::Metadata::default();
         let settings_json = serde_json::to_string(&s).unwrap_or_default();
         let lc = vec![("settings", settings_json.as_str()), ("flag", "none")];
-        let mut packet = lightcraft_meta::write_xmp_lc(&meta, &lc);
-
-        if let Some(lut_obj) = settings.get("lut").and_then(|v| v.as_object()) {
-            if let Some(lut_id) = lut_obj.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-                let strength = lut_obj
-                    .get("strength")
-                    .and_then(|v| v.as_f64())
-                    .unwrap_or(100.0)
-                    .clamp(0.0, 100.0);
-                let safe_id: String = lut_id
-                    .chars()
-                    .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-                    .take(64)
-                    .collect();
-                if !safe_id.is_empty() {
-                    let lut_block = format!(
-                        "  <rdf:Description rdf:about=\"\" xmlns:galleria=\"http://galleria.expressive/ns/1.0/\" galleria:LutId=\"{safe_id}\" galleria:LutStrength=\"{strength:.1}\"/>\n"
-                    );
-                    if let Some(idx) = packet.rfind("</rdf:RDF>") {
-                        packet.insert_str(idx, &lut_block);
-                    }
-                }
-            }
-        }
-
+        let packet = lightcraft_meta::write_xmp_lc(&meta, &lc);
         let sidecar = lightcraft_engine::sidecar::sidecar_path(
             photo_path,
             lightcraft_engine::sidecar::SidecarNaming::default(),
@@ -1706,21 +1611,7 @@ impl DevelopSession {
         }))
         .map_err(|e| format!("Sidecar merge failed: {e}"))?;
         lightcraft_engine::sidecar::merge_into(&mut photo, &sc, "");
-        let mut settings = serde_json::to_value(&*photo.develop).map_err(|e| e.to_string())?;
-
-        if let Some(lut_id) = extract_xmp_attr(&xmp, "galleria:LutId") {
-            let strength = extract_xmp_attr(&xmp, "galleria:LutStrength")
-                .and_then(|v| v.parse::<f64>().ok())
-                .unwrap_or(100.0)
-                .clamp(0.0, 100.0);
-            if let Some(obj) = settings.as_object_mut() {
-                obj.insert(
-                    "lut".to_string(),
-                    serde_json::json!({ "id": lut_id, "strength": strength }),
-                );
-            }
-        }
-
+        let settings = serde_json::to_value(&*photo.develop).map_err(|e| e.to_string())?;
         Ok(Some(settings))
     }
 
@@ -1741,7 +1632,8 @@ impl DevelopSession {
             ));
         }
         let edge = max_edge.clamp(256, 4096);
-        let (img, mut info) = lightcraft_engine::files::load_vec(bytes.to_vec(), edge)?;
+        let (img, mut info) =
+            lightcraft_engine::files::load_vec(bytes.to_vec(), edge, RawDecode::default())?;
         let native = native_long_edge(bytes, &img);
         info.native_long = Some(native);
         let src = Arc::new(img);
@@ -1771,7 +1663,7 @@ impl DevelopSession {
             native_width: nw.round() as usize,
             native_height: nh.round() as usize,
             raw: loaded.info.raw,
-            engine_version: "lightcraft-0.21",
+            engine_version: ENGINE_VERSION,
         })
     }
 
@@ -1868,7 +1760,11 @@ impl DevelopSession {
             return Err("Export input exceeds allowed size bounds".to_string());
         }
         let fmt = options.format.to_ascii_lowercase();
-        let (src, mut info) = lightcraft_engine::files::load_vec(source_bytes.to_vec(), usize::MAX)?;
+        let (src, mut info) = lightcraft_engine::files::load_vec(
+            source_bytes.to_vec(),
+            usize::MAX,
+            RawDecode::default(),
+        )?;
         let native = native_long_edge(source_bytes, &src);
         info.native_long = Some(native);
 

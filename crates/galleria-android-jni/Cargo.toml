@@ -1,21 +1,16 @@
 [package]
 name = "galleria-android-jni"
-version = "0.27.1"
+version = "0.28.0"
 edition = "2021"
-rust-version = "1.78"
-description = "JNI bridge exposing Galleria Core (LightCraft v0.21) to the native Kotlin/Compose Android app."
+rust-version = "1.95"
+description = "JNI bridge exposing Galleria Core (LightCraft v0.22.0) to the native Kotlin/Compose Android app."
 
 [lib]
 name = "galleria_android"
 crate-type = ["cdylib"]
 
 [dependencies]
-galleria-core = { path = "../galleria-core" }
+# Disable desktop-only sqlite-migrate feature on Android so libgalleria_android.so stays lean.
+galleria-core = { path = "../galleria-core", default-features = false }
 jni = "0.21"
 serde_json = "1"
-
-[profile.release]
-opt-level = 3
-lto = "thin"
-codegen-units = 1
-strip = "symbols"

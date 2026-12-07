@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/galleria-core",
+    "crates/galleria-android-jni",
+]
+# Keep the legacy Tauri shell isolated on its own manifest until the native iced UI reaches parity (#71).
+exclude = [
+    "src-tauri",
+]
+
+# Keep LightCraft's f32 develop pipeline responsive in dev & test builds.
+[profile.dev.package."*"]
+opt-level = 2
+debug = false

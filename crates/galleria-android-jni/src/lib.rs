@@ -83,7 +83,9 @@ pub extern "system" fn Java_com_galleria_android_engine_NativeLightCraftBridge_n
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
 ) -> jstring {
-    let result = catch_unwind(AssertUnwindSafe(|| env.new_string("lightcraft-0.21-android")));
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        env.new_string("lightcraft-0.22.0-android")
+    }));
     match result {
         Ok(Ok(s)) => s.into_raw(),
         _ => std::ptr::null_mut(),

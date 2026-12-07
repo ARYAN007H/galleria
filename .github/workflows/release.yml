@@ -33,7 +33,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: storytold/lightcraft
-          ref: 662df66f1c08bdb1b1f1d0c1c638c4cef936d0b0
+          ref: 84fad67b66816941bd8b35adf86f60ec5155413c
           path: lightcraft
 
       - name: link engine to the path Cargo expects (posix)
@@ -49,7 +49,7 @@ jobs:
         if: matrix.platform == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf squashfs-tools desktop-file-utils
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf squashfs-tools
 
       - name: setup node
         uses: actions/setup-node@v4
@@ -100,10 +100,13 @@ jobs:
           # --appimage-extract leaves 0700 dirs; appimagetool refuses to package
           # an AppDir that other users cannot read/execute.
           chmod -R a+rX squashfs-root
-          curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-x86_64.AppImage
-          echo "46fdd785094c7f6e545b61afcfb0f3d98d8eab243f644b4b17698c01d06083d1  appimagetool" | sha256sum -c -
-          chmod +x appimagetool
-          ARCH=x86_64 ./appimagetool --appimage-extract-and-run squashfs-root repacked.AppImage
+          TOOL=$(find "$HOME/.cache/tauri" -maxdepth 3 -type f -name 'appimagetool*.AppImage' 2>/dev/null | head -1 || true)
+          if [ -z "$TOOL" ]; then
+            curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-x86_64.AppImage
+            chmod +x appimagetool
+            TOOL="./appimagetool"
+          fi
+          ARCH=x86_64 "$TOOL" --appimage-extract-and-run squashfs-root repacked.AppImage
           mv -f repacked.AppImage "$f"
           gh release upload "${{ github.ref_name }}" "$f" --clobber
 
@@ -214,8 +217,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p release-assets
-          gh release download "${{ github.ref_name }}" --repo "${{ github.repository }}" --dir release-assets --pattern '*' --skip-existing
+          gh release download "${{ github.ref_name }}" --dir release-assets --pattern '*' --skip-existing
           rm -f release-assets/SHA256SUMS.txt
           (cd release-assets && sha256sum * > ../SHA256SUMS.txt)
           cat SHA256SUMS.txt
-          gh release upload "${{ github.ref_name }}" --repo "${{ github.repository }}" SHA256SUMS.txt --clobber
+          gh release upload "${{ github.ref_name }}" SHA256SUMS.txt --clobber

@@ -1,10 +1,10 @@
 [package]
 name = "galleria_expressive"
-version = "0.27.9"
-description = "Personal art museum, EXIF print atelier, and LightCraft v0.21 GPU RAW darkroom"
+version = "0.27.8"
+description = "Personal art museum, EXIF print atelier, and LightCraft v0.22.0 GPU RAW darkroom"
 authors = ["ARYAN007H"]
 edition = "2021"
-rust-version = "1.78"
+rust-version = "1.95"
 
 [lib]
 name = "galleria_expressive"
