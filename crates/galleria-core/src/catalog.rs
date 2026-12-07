@@ -874,10 +874,14 @@ impl LibraryCatalog {
             .versions
             .get(variant_idx)
             .ok_or_else(|| CatalogError::InvalidDevelopSettings("Variant index out of bounds".into()))?;
-        let settings = ver.settings.as_ref().clone();
+        let settings = Arc::clone(&ver.settings);
+        let label = format!("Apply Variant: {}", ver.name);
+        let now = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
         self.apply_ops(vec![Op::SetDevelop {
             id: pid,
-            settings: Box::new(settings),
+            settings,
+            label,
+            edited: Some(now),
         }])
     }
 
