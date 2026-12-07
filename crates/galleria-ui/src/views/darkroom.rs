@@ -5,8 +5,9 @@
 
 use galleria_core::Room;
 use iced::border::Radius;
+use iced::mouse::ScrollDelta;
 use iced::widget::{
-    button, column, container, image, row, scrollable, slider, stack, text, Space,
+    button, column, container, image, mouse_area, row, scrollable, slider, stack, text, Space,
 };
 use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Padding};
 
@@ -204,14 +205,32 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
         CompareMode::Single => app.darkroom_preview.as_ref(),
     };
 
-    let stage_w = 880.0f32;
-    let stage_h = 560.0f32;
+    let max_stage_w = 880.0f32;
+    let max_stage_h = 560.0f32;
+    let (img_nat_w, img_nat_h) = app
+        .darkroom_dev_rgba
+        .as_ref()
+        .or(app.darkroom_orig_rgba.as_ref())
+        .map(|b| (b.width.max(1) as f32, b.height.max(1) as f32))
+        .unwrap_or((880.0, 560.0));
+    let fit_scale = (max_stage_w / img_nat_w).min(max_stage_h / img_nat_h);
+    let stage_w = (img_nat_w * fit_scale * app.darkroom_zoom).clamp(160.0, 3200.0);
+    let stage_h = (img_nat_h * fit_scale * app.darkroom_zoom).clamp(120.0, 2400.0);
+
+    let crop_aspect_num: Option<f32> = match app.sliders.crop_aspect.as_str() {
+        "1:1" => Some(1.0),
+        "4:5" => Some(0.8),
+        "4:3" => Some(4.0 / 3.0),
+        "3:2" => Some(1.5),
+        "16:9" => Some(16.0 / 9.0),
+        _ => None,
+    };
 
     let stage_img: Element<'_, Message> = if let Some(h) = preview_handle {
         let img = image(h.clone())
             .width(Length::Fixed(stage_w))
             .height(Length::Fixed(stage_h))
-            .content_fit(ContentFit::Contain);
+            .content_fit(ContentFit::Fill);
 
         let overlay: Option<Element<'_, Message>> = if app.compare_mode == CompareMode::Split {
             Some(darkroom_stage_overlay(
@@ -234,6 +253,42 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
             Some(darkroom_stage_overlay(
                 StageOverlayMode::Crop {
                     rect: app.sliders.crop_rect,
+                    aspect: crop_aspect_num,
+                },
+                stage_w,
+                stage_h,
+            ))
+        } else if app.darkroom_tab == DarkroomTab::Masks
+            && (app.mask_overlay || !app.sliders.masks.is_empty())
+        {
+            let active_m = app.sliders.masks.get(app.active_mask_idx);
+            let linear = active_m.map(|m| m.linear);
+            let radial = active_m.map(|m| m.radial);
+            let strokes = active_m.map(|m| m.strokes.clone()).unwrap_or_default();
+            Some(darkroom_stage_overlay(
+                StageOverlayMode::Mask {
+                    tool: app.active_mask_tool,
+                    linear,
+                    radial,
+                    strokes,
+                    show_overlay: app.mask_overlay,
+                },
+                stage_w,
+                stage_h,
+            ))
+        } else if app.darkroom_tab == DarkroomTab::Heal
+            && (app.heal_active || !app.sliders.spots.is_empty())
+        {
+            let spots = app
+                .sliders
+                .spots
+                .iter()
+                .map(|sp| [sp.x, sp.y, sp.size])
+                .collect();
+            Some(darkroom_stage_overlay(
+                StageOverlayMode::Heal {
+                    spots,
+                    active_idx: app.active_spot_idx,
                 },
                 stage_w,
                 stage_h,
@@ -242,13 +297,34 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
             None
         };
 
-        if let Some(ov) = overlay {
+        let layered: Element<'_, Message> = if let Some(ov) = overlay {
             stack![img, ov]
                 .width(Length::Fixed(stage_w))
                 .height(Length::Fixed(stage_h))
                 .into()
         } else {
             img.into()
+        };
+
+        let interactive = mouse_area(layered).on_scroll(|delta| {
+            let dy = match delta {
+                ScrollDelta::Lines { y, .. } => y * 0.2,
+                ScrollDelta::Pixels { y, .. } => (y / 180.0).clamp(-0.5, 0.5),
+            };
+            Message::ZoomDelta(dy)
+        });
+
+        if app.darkroom_zoom > 1.02 {
+            scrollable(interactive)
+                .direction(scrollable::Direction::Both {
+                    vertical: scrollable::Scrollbar::new().width(4).scroller_width(4),
+                    horizontal: scrollable::Scrollbar::new().width(4).scroller_width(4),
+                })
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else {
+            interactive.into()
         }
     } else {
         container(text("Loading LightCraft v0.22.0 develop buffer…").color(t.text_muted))
@@ -327,7 +403,7 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
 
     // Bottom Filmstrip
     let mut strip_row = row![].spacing(8).align_y(Alignment::Center);
-    for p in app.photos.iter().take(24) {
+    for p in app.photos.iter().take(96) {
         let is_cur = app.active_photo_id == Some(p.id);
         let th: Element<'_, Message> = if let Some(h) = app
             .strip_thumbs
@@ -477,7 +553,7 @@ fn darkroom_sidebar(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
         )
         .padding(Padding::from([7, 10]))
         .style(move |_, s| accent_subtle_pill_btn(t, s))
-        .on_press(Message::SyncEditsToLibrary),
+        .on_press(Message::OpenBatchSyncModal),
         Space::new().width(Length::Fill),
         button(
             row![
@@ -498,7 +574,7 @@ fn darkroom_sidebar(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
         column![
             hist_card,
             tabs_shell,
-            scrollable(tab_body.into())
+            scrollable(tab_body)
                 .height(Length::Fill)
                 .width(Length::Fill),
             footer,
@@ -622,7 +698,7 @@ fn tab_adjust_11_accordions(app: &AppState, t: PaletteTokens) -> Element<'_, Mes
         ]
         .align_y(Alignment::Center),
         dr_slider(t, "Temp", s.temp, 2000.0..=12000.0, 50.0, format!("{:.0}", s.temp), SliderField::Temp),
-        dr_slider(t, "Tint", s.tint, -100.0..=100.0, 1.0, format!("{:.0}", s.tint), SliderField::Tint),
+        dr_slider(t, "Tint", s.tint, -150.0..=150.0, 1.0, format!("{:.0}", s.tint), SliderField::Tint),
         row![
             text("TONE").font(FONT_MONO).size(10).color(t.text_muted),
             Space::new().width(Length::Fill),
@@ -714,39 +790,55 @@ fn tab_adjust_11_accordions(app: &AppState, t: PaletteTokens) -> Element<'_, Mes
     ]
     .spacing(8);
 
-    // 3. Color Mixer · HSL
+    // 3. Color Mixer · HSL (or B&W Luminance Mix when Treatment == B&W)
     let hsl_slot = match app.hsl_mode {
         HslChannelMode::Hue => 0,
         HslChannelMode::Sat => 1,
         HslChannelMode::Lum => 2,
     };
-    let mut hsl_col = column![row![
-        button(text("Hue").font(FONT_UI_MEDIUM).size(11))
-            .width(Length::Fill)
-            .padding(Padding::from([5, 8]))
-            .style(move |_, st| tab_btn(t, app.hsl_mode == HslChannelMode::Hue, st))
-            .on_press(Message::SetHslMode(HslChannelMode::Hue)),
-        button(text("Sat").font(FONT_UI_MEDIUM).size(11))
-            .width(Length::Fill)
-            .padding(Padding::from([5, 8]))
-            .style(move |_, st| tab_btn(t, app.hsl_mode == HslChannelMode::Sat, st))
-            .on_press(Message::SetHslMode(HslChannelMode::Sat)),
-        button(text("Lum").font(FONT_UI_MEDIUM).size(11))
-            .width(Length::Fill)
-            .padding(Padding::from([5, 8]))
-            .style(move |_, st| tab_btn(t, app.hsl_mode == HslChannelMode::Lum, st))
-            .on_press(Message::SetHslMode(HslChannelMode::Lum)),
-        button(text("Reset").font(FONT_UI_MEDIUM).size(10))
-            .padding(Padding::from([5, 8]))
-            .style(move |_, st| ghost_btn(t, st))
-            .on_press(Message::ResetHsl),
-    ]
-    .spacing(4)]
-    .spacing(7);
+    let mut hsl_col = if s.bw {
+        column![row![
+            text("B&W LUMINANCE MIX")
+                .font(FONT_MONO)
+                .size(10)
+                .color(t.accent),
+            Space::new().width(Length::Fill),
+            button(text("Reset").font(FONT_UI_MEDIUM).size(10))
+                .padding(Padding::from([4, 8]))
+                .style(move |_, st| ghost_btn(t, st))
+                .on_press(Message::ResetBwMix),
+        ]
+        .align_y(Alignment::Center)]
+        .spacing(7)
+    } else {
+        column![row![
+            button(text("Hue").font(FONT_UI_MEDIUM).size(11))
+                .width(Length::Fill)
+                .padding(Padding::from([5, 8]))
+                .style(move |_, st| tab_btn(t, app.hsl_mode == HslChannelMode::Hue, st))
+                .on_press(Message::SetHslMode(HslChannelMode::Hue)),
+            button(text("Sat").font(FONT_UI_MEDIUM).size(11))
+                .width(Length::Fill)
+                .padding(Padding::from([5, 8]))
+                .style(move |_, st| tab_btn(t, app.hsl_mode == HslChannelMode::Sat, st))
+                .on_press(Message::SetHslMode(HslChannelMode::Sat)),
+            button(text("Lum").font(FONT_UI_MEDIUM).size(11))
+                .width(Length::Fill)
+                .padding(Padding::from([5, 8]))
+                .style(move |_, st| tab_btn(t, app.hsl_mode == HslChannelMode::Lum, st))
+                .on_press(Message::SetHslMode(HslChannelMode::Lum)),
+            button(text("Reset").font(FONT_UI_MEDIUM).size(10))
+                .padding(Padding::from([5, 8]))
+                .style(move |_, st| ghost_btn(t, st))
+                .on_press(Message::ResetHsl),
+        ]
+        .spacing(4)]
+        .spacing(7)
+    };
 
     for i in 0..8usize {
         let dot_col = hex(HSL_BAND_COLORS[i]);
-        let val = s.hsl[i][hsl_slot];
+        let val = if s.bw { s.bw_mix[i] } else { s.hsl[i][hsl_slot] };
         hsl_col = hsl_col.push(
             row![
                 container(Space::new().width(8).height(8)).style(move |_| container::Style {
@@ -762,9 +854,16 @@ fn tab_adjust_11_accordions(app: &AppState, t: PaletteTokens) -> Element<'_, Mes
                     .size(11)
                     .color(t.text_secondary)
                     .width(Length::Fixed(54.0)),
-                slider(-100.0..=100.0, val, move |v| Message::SetHslBand(i, v))
-                    .step(1.0_f32)
-                    .style(move |_, st| studio_slider(t, st)),
+                slider(-100.0..=100.0, val, move |v| {
+                    if s.bw {
+                        Message::SetBwMixBand(i, v)
+                    } else {
+                        Message::SetHslBand(i, v)
+                    }
+                })
+                .step(1.0_f32)
+                .on_release(Message::CommitDarkroomRender)
+                .style(move |_, st| studio_slider(t, st)),
                 value_badge(t, format!("{val:.0}")),
             ]
             .spacing(8)
@@ -856,9 +955,9 @@ fn tab_adjust_11_accordions(app: &AppState, t: PaletteTokens) -> Element<'_, Mes
     let bokeh_shapes = [
         ("circle", "Circle"),
         ("bubble", "Bubble"),
-        ("blade5", "5-Blade"),
+        ("pentagon", "5-Blade"),
         ("ring", "Ring"),
-        ("cateye", "Cat Eye"),
+        ("catseye", "Cat Eye"),
     ];
     let mut bokeh_row = row![].spacing(4);
     for (id, lbl) in bokeh_shapes {
@@ -889,6 +988,10 @@ fn tab_adjust_11_accordions(app: &AppState, t: PaletteTokens) -> Element<'_, Mes
             .padding(Padding::from([7, 10]))
             .style(move |_, st| card_select_btn(t, app.focus_picking, 9.0, st))
             .on_press(Message::ToggleFocusPicking),
+            button(text("Depth Map").font(FONT_MONO).size(10))
+                .padding(Padding::from([7, 9]))
+                .style(move |_, st| card_select_btn(t, app.lens_blur_depth_map, 9.0, st))
+                .on_press(Message::ToggleLensBlurDepthMap),
         ]
         .spacing(6),
         dr_slider(t, "Blur", s.lens_blur_amount, 0.0..=100.0, 1.0, format!("{:.0}", s.lens_blur_amount), SliderField::LensBlurAmount),
@@ -1093,17 +1196,42 @@ fn tab_recipes(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
             Message::RecipeStrengthChanged,
         )
         .step(1.0_f32)
+        .on_release(Message::CommitDarkroomRender)
         .style(move |_, st| studio_slider(t, st)),
         value_badge(t, format!("{:.0}%", app.sliders.recipe_strength)),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
 
+    let cube_row = row![
+        button(
+            text(
+                app.sliders
+                    .custom_cube
+                    .as_ref()
+                    .map(|c| format!("✓ {}", c.title))
+                    .unwrap_or_else(|| "+ Load .cube LUT…".to_string()),
+            )
+            .font(FONT_UI_MEDIUM)
+            .size(10),
+        )
+        .width(Length::Fill)
+        .padding(Padding::from([6, 8]))
+        .style(move |_, s| card_select_btn(t, app.sliders.custom_cube.is_some(), 8.0, s))
+        .on_press(Message::LoadCustomCubeLut),
+        button(text("Clear").font(FONT_UI_MEDIUM).size(10))
+            .padding(Padding::from([6, 8]))
+            .style(move |_, s| pill_btn(t, s))
+            .on_press(Message::ClearCustomCubeLut),
+    ]
+    .spacing(6);
+
     let mut col = column![
         hdr,
         text("3D CUBE LUTS").font(FONT_MONO).size(9).color(t.text_muted),
         lut_row1,
         lut_row2,
+        cube_row,
         text("PRINT SOFT PROOF")
             .font(FONT_MONO)
             .size(9)
@@ -1297,14 +1425,15 @@ fn tab_masks(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
     ]
     .spacing(8);
 
-    if app.masks.is_empty() {
+    if app.sliders.masks.is_empty() {
         col = col.push(
-            text("Select an AI or gradient tool above to add a non-destructive local mask.")
+            text("Select a mask tool above, then drag directly on the photograph canvas.")
                 .size(11)
                 .color(t.text_muted),
         );
     } else {
-        for (i, m) in app.masks.iter().enumerate() {
+        for (i, m) in app.sliders.masks.iter().enumerate() {
+            let is_sel = app.active_mask_idx == i;
             col = col.push(
                 container(
                     row![
@@ -1316,23 +1445,73 @@ fn tab_masks(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
                         .padding(4)
                         .style(move |_, s| ghost_btn(t, s))
                         .on_press(Message::ToggleMaskVisible(i)),
-                        column![
-                            text(&m.name)
-                                .font(FONT_UI_MEDIUM)
-                                .size(12)
-                                .color(t.text_primary),
-                            text(m.kind).font(FONT_MONO).size(9).color(t.text_muted),
-                        ],
-                        Space::new().width(Length::Fill),
+                        button(
+                            column![
+                                text(&m.name)
+                                    .font(FONT_UI_MEDIUM)
+                                    .size(12)
+                                    .color(if is_sel { t.accent } else { t.text_primary }),
+                                text(m.kind).font(FONT_MONO).size(9).color(t.text_muted),
+                            ]
+                            .width(Length::Fill),
+                        )
+                        .width(Length::Fill)
+                        .padding(Padding::from([2, 4]))
+                        .style(move |_, s| ghost_btn(t, s))
+                        .on_press(Message::SelectMask(i)),
+                        button(text(if m.inverted { "Inv ✓" } else { "Inv" }).font(FONT_MONO).size(9))
+                            .padding(Padding::from([4, 6]))
+                            .style(move |_, s| card_select_btn(t, m.inverted, 6.0, s))
+                            .on_press(Message::ToggleMaskInvert(i)),
                         button(icon(icons::TRASH, 12.0, t.danger))
                             .padding(4)
                             .style(move |_, s| ghost_btn(t, s))
                             .on_press(Message::RemoveMask(i)),
                     ]
-                    .spacing(8)
+                    .spacing(6)
                     .align_y(Alignment::Center),
                 )
                 .padding(Padding::from([7, 10]))
+                .style(move |_| surface_box(t, 10.0)),
+            );
+        }
+
+        if let Some(active_m) = app.sliders.masks.get(app.active_mask_idx) {
+            col = col.push(
+                container(
+                    column![
+                        text("LOCAL ADJUSTMENTS")
+                            .font(FONT_MONO)
+                            .size(9)
+                            .color(t.accent),
+                        raw_slider_row(t, "Exposure", active_m.exposure * 25.0, -100.0..=100.0, |v| {
+                            Message::SetMaskSlider(0, v / 25.0)
+                        }),
+                        raw_slider_row(t, "Contrast", active_m.contrast, -100.0..=100.0, |v| {
+                            Message::SetMaskSlider(1, v)
+                        }),
+                        raw_slider_row(t, "Highlights", active_m.highlights, -100.0..=100.0, |v| {
+                            Message::SetMaskSlider(2, v)
+                        }),
+                        raw_slider_row(t, "Shadows", active_m.shadows, -100.0..=100.0, |v| {
+                            Message::SetMaskSlider(3, v)
+                        }),
+                        raw_slider_row(t, "Clarity", active_m.clarity, -100.0..=100.0, |v| {
+                            Message::SetMaskSlider(4, v)
+                        }),
+                        raw_slider_row(t, "Saturation", active_m.saturation, -100.0..=100.0, |v| {
+                            Message::SetMaskSlider(5, v)
+                        }),
+                        raw_slider_row(t, "Temp", active_m.temp, -100.0..=100.0, |v| {
+                            Message::SetMaskSlider(6, v)
+                        }),
+                        raw_slider_row(t, "Feather", active_m.feather, 0.0..=100.0, |v| {
+                            Message::SetMaskSlider(9, v)
+                        }),
+                    ]
+                    .spacing(6),
+                )
+                .padding(10)
                 .style(move |_| surface_box(t, 10.0)),
             );
         }
@@ -1341,14 +1520,14 @@ fn tab_masks(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
 }
 
 fn tab_heal(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
-    column![
+    let mut col = column![
         text("HEAL & SPOT REMOVAL")
             .font(FONT_MONO)
             .size(10)
             .color(t.text_muted),
         button(
             text(if app.heal_active {
-                "✓ Heal Tool Active"
+                "✓ Heal Tool Active (Click stage)"
             } else {
                 "Activate Spot Heal Tool"
             })
@@ -1389,8 +1568,48 @@ fn tab_heal(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
         .style(move |_, s| card_select_btn(t, app.sliders.remove_hot_pixels, 10.0, s))
         .on_press(Message::ToggleRemoveHotPixels),
     ]
-    .spacing(10)
-    .into()
+    .spacing(10);
+
+    if !app.sliders.spots.is_empty() {
+        col = col.push(
+            text(format!("PLACED SPOTS ({})", app.sliders.spots.len()))
+                .font(FONT_MONO)
+                .size(9)
+                .color(t.text_muted),
+        );
+        for (i, sp) in app.sliders.spots.iter().enumerate() {
+            let active = app.active_spot_idx == Some(i);
+            col = col.push(
+                container(
+                    row![
+                        button(
+                            text(format!(
+                                "#{} {} · {:.0}%, {:.0}%",
+                                i + 1,
+                                sp.mode.to_uppercase(),
+                                sp.x * 100.0,
+                                sp.y * 100.0
+                            ))
+                            .font(FONT_MONO)
+                            .size(10)
+                            .color(if active { t.accent } else { t.text_primary }),
+                        )
+                        .width(Length::Fill)
+                        .style(move |_, s| ghost_btn(t, s))
+                        .on_press(Message::SelectHealSpot(Some(i))),
+                        button(icon(icons::TRASH, 12.0, t.danger))
+                            .padding(4)
+                            .style(move |_, s| ghost_btn(t, s))
+                            .on_press(Message::RemoveHealSpot(i)),
+                    ]
+                    .align_y(Alignment::Center),
+                )
+                .padding(Padding::from([5, 8]))
+                .style(move |_| surface_box(t, 8.0)),
+            );
+        }
+    }
+    col.into()
 }
 
 fn tab_history(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
@@ -1420,6 +1639,41 @@ fn tab_history(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
     ]
     .spacing(8);
 
+    if let Some(pid) = app.active_photo_id {
+        if let Some(detail) = app.core.catalog.get_photo(pid) {
+            if !detail.versions.is_empty() {
+                col = col.push(
+                    text("VIRTUAL COPIES")
+                        .font(FONT_MONO)
+                        .size(10)
+                        .color(t.text_muted),
+                );
+                for (vidx, ver) in detail.versions.iter().enumerate() {
+                    col = col.push(
+                        button(
+                            row![
+                                text(format!("{} #{}", ver.name, vidx + 1))
+                                    .font(FONT_UI_MEDIUM)
+                                    .size(11)
+                                    .color(t.text_primary),
+                                Space::new().width(Length::Fill),
+                                text(&ver.created_at)
+                                    .font(FONT_MONO)
+                                    .size(9)
+                                    .color(t.text_muted),
+                            ]
+                            .align_y(Alignment::Center),
+                        )
+                        .width(Length::Fill)
+                        .padding(Padding::from([7, 10]))
+                        .style(move |_, s| card_select_btn(t, false, 9.0, s))
+                        .on_press(Message::ActivateVirtualCopy(vidx)),
+                    );
+                }
+            }
+        }
+    }
+
     if !app.snapshots.is_empty() {
         col = col.push(
             text("SAVED SNAPSHOTS")
@@ -1427,9 +1681,9 @@ fn tab_history(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
                 .size(10)
                 .color(t.text_muted),
         );
-        for snap in &app.snapshots {
+        for (sidx, snap) in app.snapshots.iter().enumerate() {
             col = col.push(
-                container(
+                button(
                     row![
                         text(&snap.label)
                             .font(FONT_UI_MEDIUM)
@@ -1443,8 +1697,10 @@ fn tab_history(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
                     ]
                     .align_y(Alignment::Center),
                 )
+                .width(Length::Fill)
                 .padding(Padding::from([7, 10]))
-                .style(move |_| surface_box(t, 9.0)),
+                .style(move |_, s| card_select_btn(t, false, 9.0, s))
+                .on_press(Message::ApplySnapshot(sidx)),
             );
         }
     }
@@ -1523,6 +1779,7 @@ fn dr_slider(
             .width(Length::Fixed(74.0)),
         slider(range, val, move |v| Message::SetSlider(field, v))
             .step(step)
+            .on_release(Message::CommitDarkroomRender)
             .style(move |_, st| studio_slider(t, st)),
         value_badge(t, formatted),
     ]
@@ -1549,6 +1806,7 @@ where
             .width(Length::Fixed(68.0)),
         slider(range, val, on_change)
             .step(1.0_f32)
+            .on_release(Message::CommitDarkroomRender)
             .style(move |_, st| studio_slider(t, st)),
         value_badge(t, format!("{val:.0}")),
     ]
@@ -1635,6 +1893,7 @@ fn wheel_tile(
                     Message::SetColorWheelLum(id, v)
                 })
                 .step(1.0_f32)
+                .on_release(Message::CommitDarkroomRender)
                 .style(move |_, st| studio_slider(t, st)),
             ]
             .spacing(5)

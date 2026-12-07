@@ -787,6 +787,41 @@ pub struct DomainState {
     /// Saved custom develop recipes (name -> portable JSON + timestamp).
     #[serde(default)]
     pub develop_recipes: Vec<PortableRecipeFile>,
+    /// Persisted native UI preferences (theme, palette, accent, view mode, tour, LAN port).
+    #[serde(default)]
+    pub ui_preferences: UiPreferences,
+    /// Per-photo active LUT selection (either built-in LUT id or inline .cube path/data marker).
+    #[serde(default)]
+    pub photo_luts: HashMap<String, String>,
+}
+
+/// Persisted UI aesthetic & workspace settings stored inside `galleria-domain.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiPreferences {
+    pub theme: String,
+    pub palette: String,
+    pub accent: String,
+    pub dynamic_photo_accent: bool,
+    pub window_controls: String,
+    pub view_mode: String,
+    pub tour_completed: bool,
+    pub lan_sync_port: u16,
+}
+
+impl Default for UiPreferences {
+    fn default() -> Self {
+        Self {
+            theme: "light".into(),
+            palette: "coral".into(),
+            accent: "indigo".into(),
+            dynamic_photo_accent: true,
+            window_controls: "custom".into(),
+            view_mode: "expressive".into(),
+            tour_completed: true,
+            lan_sync_port: 47831,
+        }
+    }
 }
 
 impl Default for DomainState {
@@ -800,6 +835,8 @@ impl Default for DomainState {
             smart_albums: Vec::new(),
             sync_timestamps: HashMap::new(),
             develop_recipes: Vec::new(),
+            ui_preferences: UiPreferences::default(),
+            photo_luts: HashMap::new(),
         }
     }
 }

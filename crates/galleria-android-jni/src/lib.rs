@@ -80,7 +80,7 @@ fn read_byte_array_bounded(
 pub extern "system" fn Java_com_galleria_android_engine_NativeLightCraftBridge_nativeEngineVersion<
     'local,
 >(
-    mut env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _class: JClass<'local>,
 ) -> jstring {
     let result = catch_unwind(AssertUnwindSafe(|| {

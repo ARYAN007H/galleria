@@ -5,6 +5,7 @@ use std::path::Path;
 
 use galleria_core::{LibrarySortField, PhotoSummary};
 use iced::border::Radius;
+use iced::mouse::ScrollDelta;
 use iced::widget::{
     button, column, container, image, mouse_area, row, scrollable, stack, text, text_input, Space,
 };
@@ -149,22 +150,65 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
         }
     };
 
-    let content = column![
-        header,
-        scrollable(
-            container(gallery_body)
-                .width(Length::Fill)
-                .padding(Padding {
-                    top: 6.0,
-                    right: 4.0,
-                    bottom: 96.0,
-                    left: 4.0,
-                }),
+    let mut content_col = column![header].spacing(14);
+
+    if !app.selected_photo_ids.is_empty() {
+        let count = app.selected_photo_ids.len();
+        let batch_bar = container(
+            row![
+                text(format!("{count} selected"))
+                    .font(FONT_MONO)
+                    .size(11)
+                    .color(t.accent),
+                button(text("Select All").font(FONT_UI_MEDIUM).size(11))
+                    .padding(Padding::from([5, 10]))
+                    .style(move |_, s| pill_btn(t, s))
+                    .on_press(Message::SelectAllVisible),
+                button(text("Pick (P)").font(FONT_UI_MEDIUM).size(11))
+                    .padding(Padding::from([5, 10]))
+                    .style(move |_, s| pill_btn(t, s))
+                    .on_press(Message::BatchFlag("pick".into())),
+                button(text("Reject (X)").font(FONT_UI_MEDIUM).size(11))
+                    .padding(Padding::from([5, 10]))
+                    .style(move |_, s| pill_btn(t, s))
+                    .on_press(Message::BatchFlag("reject".into())),
+                button(text("5★").font(FONT_UI_MEDIUM).size(11))
+                    .padding(Padding::from([5, 10]))
+                    .style(move |_, s| pill_btn(t, s))
+                    .on_press(Message::BatchRate(5)),
+                button(text("Archive").font(FONT_UI_MEDIUM).size(11))
+                    .padding(Padding::from([5, 10]))
+                    .style(move |_, s| pill_btn(t, s))
+                    .on_press(Message::BatchSoftDelete),
+                Space::new().width(Length::Fill),
+                button(text("Clear").font(FONT_UI_MEDIUM).size(11))
+                    .padding(Padding::from([5, 10]))
+                    .style(move |_, s| ghost_btn(t, s))
+                    .on_press(Message::ClearSelection),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
         )
-        .height(Length::Fill),
-    ]
-    .spacing(16)
-    .padding(Padding::from([22, 30]));
+        .padding(Padding::from([8, 14]))
+        .style(move |_| surface_box(t, 12.0));
+        content_col = content_col.push(batch_bar);
+    }
+
+    let content = content_col
+        .push(
+            scrollable(
+                container(gallery_body)
+                    .width(Length::Fill)
+                    .padding(Padding {
+                        top: 6.0,
+                        right: 4.0,
+                        bottom: 96.0,
+                        left: 4.0,
+                    }),
+            )
+            .height(Length::Fill),
+        )
+        .padding(Padding::from([22, 30]));
 
     container(content)
         .width(Length::Fill)
@@ -397,30 +441,91 @@ fn empty_gallery_state(t: PaletteTokens) -> Element<'static, Message> {
     .into()
 }
 
-/// Default `Expressive` borderless edge-to-edge layout under monumental month headers
-/// (`April` / `2026`) matching `svelte_lite.mp4` (`00:00–00:25`) 1:1.
-fn view_expressive_grid(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
-    let month_header = row![
-        text("April")
-            .font(FONT_DISPLAY_SEMIBOLD)
-            .size(26)
-            .color(t.text_primary),
-        Space::new().width(Length::Fill),
-        text("2026").font(FONT_MONO).size(12).color(t.text_muted),
-    ]
-    .align_y(Alignment::End)
-    .padding(Padding::from([2, 4]));
+fn parse_month_year(photo: &PhotoSummary) -> (String, String) {
+    let raw = photo.captured.as_deref().unwrap_or(&photo.imported);
+    let clean = raw.trim();
+    if clean.len() >= 7 {
+        let year = &clean[0..4];
+        let mon_str = &clean[5..7];
+        if year.chars().all(|c| c.is_ascii_digit()) {
+            let month_name = match mon_str {
+                "01" => "January",
+                "02" => "February",
+                "03" => "March",
+                "04" => "April",
+                "05" => "May",
+                "06" => "June",
+                "07" => "July",
+                "08" => "August",
+                "09" => "September",
+                "10" => "October",
+                "11" => "November",
+                "12" => "December",
+                _ => "Archive",
+            };
+            return (month_name.to_string(), year.to_string());
+        }
+    }
+    ("Exhibition".to_string(), "Plates".to_string())
+}
 
-    let mut rows_col = column![month_header].spacing(14);
-    for pair in app.photos.chunks(2) {
-        let mut r = row![].spacing(14);
-        for photo in pair {
-            r = r.push(expressive_photo_tile(app, photo, t));
+/// Default `Expressive` borderless edge-to-edge layout under chronological Month/Year headers
+/// with optional 3s burst stack collapsing and multi-select checkboxes.
+fn view_expressive_grid(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
+    let groups = app.compute_burst_groups();
+    let mut visible_items: Vec<(&PhotoSummary, usize, bool)> = Vec::new();
+    for g in &groups {
+        let count = g.member_ids.len();
+        let expanded = count > 1 && app.expanded_bursts.contains(&g.master_id);
+        if expanded {
+            for &pid in &g.member_ids {
+                if let Some(p) = app.photos.iter().find(|ph| ph.id == pid) {
+                    visible_items.push((p, if pid == g.master_id { count } else { 0 }, true));
+                }
+            }
+        } else if let Some(p) = app.photos.iter().find(|ph| ph.id == g.master_id) {
+            visible_items.push((p, count, false));
         }
-        if pair.len() == 1 {
-            r = r.push(Space::new().width(Length::Fill));
+    }
+
+    // Group chronologically by `(Month, Year)` preserving current sort order
+    let mut sections: Vec<(String, String, Vec<(&PhotoSummary, usize, bool)>)> = Vec::new();
+    for item in visible_items {
+        let (m, y) = parse_month_year(item.0);
+        if let Some(last) = sections.last_mut() {
+            if last.0 == m && last.1 == y {
+                last.2.push(item);
+                continue;
+            }
         }
-        rows_col = rows_col.push(r);
+        sections.push((m, y, vec![item]));
+    }
+
+    let mut rows_col = column![].spacing(18);
+    for (month, year, items) in sections {
+        let hdr = row![
+            text(month)
+                .font(FONT_DISPLAY_SEMIBOLD)
+                .size(26)
+                .color(t.text_primary),
+            Space::new().width(Length::Fill),
+            text(year).font(FONT_MONO).size(12).color(t.text_muted),
+        ]
+        .align_y(Alignment::End)
+        .padding(Padding::from([2, 4]));
+
+        let mut sec_col = column![hdr].spacing(14);
+        for pair in items.chunks(2) {
+            let mut r = row![].spacing(14);
+            for &(photo, burst_count, expanded) in pair {
+                r = r.push(expressive_photo_tile(app, photo, burst_count, expanded, t));
+            }
+            if pair.len() == 1 {
+                r = r.push(Space::new().width(Length::Fill));
+            }
+            sec_col = sec_col.push(r);
+        }
+        rows_col = rows_col.push(sec_col);
     }
     rows_col.width(Length::Fill).into()
 }
@@ -428,9 +533,12 @@ fn view_expressive_grid(app: &AppState, t: PaletteTokens) -> Element<'_, Message
 fn expressive_photo_tile<'a>(
     app: &'a AppState,
     photo: &'a PhotoSummary,
+    burst_count: usize,
+    burst_expanded: bool,
     t: PaletteTokens,
 ) -> Element<'a, Message> {
     let hovered = app.hovered_photo_id == Some(photo.id);
+    let selected = app.selected_photo_ids.contains(&photo.id);
     let img_el: Element<'_, Message> = if let Some(handle) = app
         .expressive_thumbs
         .get(&photo.id)
@@ -447,21 +555,66 @@ fn expressive_photo_tile<'a>(
             .into()
     };
 
-    let base_click = button(img_el)
-        .padding(0)
-        .width(Length::Fill)
-        .style(|_, _| button::Style {
-            background: None,
+    let base_click = button(
+        container(img_el).style(move |_| container::Style {
+            border: Border {
+                color: if selected { t.accent } else { Color::TRANSPARENT },
+                width: if selected { 3.0 } else { 0.0 },
+                radius: Radius::from(18.0),
+            },
             ..Default::default()
-        })
-        .on_press(Message::OpenDetail(photo.id));
+        }),
+    )
+    .padding(0)
+    .width(Length::Fill)
+    .style(|_, _| button::Style {
+        background: None,
+        ..Default::default()
+    })
+    .on_press(Message::OpenDetail(photo.id));
 
     let mut layers: Vec<Element<'_, Message>> = vec![base_click.into()];
 
-    // Show subtle badge if favorite or rated, and full sleek hover scrim overlay on hover
-    if hovered {
+    if hovered || selected {
+        let mut left_controls = row![].spacing(6).align_y(Alignment::Center);
+        left_controls = left_controls.push(
+            button(
+                text(if selected { "✓ Selected" } else { "Select" })
+                    .font(FONT_MONO)
+                    .size(10)
+                    .color(if selected { t.on_accent } else { Color::WHITE }),
+            )
+            .padding(Padding::from([5, 10]))
+            .style(move |_, s| {
+                if selected {
+                    primary_pill_btn(t, s)
+                } else {
+                    scrim_overlay_btn(s)
+                }
+            })
+            .on_press(Message::TogglePhotoSelect(photo.id)),
+        );
+        if burst_count > 1 {
+            left_controls = left_controls.push(
+                button(
+                    text(if burst_expanded {
+                        format!("{burst_count}× Collapse")
+                    } else {
+                        format!("{burst_count}× Stack")
+                    })
+                    .font(FONT_MONO)
+                    .size(10)
+                    .color(Color::WHITE),
+                )
+                .padding(Padding::from([5, 9]))
+                .style(|_, s| scrim_overlay_btn(s))
+                .on_press(Message::ToggleBurstExpand(photo.id)),
+            );
+        }
+
         let top_actions = container(
             row![
+                left_controls,
                 Space::new().width(Length::Fill),
                 button(
                     row![
@@ -1092,16 +1245,39 @@ fn view_detail_lightbox<'a>(app: &'a AppState, photo: &'a PhotoSummary) -> Eleme
     };
 
     let stage_img: Element<'_, Message> = if let Some(h) = active_handle {
-        let base_h = (640.0 * app.detail_zoom.min(2.0)).min(820.0);
-        image(h.clone())
-            .width(Length::Fill)
-            .height(Length::Fixed(base_h))
-            .content_fit(if app.detail_zoom > 1.05 {
-                ContentFit::Cover
-            } else {
-                ContentFit::Contain
-            })
-            .into()
+        let img_w = (920.0 * app.detail_zoom).round();
+        let img_h = (640.0 * app.detail_zoom).round();
+        let raw_img = mouse_area(
+            image(h.clone())
+                .width(if app.detail_zoom > 1.05 {
+                    Length::Fixed(img_w)
+                } else {
+                    Length::Fill
+                })
+                .height(Length::Fixed(img_h))
+                .content_fit(ContentFit::Contain),
+        )
+        .on_scroll(|delta| {
+            let dy = match delta {
+                ScrollDelta::Lines { y, .. } => y,
+                ScrollDelta::Pixels { y, .. } => y / 90.0,
+            };
+            Message::DetailZoomWheel(dy)
+        })
+        .on_press(Message::CycleDetailZoom);
+
+        if app.detail_zoom > 1.05 {
+            scrollable(raw_img)
+                .direction(scrollable::Direction::Both {
+                    vertical: scrollable::Scrollbar::new().width(5).scroller_width(5),
+                    horizontal: scrollable::Scrollbar::new().width(5).scroller_width(5),
+                })
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else {
+            raw_img.into()
+        }
     } else {
         text(&photo.filename).color(dt.text_muted).into()
     };
@@ -1245,27 +1421,85 @@ fn detail_info_drawer<'a>(
     let camera_label = photo
         .camera
         .clone()
-        .unwrap_or_else(|| "Digital Studio Plate".to_string());
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "—".to_string());
     let lens_label = photo
         .lens
         .clone()
-        .unwrap_or_else(|| "Prime 35mm f/1.4".to_string());
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| photo.focal_mm.map(|mm| format!("{mm:.0}mm")))
+        .unwrap_or_else(|| "—".to_string());
+    let exposure_str = {
+        let mut p = Vec::new();
+        if let Some(ap) = photo.aperture {
+            p.push(format!("f/{ap:.1}"));
+        }
+        if let Some(ref sh) = photo.shutter {
+            if !sh.trim().is_empty() {
+                p.push(sh.trim().to_string());
+            }
+        }
+        if let Some(iso) = photo.iso {
+            p.push(format!("ISO {iso}"));
+        }
+        if p.is_empty() {
+            "—".to_string()
+        } else {
+            p.join(" · ")
+        }
+    };
+
+    let detail_record = app.core.catalog.get_photo(photo.id);
+    let assigned_albums: Vec<u64> = detail_record
+        .as_ref()
+        .map(|d| d.album_ids.clone())
+        .unwrap_or_default();
 
     let detail_tags: &[String] = &photo.tags;
     let mut tags_row = row![].spacing(6);
-    for tag in detail_tags.iter().take(4) {
+    for tag in detail_tags {
+        let tag_cl = tag.clone();
         tags_row = tags_row.push(
-            container(text(tag.clone()).font(FONT_MONO).size(10).color(dt.accent))
-                .padding(Padding::from([3, 8]))
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(dt.accent_subtle)),
-                    border: Border {
-                        color: dt.accent_border,
-                        width: 1.0,
-                        radius: Radius::from(999.0),
-                    },
-                    ..Default::default()
-                }),
+            button(
+                row![
+                    text(tag.clone()).font(FONT_MONO).size(10).color(dt.accent),
+                    icon(icons::CLOSE, 9.0, dt.accent),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding(Padding::from([3, 8]))
+            .style(move |_, _| button::Style {
+                background: Some(Background::Color(dt.accent_subtle)),
+                text_color: dt.accent,
+                border: Border {
+                    color: dt.accent_border,
+                    width: 1.0,
+                    radius: Radius::from(999.0),
+                },
+                ..Default::default()
+            })
+            .on_press(Message::RemovePhotoKeyword(photo.id, tag_cl)),
+        );
+    }
+
+    let albums_list = app.core.catalog.albums();
+    let mut album_picker = row![].spacing(6);
+    for alb in albums_list.iter().take(6) {
+        let in_alb = assigned_albums.contains(&alb.id);
+        album_picker = album_picker.push(
+            button(
+                text(if in_alb {
+                    format!("✓ {}", alb.name)
+                } else {
+                    alb.name.clone()
+                })
+                .font(FONT_UI_MEDIUM)
+                .size(10),
+            )
+            .padding(Padding::from([4, 9]))
+            .style(move |_, s| card_select_btn(dt, in_alb, 999.0, s))
+            .on_press(Message::AddPhotoToAlbum(photo.id, alb.id)),
         );
     }
 
@@ -1309,6 +1543,7 @@ fn detail_info_drawer<'a>(
                 ),
                 exif_row("Camera", camera_label),
                 exif_row("Lens", lens_label),
+                exif_row("Exposure", exposure_str),
                 exif_row(
                     "Status",
                     if photo.has_edits {
@@ -1340,6 +1575,21 @@ fn detail_info_drawer<'a>(
                 .on_press(Message::DetailAddKeyword),
         ]
         .spacing(6),
+        if !albums_list.is_empty() {
+            column![
+                text("ASSIGN TO ALBUM")
+                    .font(FONT_MONO)
+                    .size(10)
+                    .color(dt.text_muted),
+                scrollable(album_picker)
+                    .direction(scrollable::Direction::Horizontal(
+                        scrollable::Scrollbar::new().width(3).scroller_width(3),
+                    )),
+            ]
+            .spacing(6)
+        } else {
+            column![]
+        },
         Space::new().height(Length::Fill),
         button(
             row![

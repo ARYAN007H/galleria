@@ -26,7 +26,7 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
 
     // ── Left Vertical Filmstrip Tray ──────────────────────────────────────────
     let mut tray_col = column![].spacing(10).align_x(Alignment::Center);
-    for p in app.photos.iter().take(24) {
+    for p in app.photos.iter().take(96) {
         let is_active = photo.map(|c| c.id) == Some(p.id);
         let thumb: Element<'_, Message> = if let Some(h) = app
             .square_thumbs
@@ -152,6 +152,17 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
         .padding(Padding::from([8, 13]))
         .style(move |_, s| pill_btn(t, s))
         .on_press(Message::ExportFramedPrint(false)),
+        button(
+            row![
+                icon(icons::DOWNLOAD, 13.0, t.text_primary),
+                text("TIFF 16").font(FONT_UI_MEDIUM).size(11),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding(Padding::from([8, 12]))
+        .style(move |_, s| pill_btn(t, s))
+        .on_press(Message::ExportFramedPrintTiff16),
         button(
             row![
                 icon(icons::DOWNLOAD, 13.0, t.on_accent),
@@ -356,21 +367,65 @@ fn build_archival_print_stage<'a>(
         .align_x(Alignment::Center);
 
     if rec.show_exif {
-        let camera_str = photo
-            .and_then(|p| p.camera.clone())
-            .unwrap_or_else(|| "Digital Camera".to_string());
-        let lens_str = photo
-            .and_then(|p| p.lens.clone())
-            .unwrap_or_else(|| "Prime Lens".to_string());
-        let date_str = photo
-            .map(|p| {
-                format!(
-                    "{} · {}",
-                    p.folder_rel,
-                    p.captured.as_deref().unwrap_or(&p.imported)
-                )
-            })
-            .unwrap_or_else(|| "Archival Plate".to_string());
+        let camera_str = if rec.show_camera {
+            photo
+                .and_then(|p| p.camera.clone())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "Galleria Plate".to_string())
+        } else {
+            String::new()
+        };
+        let lens_str = if rec.show_lens {
+            photo
+                .and_then(|p| p.lens.clone())
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| photo.and_then(|p| p.focal_mm).map(|mm| format!("{mm:.0}mm")))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let mut sub_bits = Vec::new();
+        if !lens_str.is_empty() {
+            sub_bits.push(lens_str);
+        }
+        if rec.show_film_stock || is_fuji {
+            if let Some(ref rid) = app.sliders.active_recipe_id {
+                sub_bits.push(rid.to_uppercase());
+            } else if let Some(lid) = app.darkroom_lut.core_id() {
+                sub_bits.push(lid.to_uppercase());
+            } else if is_fuji {
+                sub_bits.push("CLASSIC CHROME".to_string());
+            }
+        }
+        let date_str = if rec.show_date {
+            photo
+                .map(|p| {
+                    let d = p.captured.as_deref().unwrap_or(&p.imported);
+                    format!("{} · {}", p.folder_rel, d.get(..10).unwrap_or(d))
+                })
+                .unwrap_or_else(|| "Archival Plate".to_string())
+        } else {
+            String::new()
+        };
+        let exposure_str = if rec.show_exposure {
+            let mut ex = Vec::new();
+            if let Some(p) = photo {
+                if let Some(ap) = p.aperture {
+                    ex.push(format!("f/{ap:.1}"));
+                }
+                if let Some(ref sh) = p.shutter {
+                    if !sh.trim().is_empty() {
+                        ex.push(sh.trim().to_string());
+                    }
+                }
+                if let Some(iso) = p.iso {
+                    ex.push(format!("ISO {iso}"));
+                }
+            }
+            ex.join("  ·  ")
+        } else {
+            String::new()
+        };
         let caption_str = if !rec.custom_caption.trim().is_empty() {
             rec.custom_caption.clone()
         } else {
@@ -386,14 +441,10 @@ fn build_archival_print_stage<'a>(
                 })
                 .size(if is_polaroid { 16 } else { 13 })
                 .color(ink_col),
-            text(if is_fuji {
-                format!("{lens_str} · CLASSIC CHROME")
-            } else {
-                lens_str
-            })
-            .font(FONT_MONO)
-            .size(10)
-            .color(muted_ink),
+            text(sub_bits.join(" · "))
+                .font(FONT_MONO)
+                .size(10)
+                .color(muted_ink),
         ]
         .spacing(2);
 
@@ -413,14 +464,10 @@ fn build_archival_print_stage<'a>(
         };
 
         let right_exif = column![
-            text(if !app.frame_watermark_text.trim().is_empty() {
-                app.frame_watermark_text.clone()
-            } else {
-                "35mm  ·  f/2.0  ·  1/250s  ·  ISO 400".to_string()
-            })
-            .font(FONT_MONO)
-            .size(10)
-            .color(ink_col),
+            text(exposure_str)
+                .font(FONT_MONO)
+                .size(10)
+                .color(ink_col),
             text(date_str).font(FONT_MONO).size(9).color(muted_ink),
         ]
         .spacing(2)
@@ -860,25 +907,35 @@ fn frame_tab_presets(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
         );
     } else {
         for rec in saved {
+            let rec_id_apply = rec.id.clone();
+            let rec_id_del = rec.id.clone();
             col = col.push(
-                button(
-                    row![
-                        text(&rec.name)
-                            .font(FONT_UI_MEDIUM)
-                            .size(12)
-                            .color(t.text_primary),
-                        Space::new().width(Length::Fill),
-                        text(aspect_label(rec.aspect))
-                            .font(FONT_MONO)
-                            .size(10)
-                            .color(t.text_muted),
-                    ]
-                    .align_y(Alignment::Center),
-                )
-                .width(Length::Fill)
-                .padding(Padding::from([9, 12]))
-                .style(move |_, s| card_select_btn(t, false, 11.0, s))
-                .on_press(Message::ApplyFramePreset(rec.id.clone())),
+                row![
+                    button(
+                        row![
+                            text(&rec.name)
+                                .font(FONT_UI_MEDIUM)
+                                .size(12)
+                                .color(t.text_primary),
+                            Space::new().width(Length::Fill),
+                            text(aspect_label(rec.aspect))
+                                .font(FONT_MONO)
+                                .size(10)
+                                .color(t.text_muted),
+                        ]
+                        .align_y(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding(Padding::from([9, 12]))
+                    .style(move |_, s| card_select_btn(t, false, 11.0, s))
+                    .on_press(Message::ApplyFramePreset(rec_id_apply)),
+                    button(icon(icons::TRASH, 13.0, t.danger))
+                        .padding(Padding::from([9, 10]))
+                        .style(move |_, s| pill_btn(t, s))
+                        .on_press(Message::DeleteFramePreset(rec_id_del)),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
             );
         }
     }

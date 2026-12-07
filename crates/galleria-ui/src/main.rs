@@ -11,6 +11,7 @@
 mod compositor;
 mod harness;
 mod icons;
+mod lan_server;
 mod state;
 mod theme;
 mod views;
@@ -87,7 +88,37 @@ fn iced_theme(app: &AppState) -> Theme {
 }
 
 fn subscription(app: &AppState) -> Subscription<Message> {
-    let mut subs = vec![iced::keyboard::listen().map(Message::KeyPressed)];
+    let mut subs = vec![iced::event::listen_with(|ev, status, _id| match ev {
+        iced::Event::Keyboard(kev) => {
+            let is_ignored = status == iced::event::Status::Ignored;
+            let allow_shortcut = is_ignored
+                || matches!(
+                    &kev,
+                    iced::keyboard::Event::KeyPressed { modifiers, .. } if modifiers.command()
+                )
+                || matches!(
+                    &kev,
+                    iced::keyboard::Event::KeyPressed {
+                        key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                        ..
+                    }
+                );
+            if allow_shortcut {
+                Some(Message::KeyPressed(kev, is_ignored))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    })];
+
+    if app.zoom_spring.is_running() {
+        subs.push(iced::window::frames().map(|_| Message::TickSpring));
+    }
+
+    if app.lan_sync_running && app.lan_server.is_some() {
+        subs.push(iced::time::every(Duration::from_millis(800)).map(|_| Message::PollLanSync));
+    }
 
     if app.room == Room::Exhibit && app.auto_walk {
         subs.push(iced::time::every(Duration::from_millis(5500)).map(|_| Message::AutoWalkTick));

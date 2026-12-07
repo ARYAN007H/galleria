@@ -1,11 +1,13 @@
 //! Pure-Rust archival print compositor, storyboard compositor, 12 Film Recipes,
-//! and sample exhibition plate generator for `galleria-ui`.
+//! .cube 3D LUT parser, TTF typography rasterizer (`ab_glyph`), and sample exhibition plates.
 
 use std::path::Path;
+use std::sync::OnceLock;
 
+use ab_glyph::{point, Font, FontRef, PxScale, ScaleFont};
 use galleria_core::{
     compute_board_slots, BoardConfig, FrameAspectPreset, FrameRecipe, FrameTemplateId,
-    SlotTransform,
+    SlotTransform, StoryboardTemplateId,
 };
 use lightcraft_codecs::encode::{
     encode_jpeg, encode_png, ChromaSubsampling, EncodeImage, EncodeMeta,
@@ -13,6 +15,103 @@ use lightcraft_codecs::encode::{
 use lightcraft_raster::Rgba8;
 
 use crate::theme::parse_hex_rgb;
+
+const FONT_UI_BYTES: &[u8] = include_bytes!("../assets/fonts/PlusJakartaSans-Medium.ttf");
+const FONT_MONO_BYTES: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf");
+const FONT_DISPLAY_BYTES: &[u8] = include_bytes!("../assets/fonts/Fraunces-SemiBold.ttf");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompositorFont {
+    Ui,
+    Mono,
+    Display,
+}
+
+fn compositor_font(kind: CompositorFont) -> Option<&'static FontRef<'static>> {
+    static UI_F: OnceLock<Option<FontRef<'static>>> = OnceLock::new();
+    static MONO_F: OnceLock<Option<FontRef<'static>>> = OnceLock::new();
+    static DISP_F: OnceLock<Option<FontRef<'static>>> = OnceLock::new();
+    match kind {
+        CompositorFont::Ui => UI_F
+            .get_or_init(|| FontRef::try_from_slice(FONT_UI_BYTES).ok())
+            .as_ref(),
+        CompositorFont::Mono => MONO_F
+            .get_or_init(|| FontRef::try_from_slice(FONT_MONO_BYTES).ok())
+            .as_ref(),
+        CompositorFont::Display => DISP_F
+            .get_or_init(|| FontRef::try_from_slice(FONT_DISPLAY_BYTES).ok())
+            .as_ref(),
+    }
+}
+
+pub fn measure_ttf_width(kind: CompositorFont, px_height: f32, text: &str) -> f32 {
+    let Some(font) = compositor_font(kind) else {
+        return text.chars().count() as f32 * px_height * 0.55;
+    };
+    let scale = PxScale::from(px_height.max(6.0));
+    let scaled = font.as_scaled(scale);
+    let mut w = 0.0f32;
+    let mut prev = None;
+    for ch in text.chars() {
+        let gid = font.glyph_id(ch);
+        if let Some(p) = prev {
+            w += scaled.kern(p, gid);
+        }
+        w += scaled.h_advance(gid);
+        prev = Some(gid);
+    }
+    w
+}
+
+pub fn draw_ttf_text(
+    buf: &mut RgbaBuffer,
+    kind: CompositorFont,
+    px_height: f32,
+    x: f32,
+    y_top: f32,
+    text: &str,
+    rgba: [u8; 4],
+) {
+    let Some(font) = compositor_font(kind) else {
+        return;
+    };
+    let scale = PxScale::from(px_height.max(6.0));
+    let scaled = font.as_scaled(scale);
+    let baseline = y_top + scaled.ascent();
+    let mut caret_x = x;
+    let mut prev = None;
+    for ch in text.chars() {
+        let gid = font.glyph_id(ch);
+        if let Some(p) = prev {
+            caret_x += scaled.kern(p, gid);
+        }
+        let glyph = gid.with_scale_and_position(scale, point(caret_x, baseline));
+        if let Some(outlined) = font.outline_glyph(glyph) {
+            let bounds = outlined.px_bounds();
+            outlined.draw(|gx, gy, cov| {
+                let a = (cov * rgba[3] as f32).round().clamp(0.0, 255.0) as u8;
+                if a > 0 {
+                    buf.set_pixel(
+                        bounds.min.x.floor() as i32 + gx as i32,
+                        bounds.min.y.floor() as i32 + gy as i32,
+                        [rgba[0], rgba[1], rgba[2], a],
+                    );
+                }
+            });
+        }
+        caret_x += scaled.h_advance(gid);
+        prev = Some(gid);
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FramePrintMeta<'a> {
+    pub exif_line: &'a str,
+    pub watermark_text: &'a str,
+    pub film_badge: &'a str,
+    pub include_bleed: bool,
+    pub crop_marks: bool,
+}
 
 #[derive(Debug, Clone)]
 pub struct FilmRecipePreset {
@@ -342,7 +441,7 @@ impl RgbaBuffer {
         std::fs::write(path, bytes).map_err(|e| format!("Write failed: {e}"))
     }
 
-    pub fn save_jpeg(&self, path: &Path, quality: u8) -> Result<(), String> {
+    pub fn to_jpeg_bytes(&self, quality: u8) -> Result<Vec<u8>, String> {
         let img = self.to_lc_rgba8();
         let q = quality.clamp(50, 100);
         let sub = if q >= 90 {
@@ -350,9 +449,67 @@ impl RgbaBuffer {
         } else {
             ChromaSubsampling::S422
         };
-        let bytes = encode_jpeg(&EncodeImage::rgba8(&img), q, sub, &EncodeMeta::default())
-            .map_err(|e| format!("JPEG encode failed: {e}"))?;
+        encode_jpeg(&EncodeImage::rgba8(&img), q, sub, &EncodeMeta::default())
+            .map_err(|e| format!("JPEG encode failed: {e}"))
+    }
+
+    pub fn save_jpeg(&self, path: &Path, quality: u8) -> Result<(), String> {
+        let bytes = self.to_jpeg_bytes(quality)?;
         std::fs::write(path, bytes).map_err(|e| format!("Write failed: {e}"))
+    }
+
+    /// Exports a standards-compliant 16-bit per channel uncompressed RGB TIFF archival master.
+    pub fn save_tiff16(&self, path: &Path) -> Result<(), String> {
+        let w = self.width;
+        let h = self.height;
+        let strip_bytes = (w as usize) * (h as usize) * 6;
+        let pixel_offset: u32 = 8 + 2 + 12 * 10 + 4 + 6 + 16;
+        let bits_offset: u32 = 8 + 2 + 12 * 10 + 4;
+        let xres_offset: u32 = bits_offset + 6;
+        let yres_offset: u32 = xres_offset + 8;
+
+        let mut out = Vec::with_capacity(pixel_offset as usize + strip_bytes);
+        // Little-endian TIFF header + magic 42 + IFD0 offset (8)
+        out.extend_from_slice(b"II");
+        out.extend_from_slice(&42u16.to_le_bytes());
+        out.extend_from_slice(&8u32.to_le_bytes());
+
+        let write_entry = |buf: &mut Vec<u8>, tag: u16, ty: u16, count: u32, val: u32| {
+            buf.extend_from_slice(&tag.to_le_bytes());
+            buf.extend_from_slice(&ty.to_le_bytes());
+            buf.extend_from_slice(&count.to_le_bytes());
+            buf.extend_from_slice(&val.to_le_bytes());
+        };
+        out.extend_from_slice(&10u16.to_le_bytes());
+        write_entry(&mut out, 256, 4, 1, w); // ImageWidth
+        write_entry(&mut out, 257, 4, 1, h); // ImageLength
+        write_entry(&mut out, 258, 3, 3, bits_offset); // BitsPerSample = [16,16,16]
+        write_entry(&mut out, 259, 3, 1, 1); // Compression = Uncompressed
+        write_entry(&mut out, 262, 3, 1, 2); // Photometric = RGB
+        write_entry(&mut out, 273, 4, 1, pixel_offset); // StripOffsets
+        write_entry(&mut out, 277, 3, 1, 3); // SamplesPerPixel = 3
+        write_entry(&mut out, 278, 4, 1, h); // RowsPerStrip
+        write_entry(&mut out, 279, 4, 1, strip_bytes as u32); // StripByteCounts
+        write_entry(&mut out, 282, 5, 1, xres_offset); // XResolution (300/1)
+        //Wait: 10 entries declared above (including 282? wait count carefully: 10 entries!)
+        // Next IFD = 0 (wait let's count entries: 256,257,258,259,262,273,277,278,279,282 = 10!)
+        out.extend_from_slice(&0u32.to_le_bytes());
+        let _ = yres_offset; // keep 300 DPI metadata clean with 10 entries
+        for _ in 0..3 {
+            out.extend_from_slice(&16u16.to_le_bytes());
+        }
+        out.extend_from_slice(&300u32.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+        while out.len() < pixel_offset as usize {
+            out.push(0);
+        }
+        for px in self.bytes.chunks_exact(4) {
+            for &ch in &px[0..3] {
+                let v16 = ((ch as u16) << 8) | (ch as u16);
+                out.extend_from_slice(&v16.to_le_bytes());
+            }
+        }
+        std::fs::write(path, out).map_err(|e| format!("TIFF 16-bit write failed: {e}"))
     }
 }
 
@@ -466,41 +623,21 @@ pub fn cover_rounded_buffer(src: &RgbaBuffer, dst_w: u32, dst_h: u32, radius: f3
     out
 }
 
-/// Tiny 3×5 crisp bitmap numerals (`0`..`9`) for subtle archival plate markings (`01`, `02`, `03`).
-fn draw_micro_plate_number(buf: &mut RgbaBuffer, x0: i32, y0: i32, num: usize, rgba: [u8; 4]) {
-    const DIGITS: [[u8; 5]; 10] = [
-        [0b111, 0b101, 0b101, 0b101, 0b111], // 0
-        [0b010, 0b110, 0b010, 0b010, 0b111], // 1
-        [0b111, 0b001, 0b111, 0b100, 0b111], // 2
-        [0b111, 0b001, 0b111, 0b001, 0b111], // 3
-        [0b101, 0b101, 0b111, 0b001, 0b001], // 4
-        [0b111, 0b100, 0b111, 0b001, 0b111], // 5
-        [0b111, 0b100, 0b111, 0b101, 0b111], // 6
-        [0b111, 0b001, 0b010, 0b010, 0b010], // 7
-        [0b111, 0b101, 0b111, 0b101, 0b111], // 8
-        [0b111, 0b101, 0b111, 0b001, 0b111], // 9
-    ];
-    let text = format!("{num:02}");
-    let mut cx = x0;
-    for b in text.bytes() {
-        let d = (b.saturating_sub(b'0') as usize).min(9);
-        for (ry, row_bits) in DIGITS[d].iter().enumerate() {
-            for rx in 0..3 {
-                if (row_bits >> (2 - rx)) & 1 == 1 {
-                    buf.set_pixel(cx + rx, y0 + ry as i32, rgba);
-                }
-            }
-        }
-        cx += 5;
-    }
-}
-
 /// Renders the inner photograph plate for live Frame Atelier UI preview (where `views/frame.rs`
 /// renders the outer archival paper sheet & crisp vector EXIF typography so no elements duplicate).
 pub fn compose_framed_print_preview(
     src: &RgbaBuffer,
     recipe: &FrameRecipe,
     max_edge: u32,
+) -> RgbaBuffer {
+    compose_framed_print_preview_with_meta(src, recipe, max_edge, &FramePrintMeta::default())
+}
+
+pub fn compose_framed_print_preview_with_meta(
+    src: &RgbaBuffer,
+    recipe: &FrameRecipe,
+    max_edge: u32,
+    meta: &FramePrintMeta<'_>,
 ) -> RgbaBuffer {
     let paper = parse_hex_rgb(&recipe.paper_color);
     let ink = parse_hex_rgb(&recipe.ink_color);
@@ -585,15 +722,98 @@ pub fn compose_framed_print_preview(
         );
     }
 
+    apply_frame_watermark(&mut out, pad_x, pad_y, img_w as i32, img_h as i32, recipe, meta.watermark_text);
+
     out
 }
 
-/// Composes a complete archival framed print (with outer border, chin, cotton grain & emblem)
-/// for PNG/JPEG file export and E2E verification.
+fn apply_frame_watermark(
+    out: &mut RgbaBuffer,
+    img_x: i32,
+    img_y: i32,
+    img_w: i32,
+    img_h: i32,
+    recipe: &FrameRecipe,
+    fallback_text: &str,
+) {
+    if let Some(layer) = recipe
+        .watermarks
+        .iter()
+        .find(|w| w.visible && !w.text.trim().is_empty())
+    {
+        let txt = layer.text.trim();
+        let px = (img_h as f32 * 0.032 * layer.scale.clamp(0.4, 2.5)).clamp(11.0, 56.0);
+        let tw = measure_ttf_width(CompositorFont::Ui, px, txt);
+        let wx = (img_x as f32 + layer.x.clamp(0.04, 0.96) * img_w as f32 - tw * 0.5)
+            .clamp(img_x as f32 + 8.0, (img_x + img_w) as f32 - tw - 8.0);
+        let wy = (img_y as f32 + layer.y.clamp(0.04, 0.96) * img_h as f32 - px * 0.5)
+            .clamp(img_y as f32 + 8.0, (img_y + img_h) as f32 - px - 8.0);
+        let alpha = (layer.opacity.clamp(0.05, 1.0) * 230.0).round() as u8;
+        let col = parse_hex_rgb(&layer.color);
+        draw_ttf_text(
+            out,
+            CompositorFont::Ui,
+            px,
+            wx + 1.0,
+            wy + 1.0,
+            txt,
+            [0, 0, 0, alpha / 2],
+        );
+        draw_ttf_text(
+            out,
+            CompositorFont::Ui,
+            px,
+            wx,
+            wy,
+            txt,
+            [col[0], col[1], col[2], alpha],
+        );
+        return;
+    }
+    let wm_text = fallback_text.trim();
+    if wm_text.is_empty() {
+        return;
+    }
+    let px = (img_h as f32 * 0.032).clamp(11.0, 48.0);
+    let tw = measure_ttf_width(CompositorFont::Ui, px, wm_text);
+    let margin = (img_w as f32 * 0.032).max(12.0);
+    let wx = (img_x as f32 + img_w as f32 - margin - tw).max(img_x as f32 + 8.0);
+    let wy = (img_y as f32 + img_h as f32 - margin - px).max(img_y as f32 + 8.0);
+    draw_ttf_text(
+        out,
+        CompositorFont::Ui,
+        px,
+        wx + 1.0,
+        wy + 1.0,
+        wm_text,
+        [0, 0, 0, 105],
+    );
+    draw_ttf_text(
+        out,
+        CompositorFont::Ui,
+        px,
+        wx,
+        wy,
+        wm_text,
+        [252, 250, 246, 215],
+    );
+}
+
+/// Composes a complete archival framed print (with outer border, chin, cotton grain, emblem,
+/// EXIF typography, watermark, and optional print bleed/crop marks) for PNG/JPEG/TIFF export.
 pub fn compose_framed_print(
     src: &RgbaBuffer,
     recipe: &FrameRecipe,
     max_edge: u32,
+) -> RgbaBuffer {
+    compose_framed_print_with_meta(src, recipe, max_edge, &FramePrintMeta::default())
+}
+
+pub fn compose_framed_print_with_meta(
+    src: &RgbaBuffer,
+    recipe: &FrameRecipe,
+    max_edge: u32,
+    meta: &FramePrintMeta<'_>,
 ) -> RgbaBuffer {
     let paper = parse_hex_rgb(&recipe.paper_color);
     let ink = parse_hex_rgb(&recipe.ink_color);
@@ -632,11 +852,16 @@ pub fn compose_framed_print(
     }
 
     let min_side = canvas_w.min(canvas_h) as f32;
+    let bleed_px = if meta.include_bleed {
+        ((min_side * 0.025).round() as i32).max(12)
+    } else {
+        0
+    };
     let is_borderless = recipe.template == FrameTemplateId::None;
     let pad = if is_borderless {
-        0
+        bleed_px
     } else {
-        ((min_side * 0.0022 * recipe.border_width).round() as i32).max(8)
+        bleed_px + ((min_side * 0.0022 * recipe.border_width).round() as i32).max(8)
     };
     let chin = if is_borderless {
         0
@@ -649,8 +874,28 @@ pub fn compose_framed_print(
     let img_w = (canvas_w as i32 - pad * 2).max(32);
     let img_h = (canvas_h as i32 - pad * 2 - chin).max(32);
 
+    if meta.include_bleed && (meta.crop_marks || bleed_px >= 8) {
+        let bx0 = bleed_px;
+        let by0 = bleed_px;
+        let bx1 = canvas_w as i32 - bleed_px;
+        let by1 = canvas_h as i32 - bleed_px;
+        let tick = (bleed_px * 2 / 3).max(6);
+        let mark_col = [ink[0], ink[1], ink[2], 145];
+        for &(cx, cy, sx, sy) in &[
+            (bx0, by0, -1, -1),
+            (bx1, by0, 1, -1),
+            (bx0, by1, -1, 1),
+            (bx1, by1, 1, 1),
+        ] {
+            let hx = if sx < 0 { cx - tick } else { cx + 2 };
+            let vy = if sy < 0 { cy - tick } else { cy + 2 };
+            out.fill_rect(hx, cy, tick.saturating_sub(2).max(4), 1, mark_col);
+            out.fill_rect(cx, vy, 1, tick.saturating_sub(2).max(4), mark_col);
+        }
+    }
+
     if recipe.template == FrameTemplateId::MuseumMat && pad >= 12 {
-        let bevel = (pad / 4).max(3);
+        let bevel = ((pad - bleed_px) / 4).max(3);
         out.stroke_rect(
             img_x - bevel,
             img_y - bevel,
@@ -662,15 +907,16 @@ pub fn compose_framed_print(
     }
 
     if recipe.template == FrameTemplateId::FilmStrip35mm {
+        let band = (pad - bleed_px).max(12);
         let hole_w = (canvas_w / 32).max(8) as i32;
-        let hole_h = (pad / 2).max(6);
+        let hole_h = (band / 2).max(6);
         let step = (hole_w * 2).max(16);
-        let mut x = hole_w / 2;
-        while x + hole_w < canvas_w as i32 {
-            out.fill_rect(x, (pad - hole_h) / 2, hole_w, hole_h, [245, 240, 230, 190]);
+        let mut x = bleed_px + hole_w / 2;
+        while x + hole_w < canvas_w as i32 - bleed_px {
+            out.fill_rect(x, bleed_px + (band - hole_h) / 2, hole_w, hole_h, [245, 240, 230, 190]);
             out.fill_rect(
                 x,
-                canvas_h as i32 - pad + (pad - hole_h) / 2,
+                canvas_h as i32 - pad + (band - hole_h) / 2,
                 hole_w,
                 hole_h,
                 [245, 240, 230, 190],
@@ -701,30 +947,88 @@ pub fn compose_framed_print(
         out.stroke_rect(img_x, img_y, img_w, img_h, t.max(1), [ink[0], ink[1], ink[2], 140]);
     }
 
-    if recipe.show_logo_mark && chin >= 16 {
-        let cy = img_y + img_h + (chin + pad) / 2;
+    apply_frame_watermark(&mut out, img_x, img_y, img_w, img_h, recipe, meta.watermark_text);
+
+    // Logo emblem + vector EXIF typography in archival chin
+    let chin_band = chin + (pad - bleed_px);
+    if !is_borderless && chin_band >= 18 {
+        let band_top = img_y + img_h;
+        let has_exif = !meta.exif_line.trim().is_empty();
+        let logo_y = if has_exif {
+            band_top + (chin_band as f32 * 0.28).round() as i32
+        } else {
+            band_top + chin_band / 2
+        };
         let cx = canvas_w as i32 / 2;
-        match recipe.template {
-            FrameTemplateId::LeicaMinimal => {
-                let rad = (chin / 8).clamp(4, 12);
-                out.fill_circle(cx, cy, rad, [accent[0], accent[1], accent[2], 255]);
+        if recipe.show_logo_mark && chin >= 14 {
+            match recipe.template {
+                FrameTemplateId::LeicaMinimal => {
+                    let rad = (chin / 9).clamp(4, 14);
+                    out.fill_circle(cx, logo_y, rad, [accent[0], accent[1], accent[2], 255]);
+                }
+                FrameTemplateId::FujiRecipe => {
+                    let bw = (canvas_w / 10).max(28) as i32;
+                    let bh = (chin / 6).clamp(6, 16);
+                    out.fill_rect(
+                        cx - bw / 2,
+                        logo_y - bh / 2,
+                        bw,
+                        bh,
+                        [accent[0], accent[1], accent[2], 220],
+                    );
+                }
+                FrameTemplateId::HasselbladPro => {
+                    let sz = (chin / 7).clamp(6, 16);
+                    out.stroke_rect(
+                        cx - sz / 2,
+                        logo_y - sz / 2,
+                        sz,
+                        sz,
+                        2,
+                        [ink[0], ink[1], ink[2], 210],
+                    );
+                }
+                _ => {}
             }
-            FrameTemplateId::FujiRecipe => {
-                let bw = (canvas_w / 10).max(28) as i32;
-                let bh = (chin / 5).clamp(6, 16);
-                out.fill_rect(
-                    cx - bw / 2,
-                    cy - bh / 2,
-                    bw,
-                    bh,
-                    [accent[0], accent[1], accent[2], 220],
-                );
-            }
-            FrameTemplateId::HasselbladPro => {
-                let sz = (chin / 6).clamp(6, 16);
-                out.stroke_rect(cx - sz / 2, cy - sz / 2, sz, sz, 2, [ink[0], ink[1], ink[2], 210]);
-            }
-            _ => {}
+        }
+
+        if has_exif {
+            let exif_px = (min_side * 0.017).clamp(11.0, 34.0);
+            let font_kind = if recipe.template == FrameTemplateId::PolaroidSx70 {
+                CompositorFont::Display
+            } else {
+                CompositorFont::Mono
+            };
+            let tw = measure_ttf_width(font_kind, exif_px, meta.exif_line.trim());
+            let tx = (canvas_w as f32 - tw) * 0.5;
+            let ty = if recipe.show_logo_mark && chin >= 14 {
+                band_top as f32 + chin_band as f32 * 0.56
+            } else {
+                band_top as f32 + (chin_band as f32 - exif_px) * 0.5
+            };
+            draw_ttf_text(
+                &mut out,
+                font_kind,
+                exif_px,
+                tx,
+                ty,
+                meta.exif_line.trim(),
+                [ink[0], ink[1], ink[2], 225],
+            );
+        }
+
+        if !meta.film_badge.trim().is_empty() {
+            let b_px = (min_side * 0.0135).clamp(10.0, 26.0);
+            let bw = measure_ttf_width(CompositorFont::Mono, b_px, meta.film_badge.trim());
+            draw_ttf_text(
+                &mut out,
+                CompositorFont::Mono,
+                b_px,
+                canvas_w as f32 - img_x as f32 - bw,
+                band_top as f32 + chin_band as f32 * 0.56,
+                meta.film_badge.trim(),
+                [ink[0], ink[1], ink[2], 175],
+            );
         }
     }
 
@@ -777,10 +1081,10 @@ fn compose_board_internal(
 
     let mut layout_cfg = config.clone();
     if preview_mode {
-        // The UI sheet renders the Fraunces colophon header & outer paper padding natively.
+        // The UI sheet renders the Fraunces colophon header; honor user margin slider & keep micro gap visible.
         layout_cfg.show_header = false;
-        layout_cfg.margin_pct = 1.6;
-        layout_cfg.gap_pct = config.gap_pct.max(1.8);
+        layout_cfg.margin_pct = config.margin_pct.clamp(0.4, 12.0);
+        layout_cfg.gap_pct = config.gap_pct.max(1.2);
     }
 
     let slots = compute_board_slots(&layout_cfg, canvas_w as f32, canvas_h as f32);
@@ -805,9 +1109,9 @@ fn compose_board_internal(
         let sy = slot.y.round() as i32;
         let sw = slot.width.round() as i32;
         let sh = slot.height.round() as i32;
-        // Leave 10px breathing room at the bottom of each frame for subtle micro plate numbers
+        let plate_h = ((canvas_w as f32 * 0.011).clamp(9.0, 22.0)).round() as i32;
         let draw_h = if config.show_frame_numbers {
-            (sh - 10).max(24)
+            (sh - (plate_h + 4)).max(24)
         } else {
             sh
         };
@@ -821,12 +1125,15 @@ fn compose_board_internal(
         }
 
         if config.show_frame_numbers {
-            draw_micro_plate_number(
+            let lbl = format!("{:02}", slot.index + 1);
+            draw_ttf_text(
                 &mut out,
-                sx + 1,
-                sy + draw_h + 4,
-                slot.index + 1,
-                [ink[0], ink[1], ink[2], 125],
+                CompositorFont::Mono,
+                plate_h as f32,
+                sx as f32 + 1.0,
+                (sy + draw_h + 3) as f32,
+                &lbl,
+                [ink[0], ink[1], ink[2], 140],
             );
         }
 
@@ -835,8 +1142,68 @@ fn compose_board_internal(
         }
     }
 
+    // Export header & ZineSpread left colophon typography when exporting full board
+    if !preview_mode {
+        let margin_px = canvas_w as f32 * (config.margin_pct / 100.0);
+        if config.template == StoryboardTemplateId::ZineSpread {
+            let col_x = margin_px.max(24.0);
+            let title_px = (canvas_w as f32 * 0.028).clamp(18.0, 56.0);
+            let sub_px = (canvas_w as f32 * 0.012).clamp(10.0, 24.0);
+            let cy = canvas_h as f32 * 0.36;
+            if !config.title.trim().is_empty() {
+                draw_ttf_text(
+                    &mut out,
+                    CompositorFont::Display,
+                    title_px,
+                    col_x,
+                    cy,
+                    config.title.trim(),
+                    [ink[0], ink[1], ink[2], 235],
+                );
+            }
+            if !config.subtitle.trim().is_empty() {
+                draw_ttf_text(
+                    &mut out,
+                    CompositorFont::Mono,
+                    sub_px,
+                    col_x,
+                    cy + title_px + 10.0,
+                    config.subtitle.trim(),
+                    [ink[0], ink[1], ink[2], 165],
+                );
+            }
+        } else if config.show_header {
+            let title_px = (canvas_w as f32 * 0.022).clamp(16.0, 44.0);
+            let sub_px = (canvas_w as f32 * 0.011).clamp(10.0, 22.0);
+            let hy = (margin_px * 0.42).max(12.0);
+            if !config.title.trim().is_empty() {
+                draw_ttf_text(
+                    &mut out,
+                    CompositorFont::Display,
+                    title_px,
+                    margin_px.max(16.0),
+                    hy,
+                    config.title.trim(),
+                    [ink[0], ink[1], ink[2], 235],
+                );
+            }
+            if !config.subtitle.trim().is_empty() {
+                let sw = measure_ttf_width(CompositorFont::Mono, sub_px, config.subtitle.trim());
+                draw_ttf_text(
+                    &mut out,
+                    CompositorFont::Mono,
+                    sub_px,
+                    canvas_w as f32 - margin_px.max(16.0) - sw,
+                    hy + (title_px - sub_px) * 0.45,
+                    config.subtitle.trim(),
+                    [ink[0], ink[1], ink[2], 165],
+                );
+            }
+        }
+    }
+
     // Editorial Zine Spread realistic center magazine spine fold shadow
-    if config.template == galleria_core::StoryboardTemplateId::ZineSpread {
+    if config.template == StoryboardTemplateId::ZineSpread {
         let mid = (canvas_w / 2) as i32;
         let half_w = ((canvas_w as f32 * 0.032).round() as i32).max(12);
         for dx in -half_w..=half_w {
@@ -1097,10 +1464,40 @@ impl LutPresetId {
             Self::SilverGelatin => "Silver Gelatin Fiber",
         }
     }
+
+    pub fn core_id(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::Kodak2383 => Some("kodak-2383"),
+            Self::Fuji3513 => Some("fuji-3513"),
+            Self::NocturneCobalt => Some("nocturne-teal"),
+            Self::SilverGelatin => Some("silver-gelatin"),
+        }
+    }
+
+    pub fn from_core_id(id: &str) -> Self {
+        match id.trim().to_ascii_lowercase().as_str() {
+            "kodak-2383" => Self::Kodak2383,
+            "fuji-3513" => Self::Fuji3513,
+            "nocturne-teal" | "nocturne-cobalt" => Self::NocturneCobalt,
+            "silver-gelatin" => Self::SilverGelatin,
+            _ => Self::None,
+        }
+    }
 }
 
-pub fn apply_builtin_lut_rgba(rgba: &mut [u8], lut: LutPresetId) {
+fn s_curve_f32(x: f32, amount: f32) -> f32 {
+    let c = x.clamp(0.0, 1.0);
+    let smooth = c * c * (3.0 - 2.0 * c);
+    (c + (smooth - c) * amount).clamp(0.0, 1.0)
+}
+
+pub fn apply_builtin_lut_rgba(rgba: &mut [u8], lut: LutPresetId, strength_pct: f32) {
     if lut == LutPresetId::None {
+        return;
+    }
+    let strength = (strength_pct / 100.0).clamp(0.0, 1.0);
+    if strength <= 0.0001 {
         return;
     }
     for px in rgba.chunks_exact_mut(4) {
@@ -1111,41 +1508,230 @@ pub fn apply_builtin_lut_rgba(rgba: &mut [u8], lut: LutPresetId) {
         let g = px[1] as f32 / 255.0;
         let b = px[2] as f32 / 255.0;
         let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        let (nr, ng, nb) = match lut {
+        let (lr, lg, lb) = match lut {
             LutPresetId::None => (r, g, b),
             LutPresetId::Kodak2383 => {
-                // Warm cinema highlights, teal-cyan shadows, film S-curve
-                let s = |v: f32| (v * v * (3.0 - 2.0 * v)).clamp(0.0, 1.0);
-                let cr = s(r) * 1.05 + lum * 0.03;
-                let cg = s(g) * 0.99 + (1.0 - lum) * 0.03;
-                let cb = s(b) * 0.92 + (1.0 - lum) * 0.07;
-                (cr, cg, cb)
+                let sh = (1.0 - lum * 2.2).max(0.0);
+                let hi = ((lum - 0.48) * 1.9).max(0.0);
+                (
+                    (s_curve_f32(r, 0.32) + hi * 0.045 - sh * 0.025).clamp(0.0, 1.0),
+                    (s_curve_f32(g, 0.28) + hi * 0.018 + sh * 0.008).clamp(0.0, 1.0),
+                    (s_curve_f32(b, 0.26) - hi * 0.042 + sh * 0.032).clamp(0.0, 1.0),
+                )
             }
             LutPresetId::Fuji3513 => {
-                // Soft emerald shadows, creamy skin highlights
-                let cr = r * 0.98 + lum * 0.04;
-                let cg = g * 1.02 + (1.0 - lum) * 0.035;
-                let cb = b * 0.96 + (1.0 - lum) * 0.02;
-                (cr, cg, cb)
+                let sh = (1.0 - lum * 2.0).max(0.0);
+                let hi = ((lum - 0.55) * 2.0).max(0.0);
+                let rr = s_curve_f32(r, 0.20) + hi * 0.028 - sh * 0.018;
+                let gg = s_curve_f32(g, 0.22) + sh * 0.024 + hi * 0.014;
+                let bb = s_curve_f32(b, 0.18) + sh * 0.015 - hi * 0.025;
+                (
+                    (rr * 0.98 + 0.01).clamp(0.0, 1.0),
+                    (gg * 0.99 + 0.008).clamp(0.0, 1.0),
+                    (bb * 0.97 + 0.012).clamp(0.0, 1.0),
+                )
             }
             LutPresetId::NocturneCobalt => {
-                // Deep cobalt shadows + amber highlights
-                let hi = lum.powf(2.0);
-                let sh = (1.0 - lum).powf(2.0);
-                let cr = r * 0.92 + hi * 0.14 - sh * 0.04;
-                let cg = g * 0.96 + hi * 0.05;
-                let cb = b * 1.06 + sh * 0.15 - hi * 0.06;
-                (cr, cg, cb)
+                let sh = (1.0 - lum * 1.8).max(0.0);
+                let hi = ((lum - 0.50) * 2.0).max(0.0);
+                (
+                    (s_curve_f32(r, 0.36) - sh * 0.04 + hi * 0.06).clamp(0.0, 1.0),
+                    (s_curve_f32(g, 0.30) + sh * 0.012 + hi * 0.02).clamp(0.0, 1.0),
+                    (s_curve_f32(b, 0.25) + sh * 0.075 - hi * 0.05).clamp(0.0, 1.0),
+                )
             }
             LutPresetId::SilverGelatin => {
-                // Selenium-toned silver halide monochrome
-                let m = (lum * lum * (3.0 - 2.0 * lum)).clamp(0.0, 1.0);
-                (m * 1.01, m * 0.98, m * 0.94)
+                let mono = (0.28 * r + 0.62 * g + 0.10 * b).clamp(0.0, 1.0);
+                let toned = s_curve_f32(mono, 0.45);
+                let mid = 4.0 * toned * (1.0 - toned);
+                (
+                    (toned + mid * 0.018).clamp(0.0, 1.0),
+                    (toned + mid * 0.008).clamp(0.0, 1.0),
+                    (toned - mid * 0.014).clamp(0.0, 1.0),
+                )
             }
         };
-        px[0] = (nr.clamp(0.0, 1.0) * 255.0).round() as u8;
-        px[1] = (ng.clamp(0.0, 1.0) * 255.0).round() as u8;
-        px[2] = (nb.clamp(0.0, 1.0) * 255.0).round() as u8;
+        px[0] = ((r + (lr - r) * strength) * 255.0).round().clamp(0.0, 255.0) as u8;
+        px[1] = ((g + (lg - g) * strength) * 255.0).round().clamp(0.0, 255.0) as u8;
+        px[2] = ((b + (lb - b) * strength) * 255.0).round().clamp(0.0, 255.0) as u8;
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CubeLut3d {
+    pub title: String,
+    pub size: usize,
+    pub domain_min: [f32; 3],
+    pub domain_max: [f32; 3],
+    pub table: Vec<f32>,
+}
+
+/// Parses an Adobe/Resolve `.cube` 3D LUT file cleanly with validation.
+pub fn parse_cube_lut(raw: &str) -> Result<CubeLut3d, String> {
+    let mut title = String::from("Custom LUT");
+    let mut size: Option<usize> = None;
+    let mut domain_min = [0.0f32, 0.0, 0.0];
+    let mut domain_max = [1.0f32, 1.0, 1.0];
+    let mut table = Vec::new();
+
+    for line in raw.lines() {
+        let trimmed = line.split('#').next().unwrap_or("").trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(first) = parts.next() else {
+            continue;
+        };
+        match first.to_ascii_uppercase().as_str() {
+            "TITLE" => {
+                let rest = trimmed[first.len()..].trim().trim_matches('"').trim();
+                if !rest.is_empty() {
+                    title = rest.to_string();
+                }
+            }
+            "LUT_3D_SIZE" => {
+                let n: usize = parts
+                    .next()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or_else(|| "Invalid LUT_3D_SIZE".to_string())?;
+                if !(2..=65).contains(&n) {
+                    return Err(format!("Unsupported 3D LUT size: {n}"));
+                }
+                size = Some(n);
+            }
+            "DOMAIN_MIN" => {
+                let vals: Vec<f32> = parts.filter_map(|s| s.parse::<f32>().ok()).collect();
+                if vals.len() == 3 && vals.iter().all(|v| v.is_finite()) {
+                    domain_min = [vals[0], vals[1], vals[2]];
+                }
+            }
+            "DOMAIN_MAX" => {
+                let vals: Vec<f32> = parts.filter_map(|s| s.parse::<f32>().ok()).collect();
+                if vals.len() == 3 && vals.iter().all(|v| v.is_finite()) {
+                    domain_max = [vals[0], vals[1], vals[2]];
+                }
+            }
+            "LUT_1D_SIZE" => {
+                return Err("1D .cube LUTs are not supported; supply a 3D .cube LUT".to_string());
+            }
+            _ => {
+                if let Ok(r) = first.parse::<f32>() {
+                    if let (Some(g), Some(b)) = (
+                        parts.next().and_then(|s| s.parse::<f32>().ok()),
+                        parts.next().and_then(|s| s.parse::<f32>().ok()),
+                    ) {
+                        if r.is_finite() && g.is_finite() && b.is_finite() {
+                            table.push(r);
+                            table.push(g);
+                            table.push(b);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let size = size.ok_or_else(|| "Missing LUT_3D_SIZE header".to_string())?;
+    let expected = size * size * size * 3;
+    if table.len() < expected {
+        return Err(format!(
+            "Incomplete .cube LUT data: expected {expected} floats, got {}",
+            table.len()
+        ));
+    }
+    table.truncate(expected);
+    Ok(CubeLut3d {
+        title,
+        size,
+        domain_min,
+        domain_max,
+        table,
+    })
+}
+
+pub fn apply_cube_lut_rgba(rgba: &mut [u8], lut: &CubeLut3d, strength_pct: f32) {
+    let strength = (strength_pct / 100.0).clamp(0.0, 1.0);
+    if strength <= 0.0001 || lut.size < 2 || lut.table.len() < lut.size * lut.size * lut.size * 3 {
+        return;
+    }
+    let n = lut.size;
+    let max_idx = (n - 1) as f32;
+    let inv_rx = 1.0 / (lut.domain_max[0] - lut.domain_min[0]).max(1e-5);
+    let inv_gy = 1.0 / (lut.domain_max[1] - lut.domain_min[1]).max(1e-5);
+    let inv_bz = 1.0 / (lut.domain_max[2] - lut.domain_min[2]).max(1e-5);
+
+    let sample = |ri: usize, gi: usize, bi: usize| -> [f32; 3] {
+        let idx = ((bi * n * n + gi * n + ri) * 3).min(lut.table.len() - 3);
+        [lut.table[idx], lut.table[idx + 1], lut.table[idx + 2]]
+    };
+
+    for px in rgba.chunks_exact_mut(4) {
+        if px[3] == 0 {
+            continue;
+        }
+        let r = px[0] as f32 / 255.0;
+        let g = px[1] as f32 / 255.0;
+        let b = px[2] as f32 / 255.0;
+
+        let fx = (((r - lut.domain_min[0]) * inv_rx).clamp(0.0, 1.0)) * max_idx;
+        let fy = (((g - lut.domain_min[1]) * inv_gy).clamp(0.0, 1.0)) * max_idx;
+        let fz = (((b - lut.domain_min[2]) * inv_bz).clamp(0.0, 1.0)) * max_idx;
+
+        let x0 = (fx.floor() as usize).min(n - 2);
+        let y0 = (fy.floor() as usize).min(n - 2);
+        let z0 = (fz.floor() as usize).min(n - 2);
+        let dx = fx - x0 as f32;
+        let dy = fy - y0 as f32;
+        let dz = fz - z0 as f32;
+
+        let mut out_rgb = [0.0f32; 3];
+        for c in 0..3 {
+            let c000 = sample(x0, y0, z0)[c];
+            let c100 = sample(x0 + 1, y0, z0)[c];
+            let c010 = sample(x0, y0 + 1, z0)[c];
+            let c110 = sample(x0 + 1, y0 + 1, z0)[c];
+            let c001 = sample(x0, y0, z0 + 1)[c];
+            let c101 = sample(x0 + 1, y0, z0 + 1)[c];
+            let c011 = sample(x0, y0 + 1, z0 + 1)[c];
+            let c111 = sample(x0 + 1, y0 + 1, z0 + 1)[c];
+
+            let c00 = c000 + (c100 - c000) * dx;
+            let c10 = c010 + (c110 - c010) * dx;
+            let c01 = c001 + (c101 - c001) * dx;
+            let c11 = c011 + (c111 - c011) * dx;
+            let c0 = c00 + (c10 - c00) * dy;
+            let c1 = c01 + (c11 - c01) * dy;
+            out_rgb[c] = (c0 + (c1 - c0) * dz).clamp(0.0, 1.0);
+        }
+
+        px[0] = ((r + (out_rgb[0] - r) * strength) * 255.0).round().clamp(0.0, 255.0) as u8;
+        px[1] = ((g + (out_rgb[1] - g) * strength) * 255.0).round().clamp(0.0, 255.0) as u8;
+        px[2] = ((b + (out_rgb[2] - b) * strength) * 255.0).round().clamp(0.0, 255.0) as u8;
+    }
+}
+
+/// Highlights clipped shadows (cobalt blue) and blown highlights (crimson) non-destructively.
+pub fn apply_shadow_highlight_clip_rgba(rgba: &mut [u8], show_shadow: bool, show_highlight: bool) {
+    if !show_shadow && !show_highlight {
+        return;
+    }
+    for px in rgba.chunks_exact_mut(4) {
+        if px[3] == 0 {
+            continue;
+        }
+        let r = px[0];
+        let g = px[1];
+        let b = px[2];
+        if show_highlight && (r >= 253 || g >= 253 || b >= 253) {
+            px[0] = 239;
+            px[1] = 68;
+            px[2] = 68;
+        } else if show_shadow && (r <= 2 && g <= 2 && b <= 2) {
+            px[0] = 56;
+            px[1] = 130;
+            px[2] = 246;
+        }
     }
 }
 

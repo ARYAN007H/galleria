@@ -1,6 +1,8 @@
 //! Interactive HSL Color Grading Wheel Canvas widget matching `ColorWheel.svelte` 1:1.
 //! Renders a chromatic hue/saturation disc with concentric guides and a draggable puck.
 
+use std::time::Instant;
+
 use iced::mouse::{self, Cursor};
 use iced::widget::canvas::{self, Action, Frame, Geometry, Path, Stroke};
 use iced::widget::Canvas;
@@ -12,6 +14,7 @@ use crate::theme::{hex, rgba};
 #[derive(Debug, Default)]
 pub struct ColorWheelState {
     dragging: bool,
+    last_click: Option<(Instant, Point)>,
 }
 
 struct ColorWheelCanvas {
@@ -77,6 +80,19 @@ impl canvas::Program<Message> for ColorWheelCanvas {
                 let cy = bounds.height * 0.5;
                 let r = bounds.width.min(bounds.height) * 0.5;
                 if (pos.x - cx).hypot(pos.y - cy) <= r + 4.0 {
+                    let now = Instant::now();
+                    if let Some((prev_t, prev_p)) = state.last_click {
+                        if now.duration_since(prev_t).as_millis() <= 350
+                            && (pos.x - prev_p.x).hypot(pos.y - prev_p.y) <= 8.0
+                        {
+                            state.last_click = None;
+                            state.dragging = false;
+                            return Some(
+                                Action::publish(Message::ResetColorWheel(self.wheel)).and_capture(),
+                            );
+                        }
+                    }
+                    state.last_click = Some((now, pos));
                     state.dragging = true;
                     let (hue, sat) = self.pos_to_hs(pos, bounds);
                     return Some(
@@ -99,7 +115,7 @@ impl canvas::Program<Message> for ColorWheelCanvas {
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 if state.dragging {
                     state.dragging = false;
-                    Some(Action::capture())
+                    Some(Action::publish(Message::CommitDarkroomRender).and_capture())
                 } else {
                     None
                 }

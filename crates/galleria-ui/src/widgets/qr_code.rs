@@ -1,4 +1,4 @@
-//! Pure-Rust scannable QR Code Matrix Encoder (Byte Mode, ECC Level L, Versions 1..6)
+//! Pure-Rust scannable QR Code Matrix Encoder (Byte Mode, ECC Level L, Versions 1..10)
 //! and `iced::widget::Canvas` renderer for Zero-Cloud LAN Sync and Film Recipe QR Cards.
 
 use iced::mouse::Cursor;
@@ -9,17 +9,22 @@ use iced::{Color, Element, Length, Point, Rectangle, Size, Theme};
 use crate::state::Message;
 
 /// (version, total_codewords, ec_per_block, g1_blocks, g1_data, g2_blocks, g2_data)
-const VERSION_TABLE: [(usize, usize, usize, usize, usize, usize, usize); 6] = [
+const VERSION_TABLE: [(usize, usize, usize, usize, usize, usize, usize); 10] = [
     (1, 26, 7, 1, 19, 0, 0),
     (2, 44, 10, 1, 34, 0, 0),
     (3, 70, 15, 1, 55, 0, 0),
     (4, 100, 20, 1, 80, 0, 0),
     (5, 134, 26, 1, 108, 0, 0),
     (6, 172, 18, 2, 68, 0, 0),
+    (7, 196, 20, 2, 78, 0, 0),
+    (8, 242, 24, 2, 97, 0, 0),
+    (9, 292, 30, 2, 116, 0, 0),
+    (10, 346, 18, 2, 68, 2, 69),
 ];
 
 #[derive(Debug, Clone)]
 pub struct QrMatrix {
+    pub version: usize,
     pub size: usize,
     pub modules: Vec<Vec<bool>>,
 }
@@ -83,20 +88,30 @@ fn format_bits(mask: usize) -> u32 {
     ((data << 10) | rem) ^ 0x5412
 }
 
+fn version_bits(version: usize) -> u32 {
+    let mut rem = version as u32;
+    for _ in 0..12 {
+        rem = (rem << 1) ^ (((rem >> 11) & 1) * 0x1f25);
+    }
+    ((version as u32) << 12) | rem
+}
+
 pub fn generate_qr(text: &str) -> QrMatrix {
     let bytes = text.as_bytes();
     let spec = VERSION_TABLE
         .iter()
         .copied()
-        .find(|&(_, _, _, g1b, g1d, g2b, g2d)| {
+        .find(|&(ver, _, _, g1b, g1d, g2b, g2d)| {
             let total_data = g1b * g1d + g2b * g2d;
-            4 + 8 + bytes.len() * 8 <= total_data * 8
+            let char_count_bits = if ver <= 9 { 8 } else { 16 };
+            4 + char_count_bits + bytes.len() * 8 <= total_data * 8
         })
         .unwrap_or(VERSION_TABLE[VERSION_TABLE.len() - 1]);
 
     let (version, _, ec_per_block, g1_blocks, g1_data, g2_blocks, g2_data) = spec;
     let total_data = g1_blocks * g1_data + g2_blocks * g2_data;
-    let max_payload = (total_data * 8 - 12) / 8;
+    let char_count_bits = if version <= 9 { 8 } else { 16 };
+    let max_payload = (total_data * 8 - 4 - char_count_bits) / 8;
     let payload = &bytes[..bytes.len().min(max_payload)];
 
     let mut bits: Vec<u8> = Vec::with_capacity(total_data * 8);
@@ -106,7 +121,7 @@ pub fn generate_qr(text: &str) -> QrMatrix {
         }
     };
     push_bits(&mut bits, 0b0100, 4);
-    push_bits(&mut bits, payload.len(), 8);
+    push_bits(&mut bits, payload.len(), char_count_bits);
     for &b in payload {
         push_bits(&mut bits, b as usize, 8);
     }
@@ -119,7 +134,8 @@ pub fn generate_qr(text: &str) -> QrMatrix {
     }
 
     let mut data_cw = vec![0u8; total_data];
-    for i in 0..(bits.len() / 8) {
+    let used_cw = bits.len() / 8;
+    for i in 0..used_cw {
         let mut byte = 0u8;
         for j in 0..8 {
             byte = (byte << 1) | bits[i * 8 + j];
@@ -127,8 +143,8 @@ pub fn generate_qr(text: &str) -> QrMatrix {
         data_cw[i] = byte;
     }
     let pad_bytes = [0xec, 0x11];
-    for (idx, slot) in data_cw.iter_mut().enumerate().skip(bits.len() / 8) {
-        *slot = pad_bytes[idx % 2];
+    for (pad_step, slot) in data_cw.iter_mut().skip(used_cw).enumerate() {
+        *slot = pad_bytes[pad_step % 2];
     }
 
     let (exp, log) = gf_tables();
@@ -204,11 +220,18 @@ pub fn generate_qr(text: &str) -> QrMatrix {
         4 => &[6, 26],
         5 => &[6, 30],
         6 => &[6, 34],
+        7 => &[6, 22, 38],
+        8 => &[6, 24, 42],
+        9 => &[6, 26, 46],
+        10 => &[6, 28, 50],
         _ => &[],
     };
     for &ar in align_pos {
         for &ac in align_pos {
-            if reserved[ar][ac] {
+            if (ar <= 8 && ac <= 8)
+                || (ar <= 8 && ac >= size - 9)
+                || (ar >= size - 9 && ac <= 8)
+            {
                 continue;
             }
             for dr in -2..=2isize {
@@ -222,7 +245,7 @@ pub fn generate_qr(text: &str) -> QrMatrix {
 
     // Dark module + format reservation
     set_fn(&mut modules, &mut reserved, (4 * version + 9) as isize, 8, true);
-    for i in 0..9 {
+    for i in 0..=8 {
         if i != 6 {
             reserved[8][i] = true;
             reserved[i][8] = true;
@@ -231,6 +254,18 @@ pub fn generate_qr(text: &str) -> QrMatrix {
     for i in 0..8 {
         reserved[8][size - 1 - i] = true;
         reserved[size - 1 - i][8] = true;
+    }
+
+    // Version info for Version 7..10
+    if version >= 7 {
+        let vbits = version_bits(version);
+        for i in 0..18 {
+            let bit = ((vbits >> i) & 1) == 1;
+            let r = (i / 3) as isize;
+            let c = (size - 11 + (i % 3)) as isize;
+            set_fn(&mut modules, &mut reserved, r, c, bit);
+            set_fn(&mut modules, &mut reserved, c, r, bit);
+        }
     }
 
     // Data placement (mask 0: (r + c) % 2 == 0)
@@ -263,31 +298,57 @@ pub fn generate_qr(text: &str) -> QrMatrix {
         col -= 2;
     }
 
-    // Write format info for mask 0
+    // Write format info for mask 0 (MSB first per ISO/IEC 18004)
     let fmt = format_bits(0);
+    const FMT_COORDS_A: [(usize, usize); 15] = [
+        (8, 0), (8, 1), (8, 2), (8, 3), (8, 4), (8, 5), (8, 7), (8, 8),
+        (7, 8), (5, 8), (4, 8), (3, 8), (2, 8), (1, 8), (0, 8),
+    ];
     for i in 0..15 {
-        let dark = ((fmt >> i) & 1) == 1;
-        // Horizontal copy
-        let c = if i < 6 {
-            i
-        } else if i < 8 {
-            i + 1
+        let dark = ((fmt >> (14 - i)) & 1) == 1;
+        let (ra, ca) = FMT_COORDS_A[i];
+        modules[ra][ca] = dark;
+        if i < 7 {
+            modules[size - 1 - i][8] = dark;
         } else {
-            size - 15 + i
-        };
-        modules[8][c] = dark;
-        // Vertical copy
-        let r = if i < 8 {
-            size - 1 - i
-        } else if i < 9 {
-            15 - i
-        } else {
-            14 - i
-        };
-        modules[r][8] = dark;
+            modules[8][size - 15 + i] = dark;
+        }
     }
 
-    QrMatrix { size, modules }
+    QrMatrix {
+        version,
+        size,
+        modules,
+    }
+}
+
+/// Rasterizes the generated QR code into an RGBA buffer for PNG/clipboard export.
+pub fn render_qr_rgba(payload: &str, module_px: u32, quiet_modules: u32) -> (u32, u32, Vec<u8>) {
+    let qr = generate_qr(payload);
+    let m = module_px.max(2);
+    let q = quiet_modules;
+    let total_mods = qr.size as u32 + q * 2;
+    let px = total_mods * m;
+    let mut rgba = vec![255u8; (px * px * 4) as usize];
+    for (r, row) in qr.modules.iter().enumerate() {
+        for (c, &dark) in row.iter().enumerate() {
+            if !dark {
+                continue;
+            }
+            let x0 = (c as u32 + q) * m;
+            let y0 = (r as u32 + q) * m;
+            for dy in 0..m {
+                for dx in 0..m {
+                    let idx = (((y0 + dy) * px + (x0 + dx)) * 4) as usize;
+                    rgba[idx] = 0x14;
+                    rgba[idx + 1] = 0x17;
+                    rgba[idx + 2] = 0x1F;
+                    rgba[idx + 3] = 0xFF;
+                }
+            }
+        }
+    }
+    (px, px, rgba)
 }
 
 struct QrCanvas {
@@ -307,7 +368,7 @@ impl canvas::Program<Message> for QrCanvas {
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         frame.fill_rectangle(Point::ORIGIN, bounds.size(), Color::WHITE);
-        let quiet = 2usize;
+        let quiet = 4usize;
         let total = (self.matrix.size + quiet * 2) as f32;
         let cell = (bounds.width.min(bounds.height) / total).max(1.0);
         let ox = (bounds.width - cell * total) * 0.5;

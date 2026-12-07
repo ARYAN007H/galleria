@@ -36,8 +36,8 @@ pub use domain::{
     DomainError, DomainState, DomainStore, ExhibitionMood, ExhibitionScene, FrameAspectPreset,
     FrameRecipe, FrameTemplateDescriptor, FrameTemplateId, GearAnalytics, GeoCluster,
     PortableRecipeFile, Room, SlotTransform, SmartAlbum, SmartAlbumOrientation, SmartAlbumRule,
-    StoryboardTemplateId, StoryboardTemplateMeta, WatermarkLayer, DOMAIN_SCHEMA_VERSION,
-    FRAME_TEMPLATES, PORTABLE_RECIPE_SCHEMA_VERSION, STORYBOARD_TEMPLATES,
+    StoryboardTemplateId, StoryboardTemplateMeta, UiPreferences, WatermarkLayer,
+    DOMAIN_SCHEMA_VERSION, FRAME_TEMPLATES, PORTABLE_RECIPE_SCHEMA_VERSION, STORYBOARD_TEMPLATES,
 };
 #[cfg(feature = "sqlite-migrate")]
 pub use migration::{migrate_sqlite_to_catalog, MigrationError, MigrationReport};

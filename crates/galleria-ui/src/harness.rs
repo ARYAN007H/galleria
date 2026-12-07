@@ -16,10 +16,15 @@ use lightcraft_raster::Rgba8;
 use serde::Serialize;
 
 use crate::compositor::{
-    compose_board_image, compose_framed_print, generate_sample_plates, RgbaBuffer,
+    apply_cube_lut_rgba, compose_board_image, compose_framed_print, generate_sample_plates,
+    parse_cube_lut, to_jpeg_bytes, LutPresetId, RgbaBuffer,
 };
-use crate::state::{ActiveModal, DarkroomTab, FrameTab, GalleryViewMode};
+use crate::state::{
+    ActiveModal, AppState, DarkroomTab, DevelopSliders, FrameTab, GalleryViewMode, HealSpotUi,
+    MaskLayerUi, Message, PointColorTarget,
+};
 use crate::theme::{AccentChoice, SurfacePalette, ThemeMode};
+use crate::widgets::qr_code::{generate_qr, render_qr_rgba};
 
 #[derive(Debug, Clone)]
 pub struct LaunchConfig {
@@ -111,15 +116,7 @@ impl LaunchConfig {
                 }
                 "--accent" => {
                     if let Some(v) = args.next() {
-                        cfg.accent = match v.to_ascii_lowercase().as_str() {
-                            "cobalt" => Some(AccentChoice::Cobalt),
-                            "indigo" => Some(AccentChoice::Indigo),
-                            "violet" => Some(AccentChoice::Violet),
-                            "teal" => Some(AccentChoice::Teal),
-                            "sage" => Some(AccentChoice::Sage),
-                            "brass" => Some(AccentChoice::Brass),
-                            _ => None,
-                        };
+                        cfg.accent = Some(AccentChoice::from_pref(v));
                     }
                 }
                 "--view-mode" => {
@@ -164,6 +161,11 @@ impl LaunchConfig {
                             "tour" => Some(ActiveModal::WelcomeTour),
                             "command" => Some(ActiveModal::CommandPalette),
                             "atlas" => Some(ActiveModal::ChronicleAtlas),
+                            "library" => Some(ActiveModal::LibraryManager),
+                            "export" => Some(ActiveModal::Export),
+                            "shortcuts" => Some(ActiveModal::Shortcuts),
+                            "recipe-qr" => Some(ActiveModal::RecipeQrCard),
+                            "batch-sync" => Some(ActiveModal::BatchSync),
                             _ => None,
                         };
                     }
@@ -424,6 +426,31 @@ pub fn run_e2e_verification(work_dir: &Path) -> Result<(), String> {
         return Err("export_bundle returned empty records".into());
     }
 
+    // 5b. Framed 16-bit TIFF + JPEG + .cube LUT + ISO-18004 QR verification
+    let mut rec_tiff = FrameRecipe::default();
+    rec_tiff.template = FRAME_TEMPLATES[1].id;
+    let tiff_buf = compose_framed_print(&src_buf, &rec_tiff, 320);
+    let tiff_path = exports_dir.join("e2e_framed_16bit.tiff");
+    tiff_buf.save_tiff16(&tiff_path)?;
+    let tiff_bytes = std::fs::read(&tiff_path).map_err(|e| format!("read tiff: {e}"))?;
+    if tiff_bytes.len() < 128 || &tiff_bytes[0..4] != b"II\x2a\x00" {
+        return Err("exported 16-bit TIFF header invalid".into());
+    }
+    let frame_jpg = to_jpeg_bytes(&tiff_buf, 88)?;
+    if frame_jpg.len() < 500 || frame_jpg[0] != 0xFF || frame_jpg[1] != 0xD8 {
+        return Err("to_jpeg_bytes failed in compositor".into());
+    }
+    let cube = parse_cube_lut(
+        "TITLE \"E2E\"\nLUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n",
+    )?;
+    let mut test_px = vec![120u8, 80, 200, 255];
+    apply_cube_lut_rgba(&mut test_px, &cube, 100.0);
+    let qr_uri = "galleria-sync://v1?peer=desk-1234&tok=abcde12345&pin=654321&port=47831&host=192.168.1.42&name=Studio";
+    let qrm = generate_qr(qr_uri);
+    if qrm.version < 5 || qrm.size < 37 {
+        return Err(format!("unexpected QR geometry v{} ({}px)", qrm.version, qrm.size));
+    }
+
     // 6. Snapshot, close, delete disposable preview cache, reopen & verify durability
     core.catalog
         .snapshot_now()
@@ -656,4 +683,259 @@ pub fn run_benchmark(out_json: &Path) -> Result<(), String> {
 
     let _ = std::fs::remove_dir_all(&work_dir);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    use crate::lan_server::ActiveLanServer;
+
+    #[test]
+    fn qr_iso18004_versions_format_and_rgba() {
+        let short = generate_qr("hello");
+        assert_eq!(short.version, 1);
+        assert_eq!(short.size, 21);
+
+        let pairing_uri = "galleria-sync://v1?peer=desk-a1b2c3d4&tok=TokEn_0123456789abcdefghij&pin=482913&port=47831&host=192.168.1.77&name=Galleria%20Studio";
+        let qr = generate_qr(pairing_uri);
+        assert!(qr.version >= 6 && qr.version <= 10, "got v{}", qr.version);
+        assert_eq!(qr.size, qr.version * 4 + 17);
+        assert_eq!(qr.modules.len(), qr.size);
+        assert!(qr.modules.iter().all(|row| row.len() == qr.size));
+
+        // Top-left finder pattern center (3, 3) and bottom-right dark module must be dark
+        assert!(qr.modules[3][3]);
+        assert!(qr.modules[qr.size - 8][8]);
+
+        let (w, h, bytes) = render_qr_rgba(pairing_uri, 4, 4);
+        assert_eq!(w, ((qr.size + 8) * 4) as u32);
+        assert_eq!(w, h);
+        assert_eq!(bytes.len(), (w * h * 4) as usize);
+    }
+
+    #[test]
+    fn develop_sliders_lossless_roundtrip() {
+        let mut s = DevelopSliders::default();
+        s.bw = true;
+        s.hdr = true;
+        s.hdr_max_boost = 4.0;
+        s.exposure = 0.65;
+        s.temp = 6100.0;
+        s.tint = -18.0;
+        s.curve_rgb = vec![(0.0, 0.0), (0.25, 0.20), (0.55, 0.60), (1.0, 1.0)];
+        s.bw_mix = [14.0, -8.0, 22.0, 0.0, -12.0, 6.0, 10.0, -4.0];
+        s.hsl[2][1] = 32.0;
+        s.point_colors.push(PointColorTarget {
+            id: "pc-1".into(),
+            name: "Terracotta".into(),
+            enabled: true,
+            src_hue: 0.05,
+            src_sat: 0.72,
+            src_lum: 0.48,
+            hue_shift: 12.0,
+            sat_shift: 18.0,
+            lum_shift: -6.0,
+            range: 42.0,
+        });
+        let mut m = MaskLayerUi::new("Radial", 1);
+        m.exposure = 0.45;
+        m.inverted = true;
+        s.masks.push(m);
+        s.spots.push(HealSpotUi {
+            id: "sp-1".into(),
+            mode: "heal",
+            x: 0.35,
+            y: 0.62,
+            size: 32.0,
+            feather: 45.0,
+            opacity: 85.0,
+        });
+        s.lens_blur_enabled = true;
+        s.lens_blur_bokeh_shape = "pentagon".into();
+        s.lut_id = Some(LutPresetId::Kodak2383.core_id().unwrap().to_string());
+
+        let json = s.to_lightcraft_json();
+        assert_eq!(json["lensBlur"]["bokeh"].as_str(), Some("pentagon"));
+        assert_eq!(json["hdr"]["maxEv"].as_f64(), Some(4.0));
+        assert_eq!(json["lut"].as_str(), Some("kodak-2383"));
+
+        let decoded = DevelopSliders::from_lightcraft_json(&json);
+        assert!(decoded.bw);
+        assert!(decoded.hdr);
+        assert!((decoded.hdr_max_boost - 4.0).abs() < 0.01);
+        assert!((decoded.exposure - 0.65).abs() < 0.01);
+        assert!((decoded.tint - (-18.0)).abs() < 0.01);
+        assert_eq!(decoded.curve_rgb.len(), 4);
+        assert!((decoded.bw_mix[2] - 22.0).abs() < 0.01);
+        assert!((decoded.hsl[2][1] - 32.0).abs() < 0.01);
+        assert_eq!(decoded.point_colors.len(), 1);
+        assert!((decoded.point_colors[0].hue_shift - 12.0).abs() < 0.01);
+        assert_eq!(decoded.masks.len(), 1);
+        assert!(decoded.masks[0].inverted);
+        assert_eq!(decoded.spots.len(), 1);
+        assert_eq!(decoded.lens_blur_bokeh_shape, "pentagon");
+        assert_eq!(decoded.lut_id.as_deref(), Some("kodak-2383"));
+    }
+
+    #[test]
+    fn cube_lut_parser_and_trilinear_blend() {
+        let warm_cube = r#"
+TITLE "Warm Teal Split"
+LUT_3D_SIZE 2
+0.0 0.0 0.1
+1.0 0.1 0.1
+0.1 1.0 0.1
+1.0 1.0 0.1
+0.0 0.1 1.0
+1.0 0.1 1.0
+0.1 1.0 1.0
+1.0 0.95 0.9
+"#;
+        let lut = parse_cube_lut(warm_cube).expect("parse 2x2x2 cube");
+        assert_eq!(lut.size, 2);
+        let mut px = vec![0u8, 0, 0, 255, 255, 255, 255, 255];
+        apply_cube_lut_rgba(&mut px, &lut, 100.0);
+        // Black (0,0,0) gets lifted to B=0.1 -> ~26; White (1,1,1) gets warmed to G~242, B~230
+        assert!(px[2] >= 24 && px[2] <= 27, "got black B={}", px[2]);
+        assert!(px[6] >= 225 && px[6] <= 235, "got white B={}", px[6]);
+        assert_eq!(px[3], 255);
+    }
+
+    #[test]
+    fn framed_print_tiff16_and_jpeg_output() {
+        let mut bytes = Vec::with_capacity(64 * 48 * 4);
+        for y in 0..48 {
+            for x in 0..64 {
+                bytes.extend_from_slice(&[(x * 4) as u8, (y * 5) as u8, 128, 255]);
+            }
+        }
+        let src = RgbaBuffer {
+            width: 64,
+            height: 48,
+            bytes,
+        };
+        let mut rec = FrameRecipe::default();
+        rec.template = FRAME_TEMPLATES[2].id;
+        let framed = compose_framed_print(&src, &rec, 240);
+        assert!(framed.width >= 200);
+
+        let dir = std::env::temp_dir().join(format!("galleria-ui-tiff-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tiff_path = dir.join("out_16bit.tiff");
+        framed.save_tiff16(&tiff_path).expect("save 16-bit TIFF");
+        let raw = std::fs::read(&tiff_path).unwrap();
+        assert_eq!(&raw[0..4], b"II\x2a\x00");
+        assert!(raw.len() > (framed.width * framed.height * 6) as usize);
+
+        let jpg = to_jpeg_bytes(&framed, 85).expect("jpeg encode");
+        assert_eq!(&jpg[0..2], &[0xFF, 0xD8]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lan_server_auth_and_rate_limit_loopback() {
+        let srv = ActiveLanServer::start(
+            0,
+            "UnitStudio".into(),
+            r#"{"schema":"galleria-lan-sync-v1","records":{}}"#.into(),
+        )
+        .expect("start loopback server");
+
+        let uri = srv.pairing_uri();
+        assert!(uri.starts_with("galleria-sync://v1?"));
+        assert!(uri.contains(&format!("pin={}", srv.pin)));
+        assert!(uri.contains(&format!("port={}", srv.port)));
+
+        let send_http = |req: &str| -> String {
+            let mut stream = TcpStream::connect(("127.0.0.1", srv.port)).expect("tcp connect");
+            stream.write_all(req.as_bytes()).unwrap();
+            let mut out = String::new();
+            let _ = stream.read_to_string(&mut out);
+            out
+        };
+
+        // Valid auth succeeds
+        let ok_resp = send_http(&format!(
+            "GET /api/lan-sync/ping HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Galleria-Token: {}\r\nX-Galleria-Pin: {}\r\nX-Galleria-Device: Pixel9\r\n\r\n",
+            srv.token, srv.pin
+        ));
+        assert!(ok_resp.starts_with("HTTP/1.1 200 OK"), "resp: {ok_resp}");
+        assert!(ok_resp.contains("galleria-lan-sync-v1"));
+        assert_eq!(srv.connected_peer().as_deref(), Some("Pixel9"));
+
+        // Invalid auth triggers 401 then 429 lockout after 6 attempts
+        for _ in 0..6 {
+            let bad = send_http(
+                "GET /api/lan-sync/ping HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Galleria-Token: wrong\r\nX-Galleria-Pin: 000000\r\n\r\n",
+            );
+            assert!(
+                bad.starts_with("HTTP/1.1 401") || bad.starts_with("HTTP/1.1 429"),
+                "bad: {bad}"
+            );
+        }
+        let locked = send_http(&format!(
+            "GET /api/lan-sync/ping HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Galleria-Token: {}\r\nX-Galleria-Pin: {}\r\n\r\n",
+            srv.token, srv.pin
+        ));
+        assert!(locked.starts_with("HTTP/1.1 429"), "expected lockout: {locked}");
+        srv.stop();
+    }
+
+    #[test]
+    fn app_state_text_input_shortcut_guard_bursts_and_board_sync() {
+        let dir = std::env::temp_dir().join(format!("galleria-ui-app-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg = LaunchConfig {
+            library_dir: Some(dir.clone()),
+            ..Default::default()
+        };
+        let (mut app, _) = AppState::boot_with(cfg);
+        assert!(app.photos.len() >= 6);
+
+        // Focused text input (is_ignored = false) must NOT trigger single-key room/cull shortcuts
+        let p0 = app.photos[0].clone();
+        app.active_photo_id = Some(p0.id);
+        app.handle_key_press(
+            iced::keyboard::Key::Character("p".into()),
+            iced::keyboard::Modifiers::empty(),
+            false,
+        );
+        assert_ne!(
+            app.core.catalog.get_photo(p0.id).unwrap().summary.flag,
+            "pick",
+            "focused text input must block single-key Pick shortcut"
+        );
+
+        // Uncaptured key (is_ignored = true) triggers 'p' -> Pick
+        app.handle_key_press(
+            iced::keyboard::Key::Character("p".into()),
+            iced::keyboard::Modifiers::empty(),
+            true,
+        );
+        assert_eq!(app.core.catalog.get_photo(p0.id).unwrap().summary.flag, "pick");
+
+        // Dynamic Photo Accent toggle + UI preference persistence check
+        let before_dyn = app.dynamic_photo_accent;
+        let _ = app.update(Message::ToggleDynamicPhotoAccent);
+        assert_ne!(app.dynamic_photo_accent, before_dyn);
+        assert_eq!(
+            app.core.domain.state().ui_preferences.dynamic_photo_accent,
+            app.dynamic_photo_accent
+        );
+
+        // Board click hit-testing selects slot 1 when clicking right half of TriptychClassic
+        let _ = app.update(Message::SwitchRoom(Room::Boards));
+        let _ = app.update(Message::SelectBoardSlot(0));
+        let _ = app.update(Message::SelectBoardSlotAtNorm(0.50, 0.50));
+        assert_ne!(app.board_active_slot, usize::MAX);
+
+        // Burst grouping returns deterministic groups without panic
+        let _bursts = app.compute_burst_groups();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

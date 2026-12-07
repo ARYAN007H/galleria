@@ -232,7 +232,32 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
             .and_then(|s| s.to_str())
             .unwrap_or(&p.filename)
             .replace('-', " ");
-        column![
+        let mut exif_parts = Vec::new();
+        if let Some(ref cam) = p.camera {
+            if !cam.trim().is_empty() {
+                exif_parts.push(cam.trim().to_string());
+            }
+        }
+        if let Some(ref lens) = p.lens {
+            if !lens.trim().is_empty() {
+                exif_parts.push(lens.trim().to_string());
+            }
+        } else if let Some(mm) = p.focal_mm {
+            exif_parts.push(format!("{mm:.0}mm"));
+        }
+        if let Some(ap) = p.aperture {
+            exif_parts.push(format!("f/{ap:.1}"));
+        }
+        if let Some(ref sh) = p.shutter {
+            if !sh.trim().is_empty() {
+                exif_parts.push(sh.trim().to_string());
+            }
+        }
+        if let Some(iso) = p.iso {
+            exif_parts.push(format!("ISO {iso}"));
+        }
+        let exif_line = exif_parts.join(" · ");
+        let mut placard_col = column![
             text(format!(
                 "PLATE {:02}  /  {}",
                 app.exhibit_index + 1,
@@ -256,16 +281,27 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
                 p.folder_rel,
                 p.captured.as_deref().unwrap_or(&p.imported)
             ))
-                .font(FONT_MONO)
-                .size(11)
-                .color(ink_muted),
+            .font(FONT_MONO)
+            .size(11)
+            .color(ink_muted),
+        ]
+        .spacing(12)
+        .width(Length::Fixed(280.0));
+        if !exif_line.is_empty() {
+            placard_col = placard_col.push(
+                text(exif_line)
+                    .font(FONT_MONO)
+                    .size(10)
+                    .color(ink_muted),
+            );
+        }
+        placard_col = placard_col.push(
             text(format!("{} × {} px", p.width, p.height))
                 .font(FONT_MONO)
                 .size(10)
                 .color(ink_muted),
-        ]
-        .spacing(12)
-        .width(Length::Fixed(280.0))
+        );
+        placard_col
     } else {
         column![].width(Length::Fixed(280.0))
     };
@@ -292,10 +328,27 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
     .align_y(Alignment::Center)
     .height(Length::Fill);
 
-    // ── Bottom Dot Pagination Strip ───────────────────────────────────────────
+    // ── Bottom Dot Pagination Strip (sliding window centered on active plate) ─
     let mut dots = row![].spacing(6).align_y(Alignment::Center);
-    let visible = app.photos.len().min(14);
-    for i in 0..visible {
+    let total = app.photos.len();
+    let max_dots = 14usize;
+    let start = if total <= max_dots {
+        0
+    } else {
+        app.exhibit_index
+            .saturating_sub(max_dots / 2)
+            .min(total - max_dots)
+    };
+    let end = (start + max_dots).min(total);
+    if start > 0 {
+        dots = dots.push(
+            text(format!("+{start}"))
+                .font(FONT_MONO)
+                .size(10)
+                .color(ink_muted),
+        );
+    }
+    for i in start..end {
         let active = i == app.exhibit_index;
         dots = dots.push(
             button(
@@ -322,9 +375,9 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
             .on_press(Message::ExhibitJump(i)),
         );
     }
-    if app.photos.len() > visible {
+    if end < total {
         dots = dots.push(
-            text(format!("+{}", app.photos.len() - visible))
+            text(format!("+{}", total - end))
                 .font(FONT_MONO)
                 .size(10)
                 .color(ink_muted),

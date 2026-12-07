@@ -4,32 +4,38 @@
 //! `Darkroom`, `Frame`, `Boards`, `Exhibit`), Detail Lightbox, 11 Darkroom Accordions,
 //! Print Soft Proofing Lab, Live Recipe Thumbnails, Ambient Exhibit Wall, and Settings.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use animate::{Clock, Spring, SpringSpec};
+use base64::{engine::general_purpose::STANDARD as BASE64_STD, Engine as _};
 use chrono::Utc;
 use galleria_core::{
-    apply_peer_bundle, export_bundle, migrate_sqlite_to_catalog, BoardConfig, BoardProject,
-    ChronicleBucket, ExhibitionMood, ExportFormatOptions, FrameAspectPreset, FrameRecipe,
-    FrameTemplateId, GalleriaCore, GearAnalytics, GeoCluster, HistogramSnapshot, LanSyncBundle,
-    LibraryQuery, LibrarySort, LibrarySortField, PhotoSummary, Room, SlotTransform,
-    StoryboardTemplateId, FRAME_TEMPLATES, STORYBOARD_TEMPLATES,
+    apply_peer_bundle, build_photo_sync_key, export_bundle, migrate_sqlite_to_catalog, BoardConfig,
+    BoardProject, ChronicleBucket, ExhibitionMood, ExportFormatOptions, FrameAspectPreset,
+    FrameRecipe, FrameTemplateId, GalleriaCore, GearAnalytics, GeoCluster, HistogramSnapshot,
+    LanSyncBundle, LibraryQuery, LibrarySort, LibrarySortField, PhotoSummary, Room, SlotTransform,
+    StoryboardTemplateId, UiPreferences, FRAME_TEMPLATES, STORYBOARD_TEMPLATES,
 };
 use iced::widget::image;
 use iced::Task;
 use lightcraft_catalog::Flag;
 
 use crate::compositor::{
-    apply_builtin_lut_rgba, apply_focus_peaking_rgba, apply_soft_proof_rgba, builtin_film_recipes,
-    compose_board_image, compose_board_image_preview, compose_framed_print,
-    compose_framed_print_preview, compose_split_preview, cover_rounded_buffer,
-    generate_sample_plates, round_rgba_corners_in_place, sample_dominant_rgb, FilmRecipePreset,
-    LutPresetId, PrintSizeId, RgbaBuffer, SoftProofProfileId,
+    apply_builtin_lut_rgba, apply_cube_lut_rgba, apply_focus_peaking_rgba,
+    apply_shadow_highlight_clip_rgba, apply_soft_proof_rgba, builtin_film_recipes,
+    compose_board_image, compose_board_image_preview, compose_framed_print_preview_with_meta,
+    compose_framed_print_with_meta, compose_split_preview, cover_rounded_buffer,
+    generate_sample_plates, parse_cube_lut, round_rgba_corners_in_place, sample_dominant_rgb,
+    CubeLut3d, FilmRecipePreset, FramePrintMeta, LutPresetId, PrintSizeId, RgbaBuffer,
+    SoftProofProfileId,
 };
+use crate::lan_server::ActiveLanServer;
 use crate::theme::{AccentChoice, PaletteTokens, SurfacePalette, ThemeMode};
+use crate::widgets::darkroom_stage::MaskToolKind;
+use crate::widgets::qr_code::render_qr_rgba;
 
 // ── UI Enums ──────────────────────────────────────────────────────────────────
 
@@ -192,11 +198,105 @@ pub struct MaskLayerUi {
     pub id: String,
     pub name: String,
     pub kind: &'static str,
+    pub shape_kind: MaskToolKind,
     pub visible: bool,
     pub inverted: bool,
     pub exposure: f32,
     pub contrast: f32,
+    pub highlights: f32,
+    pub shadows: f32,
+    pub clarity: f32,
+    pub dehaze: f32,
     pub saturation: f32,
+    pub temp: f32,
+    pub tint: f32,
+    pub feather: f32,
+    pub linear: [f32; 4],
+    pub radial: [f32; 5],
+    pub strokes: Vec<Vec<[f32; 2]>>,
+}
+
+impl MaskLayerUi {
+    pub fn new(kind: &'static str, index: usize) -> Self {
+        let shape_kind = match kind {
+            "Radial" => MaskToolKind::Radial,
+            "Brush" => MaskToolKind::Brush,
+            _ => MaskToolKind::Linear,
+        };
+        Self {
+            id: format!("mask-{index}"),
+            name: format!("{kind} {index}"),
+            kind,
+            shape_kind,
+            visible: true,
+            inverted: false,
+            exposure: 0.0,
+            contrast: 0.0,
+            highlights: 0.0,
+            shadows: 0.0,
+            clarity: 0.0,
+            dehaze: 0.0,
+            saturation: 0.0,
+            temp: 0.0,
+            tint: 0.0,
+            feather: 50.0,
+            linear: [0.5, 0.15, 0.5, 0.65],
+            radial: [0.5, 0.5, 0.22, 0.18, 50.0],
+            strokes: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HealSpotUi {
+    pub id: String,
+    pub mode: &'static str,
+    pub x: f32,
+    pub y: f32,
+    pub size: f32,
+    pub feather: f32,
+    pub opacity: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BatchSyncFlags {
+    pub wb: bool,
+    pub tone: bool,
+    pub curve: bool,
+    pub effects: bool,
+    pub mixer: bool,
+    pub grading: bool,
+    pub detail: bool,
+    pub vignette_grain: bool,
+    pub optics_geom: bool,
+    pub calibration: bool,
+    pub crop: bool,
+    pub masks: bool,
+}
+
+impl Default for BatchSyncFlags {
+    fn default() -> Self {
+        Self {
+            wb: true,
+            tone: true,
+            curve: true,
+            effects: true,
+            mixer: true,
+            grading: true,
+            detail: false,
+            vignette_grain: true,
+            optics_geom: false,
+            calibration: true,
+            crop: false,
+            masks: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct BurstGroup {
+    pub master_id: u64,
+    pub member_ids: Vec<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -281,6 +381,7 @@ pub enum ActiveModal {
     Shortcuts,
     WelcomeTour,
     RecipeQrCard,
+    BatchSync,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -347,8 +448,8 @@ pub const HSL_BAND_COLORS: [u32; 8] = [
     0xEF4444, 0xF97316, 0xEAB308, 0x22C55E, 0x06B6D4, 0x3B82F6, 0xA855F7, 0xEC4899,
 ];
 
-fn default_curve_points() -> [(f32, f32); 5] {
-    [
+fn default_curve_points() -> Vec<(f32, f32)> {
+    vec![
         (0.0, 0.0),
         (0.25, 0.25),
         (0.5, 0.5),
@@ -383,18 +484,19 @@ pub struct DevelopSliders {
     pub vibrance: f32,
     pub saturation: f32,
 
-    // Tone Curve (4 channels × 5 points + 4 parametric sliders)
-    pub curve_rgb: [(f32, f32); 5],
-    pub curve_r: [(f32, f32); 5],
-    pub curve_g: [(f32, f32); 5],
-    pub curve_b: [(f32, f32); 5],
+    // Tone Curve (4 dynamic multi-point curves + 4 parametric sliders)
+    pub curve_rgb: Vec<(f32, f32)>,
+    pub curve_r: Vec<(f32, f32)>,
+    pub curve_g: Vec<(f32, f32)>,
+    pub curve_b: Vec<(f32, f32)>,
     pub curve_highlights: f32,
     pub curve_lights: f32,
     pub curve_darks: f32,
     pub curve_shadows: f32,
 
-    // Color Mixer (8 HSL bands: [hue, sat, lum])
+    // Color Mixer (8 HSL bands: [hue, sat, lum]) & B&W Mix (8 luminance bands)
     pub hsl: [[f32; 3]; 8],
+    pub bw_mix: [f32; 8],
 
     // Point Color
     pub point_colors: Vec<PointColorTarget>,
@@ -479,6 +581,13 @@ pub struct DevelopSliders {
     pub flip_v: bool,
     pub crop_aspect: String,
 
+    // Non-destructive Local Masks & Spot Heal + Cinema LUT
+    pub masks: Vec<MaskLayerUi>,
+    pub spots: Vec<HealSpotUi>,
+    pub lut_id: Option<String>,
+    pub lut_strength: f32,
+    pub custom_cube: Option<CubeLut3d>,
+
     // Active Film Recipe
     pub active_recipe_id: Option<String>,
     pub recipe_strength: f32,
@@ -514,6 +623,7 @@ impl Default for DevelopSliders {
             curve_darks: 0.0,
             curve_shadows: 0.0,
             hsl: [[0.0; 3]; 8],
+            bw_mix: [0.0; 8],
             point_colors: Vec::new(),
             cg_shadows: ColorWheelValue::default(),
             cg_midtones: ColorWheelValue::default(),
@@ -579,6 +689,11 @@ impl Default for DevelopSliders {
             flip_h: false,
             flip_v: false,
             crop_aspect: "Original".to_string(),
+            masks: Vec::new(),
+            spots: Vec::new(),
+            lut_id: None,
+            lut_strength: 100.0,
+            custom_cube: None,
             active_recipe_id: None,
             recipe_strength: 100.0,
         }
@@ -586,16 +701,16 @@ impl Default for DevelopSliders {
 }
 
 impl DevelopSliders {
-    pub fn curve_for(&self, ch: CurveChannel) -> [(f32, f32); 5] {
+    pub fn curve_for(&self, ch: CurveChannel) -> &[(f32, f32)] {
         match ch {
-            CurveChannel::Rgb => self.curve_rgb,
-            CurveChannel::Red => self.curve_r,
-            CurveChannel::Green => self.curve_g,
-            CurveChannel::Blue => self.curve_b,
+            CurveChannel::Rgb => &self.curve_rgb,
+            CurveChannel::Red => &self.curve_r,
+            CurveChannel::Green => &self.curve_g,
+            CurveChannel::Blue => &self.curve_b,
         }
     }
 
-    pub fn curve_for_mut(&mut self, ch: CurveChannel) -> &mut [(f32, f32); 5] {
+    pub fn curve_for_mut(&mut self, ch: CurveChannel) -> &mut Vec<(f32, f32)> {
         match ch {
             CurveChannel::Rgb => &mut self.curve_rgb,
             CurveChannel::Red => &mut self.curve_r,
@@ -624,7 +739,12 @@ impl DevelopSliders {
 
     /// Serializes to exact LightCraft v0.22.0 DevelopSettings JSON wire format.
     pub fn to_lightcraft_json(&self) -> serde_json::Value {
-        let pts_json = |pts: [(f32, f32); 5]| -> Vec<serde_json::Value> {
+        self.to_lightcraft_json_for_render(true)
+    }
+
+    /// Serializes DevelopSettings, optionally deferring crop while actively editing Crop frame.
+    pub fn to_lightcraft_json_for_render(&self, apply_crop: bool) -> serde_json::Value {
+        let pts_json = |pts: &[(f32, f32)]| -> Vec<serde_json::Value> {
             pts.iter()
                 .map(|&(x, y)| serde_json::json!({ "x": x, "y": y }))
                 .collect()
@@ -642,24 +762,128 @@ impl DevelopSliders {
             );
         }
 
+        let mut bw_mix_map = serde_json::Map::new();
+        for (i, &band) in HSL_BAND_NAMES.iter().enumerate() {
+            bw_mix_map.insert(band.to_string(), serde_json::json!(self.bw_mix[i]));
+        }
+
         let point_colors: Vec<serde_json::Value> = self
             .point_colors
             .iter()
+            .filter(|p| p.enabled)
             .map(|p| {
                 serde_json::json!({
-                    "id": p.id,
-                    "name": p.name,
-                    "enabled": p.enabled,
-                    "src_hue": p.src_hue,
-                    "src_sat": p.src_sat,
-                    "src_lum": p.src_lum,
+                    "lum": (p.src_lum / 100.0).clamp(0.0, 1.0),
+                    "chroma": (p.src_sat / 100.0 * 0.25).clamp(0.01, 0.37),
+                    "hue": p.src_hue,
                     "hue_shift": p.hue_shift,
                     "sat_shift": p.sat_shift,
                     "lum_shift": p.lum_shift,
+                    "variance": 0.0,
                     "range": p.range,
+                    "hue_range": 50.0,
+                    "sat_range": 50.0,
+                    "lum_range": 50.0,
                 })
             })
             .collect();
+
+        let masks_json: Vec<serde_json::Value> = self
+            .masks
+            .iter()
+            .enumerate()
+            .map(|(idx, m)| {
+                let shape = match m.shape_kind {
+                    MaskToolKind::Linear => serde_json::json!({
+                        "kind": "linear",
+                        "start": { "x": m.linear[0], "y": m.linear[1] },
+                        "end": { "x": m.linear[2], "y": m.linear[3] },
+                    }),
+                    MaskToolKind::Radial => serde_json::json!({
+                        "kind": "radial",
+                        "center": { "x": m.radial[0], "y": m.radial[1] },
+                        "rx": m.radial[2],
+                        "ry": m.radial[3],
+                        "angle": 0.0,
+                        "feather": m.feather,
+                        "invert": false,
+                    }),
+                    MaskToolKind::Brush => {
+                        let strokes: Vec<serde_json::Value> = m
+                            .strokes
+                            .iter()
+                            .filter(|s| !s.is_empty())
+                            .map(|pts| {
+                                let pts_v: Vec<serde_json::Value> = pts
+                                    .iter()
+                                    .map(|p| serde_json::json!({ "x": p[0], "y": p[1] }))
+                                    .collect();
+                                serde_json::json!({
+                                    "points": pts_v,
+                                    "size": 0.04,
+                                    "feather": m.feather,
+                                    "flow": 100.0,
+                                    "density": 100.0,
+                                    "erase": false,
+                                    "auto_mask": false,
+                                })
+                            })
+                            .collect();
+                        serde_json::json!({
+                            "kind": "brush",
+                            "strokes": strokes,
+                        })
+                    }
+                };
+                serde_json::json!({
+                    "id": idx as u32 + 1,
+                    "name": m.name,
+                    "visible": m.visible,
+                    "invert": m.inverted,
+                    "components": [{
+                        "op": "add",
+                        "invert": false,
+                        "shape": shape,
+                    }],
+                    "adjust": {
+                        "temp": m.temp,
+                        "tint": m.tint,
+                        "exposure": m.exposure,
+                        "contrast": m.contrast,
+                        "highlights": m.highlights,
+                        "shadows": m.shadows,
+                        "clarity": m.clarity,
+                        "dehaze": m.dehaze,
+                        "saturation": m.saturation,
+                        "amount": 100.0,
+                    },
+                    "refine": 0.0,
+                })
+            })
+            .collect();
+
+        let spots_json: Vec<serde_json::Value> = self
+            .spots
+            .iter()
+            .map(|sp| {
+                serde_json::json!({
+                    "mode": sp.mode,
+                    "points": [{ "x": sp.x, "y": sp.y }],
+                    "size": sp.size,
+                    "feather": sp.feather,
+                    "opacity": sp.opacity,
+                    "source_offset": serde_json::Value::Null,
+                })
+            })
+            .collect();
+
+        let canonical_bokeh = match self.lens_blur_bokeh_shape.as_str() {
+            "blade5" | "pentagon" => "pentagon",
+            "cateye" | "catseye" => "catseye",
+            "bubble" => "bubble",
+            "ring" => "ring",
+            _ => "circle",
+        };
 
         let orientation = match self.rotation_90.rem_euclid(360) {
             90 => "Rotate90",
@@ -668,7 +892,6 @@ impl DevelopSliders {
             _ => "Normal",
         };
 
-        // CRITICAL: emit "mode": "custom" whenever temp/tint moved away from As Shot
         let wb_mode = if self.wb_mode == "custom"
             || (self.temp - 6500.0).abs() > 1.0
             || self.tint.abs() > 0.1
@@ -678,12 +901,20 @@ impl DevelopSliders {
             "asShot"
         };
 
-        serde_json::json!({
-            "version": 2,
+        let rect = if apply_crop {
+            self.crop_rect
+        } else {
+            [0.0, 0.0, 1.0, 1.0]
+        };
+        let angle = if apply_crop { self.straighten } else { 0.0 };
+
+        let mut root = serde_json::json!({
+            "version": 1,
+            "process": 2,
             "treatment": if self.bw { "bw" } else { "color" },
             "hdr": {
                 "enabled": self.hdr,
-                "max_boost": self.hdr_max_boost
+                "max_ev": self.hdr_max_boost
             },
             "wb": {
                 "mode": wb_mode,
@@ -706,10 +937,10 @@ impl DevelopSliders {
                 "split_shadows": 25.0,
                 "split_mid": 50.0,
                 "split_highlights": 75.0,
-                "master": pts_json(self.curve_rgb),
-                "red": pts_json(self.curve_r),
-                "green": pts_json(self.curve_g),
-                "blue": pts_json(self.curve_b),
+                "master": pts_json(&self.curve_rgb),
+                "red": pts_json(&self.curve_r),
+                "green": pts_json(&self.curve_g),
+                "blue": pts_json(&self.curve_b),
                 "refine_saturation": 100.0
             },
             "color": {
@@ -717,7 +948,8 @@ impl DevelopSliders {
                 "saturation": self.saturation
             },
             "mixer": mixer_map,
-            "point_color": point_colors,
+            "bw_mix": bw_mix_map,
+            "point_colors": point_colors,
             "grading": {
                 "shadows": { "hue": self.cg_shadows.hue, "sat": self.cg_shadows.sat, "lum": self.cg_shadows.lum },
                 "midtones": { "hue": self.cg_midtones.hue, "sat": self.cg_midtones.sat, "lum": self.cg_midtones.lum },
@@ -734,8 +966,9 @@ impl DevelopSliders {
             "lens_blur": {
                 "enabled": self.lens_blur_enabled,
                 "amount": self.lens_blur_amount,
-                "bokeh_shape": self.lens_blur_bokeh_shape,
+                "bokeh_shape": canonical_bokeh,
                 "bokeh_boost": self.lens_blur_bokeh_boost,
+                "focal_distance": (self.lens_blur_focus_x * 0.5 + self.lens_blur_focus_y * 0.5).clamp(0.05, 0.95),
                 "focal_range": self.lens_blur_focal_range,
                 "focus_x": self.lens_blur_focus_x,
                 "focus_y": self.lens_blur_focus_y,
@@ -753,8 +986,7 @@ impl DevelopSliders {
                 "amount": self.grain_amount,
                 "size": self.grain_size,
                 "roughness": self.grain_roughness,
-                "seed": self.grain_seed,
-                "version": 4
+                "seed": self.grain_seed
             },
             "detail": {
                 "sharpen_amount": self.sharpening,
@@ -801,22 +1033,51 @@ impl DevelopSliders {
                 "blue_hue": self.cal_blue_hue,
                 "blue_sat": self.cal_blue_sat
             },
+            "masks": masks_json,
+            "spots": spots_json,
             "crop": {
                 "geometry": {
                     "rect": {
-                        "x0": self.crop_rect[0],
-                        "y0": self.crop_rect[1],
-                        "x1": self.crop_rect[2],
-                        "y1": self.crop_rect[3]
+                        "x0": rect[0],
+                        "y0": rect[1],
+                        "x1": rect[2],
+                        "y1": rect[3]
                     },
-                    "angle": self.straighten
+                    "angle": angle
                 },
                 "aspect": serde_json::Value::Null,
                 "flip_h": self.flip_h,
                 "flip_v": self.flip_v
             },
             "orientation": orientation
-        })
+        });
+
+        if let Some(ref cube) = self.custom_cube {
+            root.as_object_mut().map(|m| {
+                m.insert(
+                    "lut".to_string(),
+                    serde_json::json!({
+                        "id": "custom",
+                        "strength": self.lut_strength,
+                        "size": cube.size,
+                        "domain_min": cube.domain_min,
+                        "domain_max": cube.domain_max,
+                        "data": cube.table,
+                    }),
+                )
+            });
+        } else if let Some(ref lid) = self.lut_id {
+            root.as_object_mut().map(|m| {
+                m.insert(
+                    "lut".to_string(),
+                    serde_json::json!({
+                        "id": lid,
+                        "strength": self.lut_strength,
+                    }),
+                )
+            });
+        }
+        root
     }
 
     pub fn from_lightcraft_json(val: &serde_json::Value) -> Self {
@@ -828,11 +1089,43 @@ impl DevelopSliders {
                 .map(|v| v as f32)
                 .unwrap_or(fallback)
         };
+        let flag = |section: &str, key: &str, fallback: bool| -> bool {
+            val.get(section)
+                .and_then(|o| o.get(key))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(fallback)
+        };
+        let str_val = |section: &str, key: &str| -> Option<String> {
+            val.get(section)
+                .and_then(|o| o.get(key))
+                .and_then(|v| v.as_str())
+                .map(|v| v.to_string())
+        };
+        let parse_pts = |key: &str| -> Option<Vec<(f32, f32)>> {
+            let arr = val.get("curve")?.get(key)?.as_array()?;
+            if arr.len() < 2 {
+                return None;
+            }
+            let mut pts: Vec<(f32, f32)> = arr
+                .iter()
+                .filter_map(|p| {
+                    let x = p.get("x").and_then(|v| v.as_f64())? as f32;
+                    let y = p.get("y").and_then(|v| v.as_f64())? as f32;
+                    Some((x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)))
+                })
+                .collect();
+            if pts.len() < 2 {
+                return None;
+            }
+            pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+            Some(pts)
+        };
+
         if let Some(t) = val.get("treatment").and_then(|v| v.as_str()) {
-            s.bw = t == "bw";
+            s.bw = t.eq_ignore_ascii_case("bw");
         }
-        if let Some(m) = val.get("wb").and_then(|o| o.get("mode")).and_then(|v| v.as_str()) {
-            s.wb_mode = m.to_string();
+        if let Some(m) = str_val("wb", "mode") {
+            s.wb_mode = m.clone();
             s.wb_preset = if m == "custom" {
                 "Custom".to_string()
             } else {
@@ -841,17 +1134,112 @@ impl DevelopSliders {
         }
         s.temp = num("wb", "temp", 6500.0).clamp(2000.0, 15000.0);
         s.tint = num("wb", "tint", 0.0).clamp(-150.0, 150.0);
+        s.hdr = flag("hdr", "enabled", false);
+        s.hdr_max_boost = num("hdr", "max_ev", num("hdr", "max_boost", 2.0)).clamp(1.0, 5.0);
         s.exposure = num("light", "exposure", 0.0).clamp(-5.0, 5.0);
         s.contrast = num("light", "contrast", 0.0).clamp(-100.0, 100.0);
         s.highlights = num("light", "highlights", 0.0).clamp(-100.0, 100.0);
         s.shadows = num("light", "shadows", 0.0).clamp(-100.0, 100.0);
         s.whites = num("light", "whites", 0.0).clamp(-100.0, 100.0);
         s.blacks = num("light", "blacks", 0.0).clamp(-100.0, 100.0);
+
+        s.curve_highlights = num("curve", "highlights", 0.0).clamp(-100.0, 100.0);
+        s.curve_lights = num("curve", "lights", 0.0).clamp(-100.0, 100.0);
+        s.curve_darks = num("curve", "darks", 0.0).clamp(-100.0, 100.0);
+        s.curve_shadows = num("curve", "shadows", 0.0).clamp(-100.0, 100.0);
+        if let Some(p) = parse_pts("master") {
+            s.curve_rgb = p;
+        }
+        if let Some(p) = parse_pts("red") {
+            s.curve_r = p;
+        }
+        if let Some(p) = parse_pts("green") {
+            s.curve_g = p;
+        }
+        if let Some(p) = parse_pts("blue") {
+            s.curve_b = p;
+        }
+
         s.vibrance = num("color", "vibrance", 0.0).clamp(-100.0, 100.0);
         s.saturation = num("color", "saturation", 0.0).clamp(-100.0, 100.0);
         if s.saturation <= -99.5 {
             s.bw = true;
         }
+        if let Some(mixer) = val.get("mixer").and_then(|v| v.as_object()) {
+            for (i, &band) in HSL_BAND_NAMES.iter().enumerate() {
+                if let Some(b) = mixer.get(band).and_then(|v| v.as_object()) {
+                    s.hsl[i][0] = b.get("hue").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                    s.hsl[i][1] = b.get("sat").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                    s.hsl[i][2] = b.get("lum").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                }
+            }
+        }
+        if let Some(bw_mix) = val.get("bw_mix").and_then(|v| v.as_object()) {
+            for (i, &band) in HSL_BAND_NAMES.iter().enumerate() {
+                s.bw_mix[i] = bw_mix.get(band).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+            }
+        }
+        if let Some(pcs) = val
+            .get("point_colors")
+            .or_else(|| val.get("point_color"))
+            .and_then(|v| v.as_array())
+        {
+            for (idx, p) in pcs.iter().enumerate() {
+                s.point_colors.push(PointColorTarget {
+                    id: p
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|| format!("pc-{}", idx + 1)),
+                    name: p
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|| format!("Sample {}", idx + 1)),
+                    enabled: p.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true),
+                    src_hue: p
+                        .get("hue")
+                        .or_else(|| p.get("src_hue"))
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0) as f32,
+                    src_sat: p
+                        .get("chroma")
+                        .map(|v| v.as_f64().unwrap_or(0.1) as f32 / 0.25 * 100.0)
+                        .unwrap_or_else(|| {
+                            p.get("src_sat").and_then(|v| v.as_f64()).unwrap_or(65.0) as f32
+                        }),
+                    src_lum: p
+                        .get("lum")
+                        .map(|v| v.as_f64().unwrap_or(0.5) as f32 * 100.0)
+                        .unwrap_or_else(|| {
+                            p.get("src_lum").and_then(|v| v.as_f64()).unwrap_or(50.0) as f32
+                        }),
+                    hue_shift: p.get("hue_shift").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
+                    sat_shift: p.get("sat_shift").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
+                    lum_shift: p.get("lum_shift").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
+                    range: p.get("range").and_then(|v| v.as_f64()).unwrap_or(50.0) as f32,
+                });
+            }
+        }
+        if let Some(gr) = val.get("grading").and_then(|v| v.as_object()) {
+            let parse_wheel = |k: &str| -> ColorWheelValue {
+                gr.get(k)
+                    .and_then(|w| w.as_object())
+                    .map(|w| ColorWheelValue {
+                        hue: w.get("hue").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
+                        sat: w.get("sat").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
+                        lum: w.get("lum").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
+                    })
+                    .unwrap_or_default()
+            };
+            s.cg_shadows = parse_wheel("shadows");
+            s.cg_midtones = parse_wheel("midtones");
+            s.cg_highlights = parse_wheel("highlights");
+            s.cg_global = parse_wheel("global");
+            s.cg_blending = num("grading", "blending", 50.0).clamp(0.0, 100.0);
+            s.cg_balance = num("grading", "balance", 0.0).clamp(-100.0, 100.0);
+        }
+
         s.clarity = num("effects", "clarity", num("color", "clarity", 0.0)).clamp(-100.0, 100.0);
         s.texture = num("effects", "texture", num("color", "texture", 0.0)).clamp(-100.0, 100.0);
         s.dehaze = num("effects", "dehaze", num("color", "dehaze", 0.0)).clamp(-100.0, 100.0);
@@ -860,28 +1248,192 @@ impl DevelopSliders {
         s.vignette_roundness = num("vignette", "roundness", 0.0).clamp(-100.0, 100.0);
         s.vignette_feather = num("vignette", "feather", 50.0).clamp(0.0, 100.0);
         s.vignette_highlights = num("vignette", "highlights", 0.0).clamp(0.0, 100.0);
+        if let Some(vs) = str_val("vignette", "style") {
+            s.vignette_style = vs;
+        }
         s.grain_amount = num("grain", "amount", num("effects", "grain_amount", 0.0)).clamp(0.0, 100.0);
         s.grain_size = num("grain", "size", num("effects", "grain_size", 25.0)).clamp(0.0, 100.0);
         s.grain_roughness = num("grain", "roughness", 50.0).clamp(0.0, 100.0);
+        if let Some(seed) = val.get("grain").and_then(|g| g.get("seed")).and_then(|v| v.as_u64()) {
+            s.grain_seed = seed as u32;
+        }
+
         s.sharpening = num("detail", "sharpen_amount", num("detail", "sharpening", 0.0)).clamp(0.0, 150.0);
         s.sharpen_radius = num("detail", "sharpen_radius", 1.0).clamp(0.5, 3.0);
         s.sharpen_detail = num("detail", "sharpen_detail", 25.0).clamp(0.0, 100.0);
         s.sharpen_masking = num("detail", "sharpen_masking", 0.0).clamp(0.0, 100.0);
         s.noise_reduction = num("detail", "nr_luminance", num("detail", "noise_reduction", 0.0)).clamp(0.0, 100.0);
+        s.nr_detail = num("detail", "nr_detail", 50.0).clamp(0.0, 100.0);
+        s.nr_contrast = num("detail", "nr_contrast", 0.0).clamp(0.0, 100.0);
         s.nr_color = num("detail", "nr_color", 0.0).clamp(0.0, 100.0);
-        s.hdr = val
-            .get("hdr")
-            .and_then(|o| o.get("enabled"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        s.lens_blur_enabled = val
-            .get("lens_blur")
-            .and_then(|o| o.get("enabled"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        s.nr_color_detail = num("detail", "nr_color_detail", 50.0).clamp(0.0, 100.0);
+        s.nr_color_smooth = num("detail", "nr_color_smoothness", 50.0).clamp(0.0, 100.0);
+        s.remove_hot_pixels = flag("detail", "remove_hot_pixels", false);
+
+        s.lens_profile = flag("optics", "lens_profile", false);
+        s.profile_distortion = num("optics", "profile_distortion", 100.0).clamp(0.0, 200.0);
+        s.profile_vignetting = num("optics", "profile_vignetting", 100.0).clamp(0.0, 200.0);
+        s.remove_ca = flag("optics", "remove_ca", false);
+        s.defringe_purple = num("optics", "defringe_purple_amount", 0.0).clamp(0.0, 20.0);
+        s.defringe_green = num("optics", "defringe_green_amount", 0.0).clamp(0.0, 20.0);
+        s.lens_distortion = num("optics", "distortion", 0.0).clamp(-100.0, 100.0);
+        s.lens_vignetting = num("optics", "vignetting", 0.0).clamp(-100.0, 100.0);
+
+        if let Some(up) = str_val("geometry", "upright") {
+            s.upright_mode = up;
+        }
+        s.geom_vertical = num("geometry", "vertical", 0.0).clamp(-100.0, 100.0);
+        s.geom_horizontal = num("geometry", "horizontal", 0.0).clamp(-100.0, 100.0);
+        s.geom_rotate = num("geometry", "rotate", 0.0).clamp(-45.0, 45.0);
+        s.geom_aspect = num("geometry", "aspect", 0.0).clamp(-100.0, 100.0);
+        s.geom_scale = num("geometry", "scale", 100.0).clamp(50.0, 150.0);
+        s.geom_offset_x = num("geometry", "offset_x", 0.0).clamp(-100.0, 100.0);
+        s.geom_offset_y = num("geometry", "offset_y", 0.0).clamp(-100.0, 100.0);
+
+        s.cal_shadow_tint = num("calibration", "shadows_tint", 0.0).clamp(-100.0, 100.0);
+        s.cal_red_hue = num("calibration", "red_hue", 0.0).clamp(-100.0, 100.0);
+        s.cal_red_sat = num("calibration", "red_sat", 0.0).clamp(-100.0, 100.0);
+        s.cal_green_hue = num("calibration", "green_hue", 0.0).clamp(-100.0, 100.0);
+        s.cal_green_sat = num("calibration", "green_sat", 0.0).clamp(-100.0, 100.0);
+        s.cal_blue_hue = num("calibration", "blue_hue", 0.0).clamp(-100.0, 100.0);
+        s.cal_blue_sat = num("calibration", "blue_sat", 0.0).clamp(-100.0, 100.0);
+
+        s.lens_blur_enabled = flag("lens_blur", "enabled", false);
         s.lens_blur_amount = num("lens_blur", "amount", 35.0).clamp(0.0, 100.0);
+        s.lens_blur_bokeh_boost = num("lens_blur", "bokeh_boost", 25.0).clamp(0.0, 100.0);
+        s.lens_blur_focal_range = num("lens_blur", "focal_range", 30.0).clamp(0.0, 100.0);
         s.lens_blur_focus_x = num("lens_blur", "focus_x", 0.5).clamp(0.02, 0.98);
         s.lens_blur_focus_y = num("lens_blur", "focus_y", 0.45).clamp(0.02, 0.98);
+        s.lens_blur_ai_focus = flag("lens_blur", "ai_focus", true);
+        if let Some(bs) = str_val("lens_blur", "bokeh_shape") {
+            s.lens_blur_bokeh_shape = match bs.as_str() {
+                "blade5" | "pentagon" => "pentagon".to_string(),
+                "cateye" | "catseye" => "catseye".to_string(),
+                _ => bs,
+            };
+        }
+
+        if let Some(crop) = val.get("crop") {
+            s.flip_h = crop.get("flip_h").and_then(|v| v.as_bool()).unwrap_or(false);
+            s.flip_v = crop.get("flip_v").and_then(|v| v.as_bool()).unwrap_or(false);
+            if let Some(g) = crop.get("geometry") {
+                s.straighten = g.get("angle").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                if let Some(r) = g.get("rect") {
+                    let x0 = r.get("x0").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                    let y0 = r.get("y0").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                    let x1 = r.get("x1").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+                    let y1 = r.get("y1").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+                    s.crop_rect = [x0.clamp(0.0, 0.92), y0.clamp(0.0, 0.92), x1.clamp(x0 + 0.08, 1.0), y1.clamp(y0 + 0.08, 1.0)];
+                }
+            }
+        }
+        if let Some(ori) = val.get("orientation").and_then(|v| v.as_str()) {
+            s.rotation_90 = match ori {
+                "Rotate90" => 90,
+                "Rotate180" => 180,
+                "Rotate270" => 270,
+                _ => 0,
+            };
+        }
+
+        if let Some(ms) = val.get("masks").and_then(|v| v.as_array()) {
+            for (idx, m) in ms.iter().enumerate() {
+                let mut ui = MaskLayerUi::new("Linear", idx + 1);
+                if let Some(n) = m.get("name").and_then(|v| v.as_str()) {
+                    ui.name = n.to_string();
+                }
+                ui.visible = m.get("visible").and_then(|v| v.as_bool()).unwrap_or(true);
+                ui.inverted = m.get("invert").and_then(|v| v.as_bool()).unwrap_or(false);
+                if let Some(adj) = m.get("adjust") {
+                    ui.exposure = adj.get("exposure").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                    ui.contrast = adj.get("contrast").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                    ui.highlights = adj.get("highlights").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                    ui.shadows = adj.get("shadows").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                    ui.clarity = adj.get("clarity").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                    ui.dehaze = adj.get("dehaze").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                    ui.saturation = adj.get("saturation").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                    ui.temp = adj.get("temp").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                    ui.tint = adj.get("tint").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                }
+                if let Some(comp) = m.get("components").and_then(|c| c.as_array()).and_then(|a| a.first()) {
+                    if let Some(shape) = comp.get("shape") {
+                        match shape.get("kind").and_then(|k| k.as_str()) {
+                            Some("radial") => {
+                                ui.kind = "Radial";
+                                ui.shape_kind = MaskToolKind::Radial;
+                                let cx = shape.get("center").and_then(|p| p.get("x")).and_then(|v| v.as_f64()).unwrap_or(0.5) as f32;
+                                let cy = shape.get("center").and_then(|p| p.get("y")).and_then(|v| v.as_f64()).unwrap_or(0.5) as f32;
+                                let rx = shape.get("rx").and_then(|v| v.as_f64()).unwrap_or(0.2) as f32;
+                                let ry = shape.get("ry").and_then(|v| v.as_f64()).unwrap_or(0.2) as f32;
+                                let fth = shape.get("feather").and_then(|v| v.as_f64()).unwrap_or(50.0) as f32;
+                                ui.feather = fth;
+                                ui.radial = [cx, cy, rx, ry, fth];
+                            }
+                            Some("brush") => {
+                                ui.kind = "Brush";
+                                ui.shape_kind = MaskToolKind::Brush;
+                                if let Some(strokes) = shape.get("strokes").and_then(|v| v.as_array()) {
+                                    for st in strokes {
+                                        if let Some(pts) = st.get("points").and_then(|v| v.as_array()) {
+                                            let vec_pts: Vec<[f32; 2]> = pts
+                                                .iter()
+                                                .filter_map(|p| {
+                                                    let x = p.get("x").and_then(|v| v.as_f64())? as f32;
+                                                    let y = p.get("y").and_then(|v| v.as_f64())? as f32;
+                                                    Some([x, y])
+                                                })
+                                                .collect();
+                                            if !vec_pts.is_empty() {
+                                                ui.strokes.push(vec_pts);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {
+                                ui.kind = "Linear";
+                                ui.shape_kind = MaskToolKind::Linear;
+                                let sx = shape.get("start").and_then(|p| p.get("x")).and_then(|v| v.as_f64()).unwrap_or(0.5) as f32;
+                                let sy = shape.get("start").and_then(|p| p.get("y")).and_then(|v| v.as_f64()).unwrap_or(0.15) as f32;
+                                let ex = shape.get("end").and_then(|p| p.get("x")).and_then(|v| v.as_f64()).unwrap_or(0.5) as f32;
+                                let ey = shape.get("end").and_then(|p| p.get("y")).and_then(|v| v.as_f64()).unwrap_or(0.65) as f32;
+                                ui.linear = [sx, sy, ex, ey];
+                            }
+                        }
+                    }
+                }
+                s.masks.push(ui);
+            }
+        }
+
+        if let Some(sps) = val.get("spots").and_then(|v| v.as_array()) {
+            for (idx, sp) in sps.iter().enumerate() {
+                if let Some(pt) = sp.get("points").and_then(|v| v.as_array()).and_then(|a| a.first()) {
+                    let x = pt.get("x").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32;
+                    let y = pt.get("y").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32;
+                    let mode_s = match sp.get("mode").and_then(|v| v.as_str()) {
+                        Some("clone") => "clone",
+                        Some("heal") => "heal",
+                        _ => "remove",
+                    };
+                    s.spots.push(HealSpotUi {
+                        id: format!("spot-{}", idx + 1),
+                        mode: mode_s,
+                        x: x.clamp(0.01, 0.99),
+                        y: y.clamp(0.01, 0.99),
+                        size: sp.get("size").and_then(|v| v.as_f64()).unwrap_or(0.025) as f32,
+                        feather: sp.get("feather").and_then(|v| v.as_f64()).unwrap_or(45.0) as f32,
+                        opacity: sp.get("opacity").and_then(|v| v.as_f64()).unwrap_or(100.0) as f32,
+                    });
+                }
+            }
+        }
+
+        if let Some(lid) = str_val("lut", "id") {
+            s.lut_id = Some(lid);
+            s.lut_strength = num("lut", "strength", 100.0).clamp(0.0, 100.0);
+        }
+
         s
     }
 
@@ -906,9 +1458,53 @@ impl DevelopSliders {
         self.shadows = base.shadows * t;
         self.whites = base.whites * t;
         self.blacks = base.blacks * t;
+        self.curve_highlights = base.curve_highlights * t;
+        self.curve_lights = base.curve_lights * t;
+        self.curve_darks = base.curve_darks * t;
+        self.curve_shadows = base.curve_shadows * t;
+        if base.curve_rgb.len() == 5 {
+            self.curve_rgb = base
+                .curve_rgb
+                .iter()
+                .map(|&(x, y)| (x, x + (y - x) * t))
+                .collect();
+        }
         self.vibrance = base.vibrance * t;
         self.saturation = base.saturation * t;
         self.bw = base.bw && t > 0.5;
+        for i in 0..8 {
+            for j in 0..3 {
+                self.hsl[i][j] = base.hsl[i][j] * t;
+            }
+            self.bw_mix[i] = base.bw_mix[i] * t;
+        }
+        self.cg_shadows = ColorWheelValue {
+            hue: base.cg_shadows.hue,
+            sat: base.cg_shadows.sat * t,
+            lum: base.cg_shadows.lum * t,
+        };
+        self.cg_midtones = ColorWheelValue {
+            hue: base.cg_midtones.hue,
+            sat: base.cg_midtones.sat * t,
+            lum: base.cg_midtones.lum * t,
+        };
+        self.cg_highlights = ColorWheelValue {
+            hue: base.cg_highlights.hue,
+            sat: base.cg_highlights.sat * t,
+            lum: base.cg_highlights.lum * t,
+        };
+        self.cg_global = ColorWheelValue {
+            hue: base.cg_global.hue,
+            sat: base.cg_global.sat * t,
+            lum: base.cg_global.lum * t,
+        };
+        self.cal_shadow_tint = base.cal_shadow_tint * t;
+        self.cal_red_hue = base.cal_red_hue * t;
+        self.cal_red_sat = base.cal_red_sat * t;
+        self.cal_green_hue = base.cal_green_hue * t;
+        self.cal_green_sat = base.cal_green_sat * t;
+        self.cal_blue_hue = base.cal_blue_hue * t;
+        self.cal_blue_sat = base.cal_blue_sat * t;
         self.clarity = base.clarity * t;
         self.texture = base.texture * t;
         self.dehaze = base.dehaze * t;
@@ -920,6 +1516,10 @@ impl DevelopSliders {
             25.0
         };
         self.grain_roughness = base.grain_roughness;
+        if let Some(ref lid) = base.lut_id {
+            self.lut_id = Some(lid.clone());
+            self.lut_strength = (base.lut_strength * t).clamp(0.0, 100.0);
+        }
         self.active_recipe_id = Some(recipe.id.to_string());
         self.recipe_strength = strength_pct;
     }
@@ -1002,10 +1602,10 @@ pub enum Message {
     ToggleDynamicPhotoAccent,
     SetWindowControlsMode(WindowControlsMode),
     OpenModal(Option<ActiveModal>),
-    KeyPressed(iced::keyboard::Event),
+    KeyPressed(iced::keyboard::Event, bool),
     TickSpring,
 
-    // Photos Room & Detail Lightbox
+    // Photos Room & Detail Lightbox (+ Multi-Select & Burst Stacks)
     SearchChanged(String),
     ToggleFilterPopover,
     CloseFilterPopover,
@@ -1014,6 +1614,14 @@ pub enum Message {
     SetSortField(LibrarySortField),
     ToggleEditedOnly,
     ToggleStackBursts,
+    ToggleBurstExpand(u64),
+    TogglePhotoSelect(u64),
+    SelectAllVisible,
+    ClearSelection,
+    BatchRate(u8),
+    BatchFlag(String),
+    BatchAddToAlbum(u64),
+    BatchSoftDelete,
     SelectAlbum(Option<u64>),
     ResetFilters,
     HoverPhoto(Option<u64>),
@@ -1023,9 +1631,14 @@ pub enum Message {
     ToggleDetailFocusPeak,
     ToggleDetailAutoNext,
     CycleDetailZoom,
+    DetailZoomWheel(f32),
+    DetailPanDelta(f32, f32),
+    DetailResetPan,
     ToggleDetailInfo,
     DetailKeywordChanged(String),
     DetailAddKeyword,
+    RemovePhotoKeyword(u64, String),
+    AddPhotoToAlbum(u64, u64),
     OpenInDarkroom(u64),
     OpenInFrame(u64),
     OpenInExhibit(u64),
@@ -1035,6 +1648,9 @@ pub enum Message {
     SoftDeletePhoto(u64),
 
     // Library Management, Migration, LAN Sync & Walkthrough
+    SetSettingsTab(usize),
+    SetLibraryTab(usize),
+    SetChronicleTab(usize),
     ImportFolderDialog,
     ImportSamplePlates,
     MigrateSqliteDialog,
@@ -1042,6 +1658,8 @@ pub enum Message {
     CreateAlbumSubmit,
     ClearPreviewCache,
     ToggleLanSyncServer,
+    PollLanSync,
+    CopyLanPairingUri,
     ExportLanSyncBundle,
     ImportLanSyncBundle,
     OpenWelcomeTour,
@@ -1054,6 +1672,7 @@ pub enum Message {
     SetSplitPosition(f32),
     ZoomDelta(f32),
     ZoomReset,
+    CommitDarkroomRender,
     ToggleBw(bool),
     ToggleHdr,
     AutoEnhance,
@@ -1061,20 +1680,27 @@ pub enum Message {
     SetSlider(SliderField, f32),
     SetCurveChannel(CurveChannel),
     SetToneCurvePoint(CurveChannel, usize, f32),
+    SetToneCurvePointXY(CurveChannel, usize, f32, f32),
+    AddToneCurvePoint(CurveChannel, f32, f32),
+    RemoveToneCurvePoint(CurveChannel, usize),
     ApplyCurvePreset(&'static str),
     ResetCurve,
     SetHslMode(HslChannelMode),
     SetHslBand(usize, f32),
     ResetHsl,
+    SetBwMixBand(usize, f32),
+    ResetBwMix,
     AddPointColorSwatch(&'static str, f32),
     SetPointColorShift(usize, u8, f32),
     RemovePointColor(usize),
     SetColorWheelHS(ColorWheelId, f32, f32),
     SetColorWheelLum(ColorWheelId, f32),
+    ResetColorWheel(ColorWheelId),
     ResetColorGrading,
     SetBokehShape(&'static str),
     ToggleLensBlur,
     ToggleLensBlurAiFocus,
+    ToggleLensBlurDepthMap,
     ToggleFocusPicking,
     SetLensBlurFocus(f32, f32),
     SetVignetteStyle(&'static str),
@@ -1088,27 +1714,48 @@ pub enum Message {
     ApplyFilmRecipe(String),
     RecipeStrengthChanged(f32),
     SetDarkroomLut(LutPresetId),
+    LoadCustomCubeLut,
+    ClearCustomCubeLut,
     SetDarkroomSoftProof(SoftProofProfileId),
     OpenRecipeQrCard,
+    SetRecipeTitle(String),
+    CopyRecipeJson,
+    ExportRecipeQrPng,
     SetCropAspect(String),
+    SetCropRect([f32; 4]),
     Rotate90(i32),
     FlipH,
     FlipV,
     AddMask(&'static str),
+    SelectMask(usize),
+    SetMaskTool(MaskToolKind),
+    SetMaskSlider(u8, f32),
     ToggleMaskOverlay,
     ToggleMaskVisible(usize),
+    ToggleMaskInvert(usize),
     RemoveMask(usize),
+    UpdateMaskLinear([f32; 4]),
+    UpdateMaskRadial([f32; 5]),
+    AppendMaskBrushPoint(f32, f32, bool),
     ToggleHealActive,
     SetHealCloneMode(bool),
     SetHealBrush(f32),
     SetHealFeather(f32),
     SetHealOpacity(f32),
+    PlaceHealSpot(f32, f32),
+    SelectHealSpot(Option<usize>),
+    RemoveHealSpot(usize),
     AddVirtualCopy,
+    ActivateVirtualCopy(usize),
     CreateSnapshot,
+    ApplySnapshot(usize),
     RestoreHistory(usize),
     CopyEdits,
     PasteEdits,
     SyncEditsToLibrary,
+    OpenBatchSyncModal,
+    ToggleBatchSyncFlag(u8),
+    ApplyBatchSync,
     SaveDarkroomEdits,
     UndoCatalog,
     RedoCatalog,
@@ -1121,6 +1768,8 @@ pub enum Message {
     SetExportQuality(u8),
     SetExportLongEdge(u32),
     SetExportColorSpace(String),
+    ToggleExportPreserveHdr,
+    ToggleExportWriteXmp,
     RunExportDialog,
 
     // Frame Atelier (+ Print Lab Soft Proofing)
@@ -1150,18 +1799,22 @@ pub enum Message {
     FrameWatermarkChanged(String),
     SaveFramePreset,
     ApplyFramePreset(String),
+    DeleteFramePreset(String),
     ExportFramedPrint(bool),
+    ExportFramedPrintTiff16,
     BatchFrameExport,
 
     // Boards
     SelectBoardTemplate(StoryboardTemplateId),
     SelectBoardSlot(usize),
+    SelectBoardSlotAtNorm(f32, f32),
     AssignPhotoToActiveSlot(u64),
     SwapBoardSlots,
     ResetBoardSlotTransform,
     SetBoardSlotZoom(f32),
     SetBoardSlotPanX(f32),
     SetBoardSlotPanY(f32),
+    BoardSlotPanDelta(f32, f32),
     BoardTitleChanged(String),
     BoardSubtitleChanged(String),
     ToggleBoardHeader,
@@ -1203,7 +1856,11 @@ pub struct AppState {
     pub dynamic_photo_accent: bool,
     pub window_controls_mode: WindowControlsMode,
     pub modal: Option<ActiveModal>,
+    pub settings_tab: usize,
+    pub library_tab: usize,
+    pub chronicle_tab: usize,
     pub tour_step: usize,
+    pub tour_completed: bool,
     pub toast: Option<String>,
     pub spring_clock: Clock,
     pub zoom_spring: Spring<f32>,
@@ -1211,6 +1868,8 @@ pub struct AppState {
     // LAN Sync Live UI State
     pub lan_sync_running: bool,
     pub lan_sync_pin: String,
+    pub lan_sync_port: u16,
+    pub lan_server: Option<ActiveLanServer>,
 
     // Photos Room & Detail Lightbox
     pub photos: Vec<PhotoSummary>,
@@ -1221,12 +1880,15 @@ pub struct AppState {
     pub sort_field: LibrarySortField,
     pub edited_only: bool,
     pub stack_bursts: bool,
+    pub expanded_bursts: HashSet<u64>,
+    pub selected_photo_ids: HashSet<u64>,
     pub selected_album_id: Option<u64>,
     pub hovered_photo_id: Option<u64>,
     pub detail_photo_id: Option<u64>,
     pub detail_focus_peak: bool,
     pub detail_focus_handle: Option<image::Handle>,
     pub detail_zoom: f32,
+    pub detail_pan: [f32; 2],
     pub detail_show_info: bool,
     pub detail_auto_next: bool,
     pub detail_keyword_input: String,
@@ -1249,6 +1911,7 @@ pub struct AppState {
     pub darkroom_zoom: f32,
     pub sliders: DevelopSliders,
     pub copied_sliders: Option<DevelopSliders>,
+    pub batch_sync_flags: BatchSyncFlags,
     pub darkroom_orig_rgba: Option<RgbaBuffer>,
     pub darkroom_dev_rgba: Option<RgbaBuffer>,
     pub darkroom_preview: Option<image::Handle>,
@@ -1261,18 +1924,22 @@ pub struct AppState {
     pub curve_channel: CurveChannel,
     pub hsl_mode: HslChannelMode,
     pub focus_picking: bool,
+    pub lens_blur_depth_map: bool,
     pub darkroom_lut: LutPresetId,
     pub darkroom_soft_proof: SoftProofProfileId,
     pub film_recipes: Vec<FilmRecipePreset>,
     pub recipe_thumbs: HashMap<&'static str, image::Handle>,
     pub recipe_thumbs_photo_id: Option<u64>,
-    pub masks: Vec<MaskLayerUi>,
+    pub recipe_card_title: String,
+    pub active_mask_idx: usize,
+    pub active_mask_tool: MaskToolKind,
     pub mask_overlay: bool,
     pub heal_active: bool,
     pub heal_clone_mode: bool,
     pub heal_brush_size: f32,
     pub heal_feather: f32,
     pub heal_opacity: f32,
+    pub active_spot_idx: Option<usize>,
     pub snapshots: Vec<SnapshotItem>,
     pub history_log: Vec<HistoryEntry>,
 
@@ -1281,6 +1948,8 @@ pub struct AppState {
     pub export_quality: u8,
     pub export_long_edge: u32,
     pub export_color_space: String,
+    pub export_preserve_hdr: bool,
+    pub export_write_xmp: bool,
 
     // Frame Atelier (+ Print Soft Proofing Lab)
     pub frame_tab: FrameTab,
@@ -1339,6 +2008,19 @@ impl AppState {
         let core = GalleriaCore::open(&library_dir, &cache_dir)
             .or_else(|_| GalleriaCore::in_memory())
             .expect("GalleriaCore initialization must succeed");
+        let saved_prefs = core.domain.state().ui_preferences.clone();
+        let persisted_view = match saved_prefs.view_mode.as_str() {
+            "wall" => GalleryViewMode::Wall,
+            "mosaic" => GalleryViewMode::Mosaic,
+            "contact" => GalleryViewMode::ContactSheet,
+            "list" => GalleryViewMode::List,
+            _ => GalleryViewMode::Expressive,
+        };
+        let persisted_win_ctrl = match saved_prefs.window_controls.as_str() {
+            "show" => WindowControlsMode::AlwaysShow,
+            "hide" => WindowControlsMode::AlwaysHide,
+            _ => WindowControlsMode::Auto,
+        };
 
         let mut open_accordions = [false; 11];
         open_accordions[DarkroomAccordion::LightColor as usize] = true;
@@ -1348,32 +2030,47 @@ impl AppState {
             library_dir,
             cache_dir,
             room: Room::Photos,
-            theme_mode: cfg.theme_mode.unwrap_or(ThemeMode::Light),
-            surface_palette: cfg.palette.unwrap_or(SurfacePalette::Coral),
-            accent: cfg.accent.unwrap_or(AccentChoice::Indigo),
-            dynamic_photo_accent: false,
-            window_controls_mode: WindowControlsMode::Auto,
+            theme_mode: cfg
+                .theme_mode
+                .unwrap_or_else(|| ThemeMode::from_pref(&saved_prefs.theme)),
+            surface_palette: cfg
+                .palette
+                .unwrap_or_else(|| SurfacePalette::from_pref(&saved_prefs.palette)),
+            accent: cfg
+                .accent
+                .unwrap_or_else(|| AccentChoice::from_pref(&saved_prefs.accent)),
+            dynamic_photo_accent: saved_prefs.dynamic_photo_accent,
+            window_controls_mode: persisted_win_ctrl,
             modal: None,
+            settings_tab: 0,
+            library_tab: 0,
+            chronicle_tab: 0,
             tour_step: 0,
+            tour_completed: saved_prefs.tour_completed,
             toast: None,
             spring_clock: Clock::new(),
             zoom_spring: Spring::new(1.0).spec(SpringSpec::default()),
-            lan_sync_running: true,
-            lan_sync_pin: "482-917".to_string(),
+            lan_sync_running: false,
+            lan_sync_pin: "482917".to_string(),
+            lan_sync_port: saved_prefs.lan_sync_port,
+            lan_server: None,
             photos: Vec::new(),
-            view_mode: cfg.view_mode.unwrap_or(GalleryViewMode::Expressive),
+            view_mode: cfg.view_mode.unwrap_or(persisted_view),
             search_text: String::new(),
             filter_popover_open: false,
             cull_filter: CullFilter::All,
             sort_field: LibrarySortField::CaptureDate,
             edited_only: false,
             stack_bursts: false,
+            expanded_bursts: HashSet::new(),
+            selected_photo_ids: HashSet::new(),
             selected_album_id: None,
             hovered_photo_id: None,
             detail_photo_id: None,
             detail_focus_peak: false,
             detail_focus_handle: None,
             detail_zoom: 1.0,
+            detail_pan: [0.0, 0.0],
             detail_show_info: false,
             detail_auto_next: false,
             detail_keyword_input: String::new(),
@@ -1392,6 +2089,7 @@ impl AppState {
             darkroom_zoom: 1.0,
             sliders: DevelopSliders::default(),
             copied_sliders: None,
+            batch_sync_flags: BatchSyncFlags::default(),
             darkroom_orig_rgba: None,
             darkroom_dev_rgba: None,
             darkroom_preview: None,
@@ -1404,18 +2102,22 @@ impl AppState {
             curve_channel: CurveChannel::Rgb,
             hsl_mode: HslChannelMode::Hue,
             focus_picking: false,
+            lens_blur_depth_map: false,
             darkroom_lut: LutPresetId::None,
             darkroom_soft_proof: SoftProofProfileId::Off,
             film_recipes: builtin_film_recipes(),
             recipe_thumbs: HashMap::new(),
             recipe_thumbs_photo_id: None,
-            masks: Vec::new(),
+            recipe_card_title: String::from("Signature Grade"),
+            active_mask_idx: 0,
+            active_mask_tool: MaskToolKind::Linear,
             mask_overlay: true,
             heal_active: false,
             heal_clone_mode: false,
             heal_brush_size: 28.0,
             heal_feather: 40.0,
             heal_opacity: 100.0,
+            active_spot_idx: None,
             snapshots: Vec::new(),
             history_log: vec![HistoryEntry {
                 label: "Original Import".to_string(),
@@ -1426,6 +2128,8 @@ impl AppState {
             export_quality: 92,
             export_long_edge: 0,
             export_color_space: "srgb".to_string(),
+            export_preserve_hdr: true,
+            export_write_xmp: false,
             frame_tab: FrameTab::Frames,
             frame_photo_id: None,
             frame_recipe: FrameRecipe::default(),
@@ -1503,6 +2207,9 @@ impl AppState {
         }
         if let Some(m) = cfg.initial_modal {
             app.modal = Some(m);
+            if m == ActiveModal::Settings && cfg.verify_e2e_dir.is_none() && cfg.benchmark_out.is_none() {
+                app.start_lan_server();
+            }
         }
         if cfg.open_detail {
             if let Some(p) = app.photos.get(cfg.photo_index).cloned() {
@@ -1517,8 +2224,213 @@ impl AppState {
         if self.room == Room::Darkroom {
             PaletteTokens::darkroom()
         } else {
-            PaletteTokens::resolve(self.theme_mode, self.surface_palette, self.accent)
+            let base = PaletteTokens::resolve(self.theme_mode, self.surface_palette, self.accent);
+            if self.dynamic_photo_accent {
+                let target_id = self
+                    .hovered_photo_id
+                    .or(self.detail_photo_id)
+                    .or(self.frame_photo_id)
+                    .or(self.active_photo_id)
+                    .or_else(|| self.photos.get(self.exhibit_index).map(|p| p.id));
+                if let Some(id) = target_id {
+                    if let Some(buf) = self.rgba_cache.get(&id) {
+                        return base.with_dynamic_accent(sample_dominant_rgb(buf));
+                    }
+                }
+            }
+            base
         }
+    }
+
+    pub fn persist_ui_prefs(&mut self) {
+        let view_str = match self.view_mode {
+            GalleryViewMode::Wall => "wall",
+            GalleryViewMode::Mosaic => "mosaic",
+            GalleryViewMode::ContactSheet => "contact",
+            GalleryViewMode::List => "list",
+            GalleryViewMode::Expressive => "expressive",
+        };
+        let win_str = match self.window_controls_mode {
+            WindowControlsMode::AlwaysShow => "show",
+            WindowControlsMode::AlwaysHide => "hide",
+            WindowControlsMode::Auto => "auto",
+        };
+        self.core.domain.state_mut().ui_preferences = UiPreferences {
+            theme: self.theme_mode.as_pref().to_string(),
+            palette: self.surface_palette.as_pref().to_string(),
+            accent: self.accent.as_pref().to_string(),
+            dynamic_photo_accent: self.dynamic_photo_accent,
+            window_controls: win_str.to_string(),
+            view_mode: view_str.to_string(),
+            tour_completed: self.tour_completed,
+            lan_sync_port: self.lan_sync_port,
+        };
+        let _ = self.core.domain.save();
+    }
+
+    pub fn start_lan_server(&mut self) {
+        let bundle =
+            export_bundle(&self.core.catalog, &self.core.domain, "desktop", "Galleria Studio");
+        let json = serde_json::to_string(&bundle).unwrap_or_else(|_| "{}".to_string());
+        match ActiveLanServer::start(self.lan_sync_port, "Galleria Studio".into(), json) {
+            Ok(srv) => {
+                self.lan_sync_port = srv.port;
+                self.lan_sync_pin = srv.pin.clone();
+                self.lan_sync_running = true;
+                self.lan_server = Some(srv);
+            }
+            Err(e) => {
+                self.lan_sync_running = false;
+                self.set_toast(format!("LAN server start error: {e}"));
+            }
+        }
+    }
+
+    pub fn lan_pairing_uri(&self) -> String {
+        if let Some(ref srv) = self.lan_server {
+            srv.pairing_uri()
+        } else {
+            format!(
+                "galleria-sync://v1?peer=desktop&tok=galleria_offline_pair_tok&pin={}&port={}&name=Galleria%20Studio",
+                self.lan_sync_pin.replace('-', ""),
+                self.lan_sync_port
+            )
+        }
+    }
+
+    pub fn measure_storage_bytes(&self) -> (u64, u64) {
+        fn dir_size(p: &Path) -> u64 {
+            let mut total = 0u64;
+            if let Ok(rd) = std::fs::read_dir(p) {
+                for ent in rd.flatten() {
+                    if let Ok(m) = ent.metadata() {
+                        if m.is_file() {
+                            total = total.saturating_add(m.len());
+                        } else if m.is_dir() {
+                            total = total.saturating_add(dir_size(&ent.path()));
+                        }
+                    }
+                }
+            }
+            total
+        }
+        let lib_b = dir_size(&self.library_dir);
+        let cache_b = dir_size(&self.cache_dir);
+        (lib_b, cache_b)
+    }
+
+    pub fn build_frame_exif_line(&self, photo: &PhotoSummary) -> String {
+        if !self.frame_recipe.show_exif {
+            return String::new();
+        }
+        let mut parts: Vec<String> = Vec::new();
+        if self.frame_recipe.show_camera {
+            if let Some(ref cam) = photo.camera {
+                if !cam.trim().is_empty() {
+                    parts.push(cam.trim().to_string());
+                }
+            }
+        }
+        if self.frame_recipe.show_lens {
+            if let Some(ref lens) = photo.lens {
+                if !lens.trim().is_empty() {
+                    parts.push(lens.trim().to_string());
+                }
+            } else if let Some(fl) = photo.focal_mm {
+                parts.push(format!("{fl:.0}mm"));
+            }
+        }
+        if self.frame_recipe.show_exposure {
+            let mut exp = Vec::new();
+            if let Some(ap) = photo.aperture {
+                exp.push(format!("f/{ap:.1}"));
+            }
+            if let Some(ref sh) = photo.shutter {
+                if !sh.trim().is_empty() {
+                    exp.push(sh.trim().to_string());
+                }
+            }
+            if let Some(iso) = photo.iso {
+                exp.push(format!("ISO {iso}"));
+            }
+            if !exp.is_empty() {
+                parts.push(exp.join(" · "));
+            }
+        }
+        if self.frame_recipe.show_date {
+            if let Some(ref d) = photo.captured {
+                let short = d.get(..10).unwrap_or(d.as_str());
+                parts.push(short.to_string());
+            }
+        }
+        if self.frame_recipe.show_film_stock {
+            if let Some(ref lid) = self.sliders.active_recipe_id {
+                parts.push(lid.to_uppercase());
+            } else if let Some(lid) = self.darkroom_lut.core_id() {
+                parts.push(lid.to_uppercase());
+            }
+        }
+        if parts.is_empty() && !self.frame_recipe.custom_caption.trim().is_empty() {
+            return self.frame_recipe.custom_caption.trim().to_string();
+        }
+        if !self.frame_recipe.custom_caption.trim().is_empty() {
+            parts.insert(0, self.frame_recipe.custom_caption.trim().to_string());
+        }
+        parts.join("  ·  ")
+    }
+
+    pub fn compute_burst_groups(&self) -> Vec<BurstGroup> {
+        let mut out: Vec<BurstGroup> = Vec::new();
+        if !self.stack_bursts {
+            for p in &self.photos {
+                out.push(BurstGroup {
+                    master_id: p.id,
+                    member_ids: vec![p.id],
+                });
+            }
+            return out;
+        }
+        let parse_ts = |s: &Option<String>| -> Option<i64> {
+            let raw = s.as_deref()?;
+            if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw) {
+                return Some(dt.timestamp());
+            }
+            let normalized = raw.replacen(':', "-", 2).replacen(' ', "T", 1);
+            if let Ok(ndt) = chrono::NaiveDateTime::parse_from_str(normalized.get(..19)?, "%Y-%m-%dT%H:%M:%S") {
+                return Some(ndt.and_utc().timestamp());
+            }
+            None
+        };
+        let mut last_ts: Option<i64> = None;
+        for p in &self.photos {
+            let ts = parse_ts(&p.captured);
+            let same_burst = match (ts, last_ts, out.last()) {
+                (Some(t), Some(pt), Some(_)) => (t - pt).abs() <= 3,
+                _ => false,
+            };
+            if same_burst {
+                if let Some(grp) = out.last_mut() {
+                    grp.member_ids.push(p.id);
+                }
+            } else {
+                out.push(BurstGroup {
+                    master_id: p.id,
+                    member_ids: vec![p.id],
+                });
+            }
+            last_ts = ts;
+        }
+        out
+    }
+
+    pub fn invalidate_thumbnail(&mut self, id: u64) {
+        self.thumb_handles.remove(&id);
+        self.expressive_thumbs.remove(&id);
+        self.wall_thumbs.remove(&id);
+        self.mosaic_thumbs.remove(&id);
+        self.square_thumbs.remove(&id);
+        self.strip_thumbs.remove(&id);
+        self.rgba_cache.remove(&id);
     }
 
     pub fn title(&self) -> String {
@@ -1600,7 +2512,7 @@ impl AppState {
                 *slot = self.photos.get(i).map(|p| p.id);
             }
         }
-        self.warm_visible_thumbnails(24);
+        self.warm_visible_thumbnails(120);
         self.refresh_exhibit_ambient();
     }
 
@@ -1627,7 +2539,7 @@ impl AppState {
         if self.exhibit_index >= self.photos.len() {
             self.exhibit_index = 0;
         }
-        self.warm_visible_thumbnails(24);
+        self.warm_visible_thumbnails(120);
     }
 
     fn warm_visible_thumbnails(&mut self, limit: usize) {
@@ -1655,47 +2567,83 @@ impl AppState {
         {
             return;
         }
-        if let Ok(frame) = self
+        // Render edited photos via LightCraft pipeline so thumbnails show live non-destructive grades
+        let edited_raw_buf = if let Some(detail) = self.core.catalog.get_photo(id) {
+            if detail.summary.has_edits {
+                let ticket = self.core.develop.next_ticket();
+                if let Ok(Some(frame)) = self.core.develop.render_frame(
+                    ticket,
+                    path,
+                    &detail.develop,
+                    false,
+                    max_edge.min(1024),
+                    false,
+                ) {
+                    let mut px = (*frame.rgba).clone();
+                    let sync_key = build_photo_sync_key(Path::new(path), &detail.summary.folder_rel);
+                    if let Some(lid) = self.core.domain.state().photo_luts.get(&sync_key) {
+                        apply_builtin_lut_rgba(&mut px, LutPresetId::from_core_id(lid), 100.0);
+                    }
+                    Some(RgbaBuffer {
+                        width: frame.width,
+                        height: frame.height,
+                        bytes: px,
+                    })
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let raw_buf = if let Some(buf) = edited_raw_buf {
+            buf
+        } else if let Ok(frame) = self
             .core
             .thumbnails
             .get_or_generate(Path::new(path), max_edge, None)
         {
-            let raw_buf = RgbaBuffer {
+            RgbaBuffer {
                 width: frame.width,
                 height: frame.height,
                 bytes: (*frame.rgba).clone(),
-            };
-            let handle =
-                image::Handle::from_rgba(frame.width, frame.height, (*frame.rgba).clone());
-            let expr = cover_rounded_buffer(&raw_buf, 680, 420, 18.0);
-            let wall = cover_rounded_buffer(&raw_buf, 600, 360, 14.0);
-            let mosaic = cover_rounded_buffer(&raw_buf, 460, 360, 14.0);
-            let sq = cover_rounded_buffer(&raw_buf, 112, 112, 22.0);
-            let strip = cover_rounded_buffer(&raw_buf, 128, 92, 14.0);
+            }
+        } else {
+            return;
+        };
 
-            self.thumb_handles.insert(id, handle);
-            self.expressive_thumbs.insert(
-                id,
-                image::Handle::from_rgba(expr.width, expr.height, expr.bytes),
-            );
-            self.wall_thumbs.insert(
-                id,
-                image::Handle::from_rgba(wall.width, wall.height, wall.bytes),
-            );
-            self.mosaic_thumbs.insert(
-                id,
-                image::Handle::from_rgba(mosaic.width, mosaic.height, mosaic.bytes),
-            );
-            self.square_thumbs.insert(
-                id,
-                image::Handle::from_rgba(sq.width, sq.height, sq.bytes),
-            );
-            self.strip_thumbs.insert(
-                id,
-                image::Handle::from_rgba(strip.width, strip.height, strip.bytes),
-            );
-            self.rgba_cache.insert(id, raw_buf);
-        }
+        let handle = image::Handle::from_rgba(raw_buf.width, raw_buf.height, raw_buf.bytes.clone());
+        let expr = cover_rounded_buffer(&raw_buf, 680, 420, 18.0);
+        let wall = cover_rounded_buffer(&raw_buf, 600, 360, 14.0);
+        let mosaic = cover_rounded_buffer(&raw_buf, 460, 360, 14.0);
+        let sq = cover_rounded_buffer(&raw_buf, 112, 112, 22.0);
+        let strip = cover_rounded_buffer(&raw_buf, 128, 92, 14.0);
+
+        self.thumb_handles.insert(id, handle);
+        self.expressive_thumbs.insert(
+            id,
+            image::Handle::from_rgba(expr.width, expr.height, expr.bytes),
+        );
+        self.wall_thumbs.insert(
+            id,
+            image::Handle::from_rgba(wall.width, wall.height, wall.bytes),
+        );
+        self.mosaic_thumbs.insert(
+            id,
+            image::Handle::from_rgba(mosaic.width, mosaic.height, mosaic.bytes),
+        );
+        self.square_thumbs.insert(
+            id,
+            image::Handle::from_rgba(sq.width, sq.height, sq.bytes),
+        );
+        self.strip_thumbs.insert(
+            id,
+            image::Handle::from_rgba(strip.width, strip.height, strip.bytes),
+        );
+        self.rgba_cache.insert(id, raw_buf);
     }
 
     fn refresh_exhibit_ambient(&mut self) {
@@ -1735,6 +2683,20 @@ impl AppState {
 
         if let Some(detail) = self.core.catalog.get_photo(photo_id) {
             self.sliders = DevelopSliders::from_lightcraft_json(&detail.develop);
+            let sync_key = build_photo_sync_key(Path::new(&detail.summary.path), &detail.summary.folder_rel);
+            if let Some(lid) = self.core.domain.state().photo_luts.get(&sync_key) {
+                self.darkroom_lut = LutPresetId::from_core_id(lid);
+                self.sliders.lut_id = Some(lid.clone());
+            } else {
+                self.darkroom_lut = self
+                    .sliders
+                    .lut_id
+                    .as_deref()
+                    .map(LutPresetId::from_core_id)
+                    .unwrap_or(LutPresetId::None);
+            }
+            self.active_mask_idx = 0;
+            self.active_spot_idx = None;
             self.history_log = vec![HistoryEntry {
                 label: "Original Import".to_string(),
                 timestamp: "Loaded".to_string(),
@@ -1820,11 +2782,45 @@ impl AppState {
         }
     }
 
+    fn refresh_darkroom_display(&mut self) {
+        let Some(ref dev) = self.darkroom_dev_rgba else {
+            return;
+        };
+        let mut px = dev.bytes.clone();
+        if self.lens_blur_depth_map && self.sliders.lens_blur_enabled {
+            let fx = self.sliders.lens_blur_focus_x;
+            let fy = self.sliders.lens_blur_focus_y;
+            let w = dev.width as f32;
+            let h = dev.height as f32;
+            let range = (self.sliders.lens_blur_focal_range / 100.0).clamp(0.1, 0.9);
+            for (idx, chunk) in px.chunks_exact_mut(4).enumerate() {
+                let x = (idx % dev.width as usize) as f32 / w.max(1.0);
+                let y = (idx / dev.width as usize) as f32 / h.max(1.0);
+                let d = ((x - fx).hypot(y - fy) / range).clamp(0.0, 1.0);
+                // Smooth warm-amber (in-focus) -> cool-cobalt (out-of-focus) tint overlay
+                let hr = (1.0 - d) * 245.0 + d * 48.0;
+                let hg = (1.0 - d) * 145.0 + d * 110.0;
+                let hb = (1.0 - d) * 42.0 + d * 246.0;
+                chunk[0] = (chunk[0] as f32 * 0.42 + hr * 0.58) as u8;
+                chunk[1] = (chunk[1] as f32 * 0.42 + hg * 0.58) as u8;
+                chunk[2] = (chunk[2] as f32 * 0.42 + hb * 0.58) as u8;
+            }
+        }
+        apply_shadow_highlight_clip_rgba(&mut px, self.show_shadow_clip, self.show_highlight_clip);
+        let rad = (dev.width.min(dev.height) as f32 * 0.020).clamp(10.0, 24.0);
+        round_rgba_corners_in_place(&mut px, dev.width, dev.height, rad);
+        self.darkroom_preview = Some(image::Handle::from_rgba(dev.width, dev.height, px));
+        if self.compare_mode == CompareMode::Split {
+            self.rebuild_split_preview();
+        }
+    }
+
     fn render_darkroom_frame(&mut self, draft: bool) {
         let Some(photo) = self.active_photo().cloned() else {
             return;
         };
-        let settings = self.sliders.to_lightcraft_json();
+        let apply_crop = self.darkroom_tab != DarkroomTab::Crop;
+        let settings = self.sliders.to_lightcraft_json_for_render(apply_crop);
         let ticket = self.core.develop.next_ticket();
         let max_edge = if draft { 680 } else { 1400 };
         match self.core.develop.render_frame(
@@ -1838,26 +2834,20 @@ impl AppState {
             Ok(Some(frame)) => {
                 self.darkroom_histogram = Some(frame.histogram);
                 let mut px = (*frame.rgba).clone();
-                // Apply optional 3D Cinema LUT & Print Soft Proof in-process
-                apply_builtin_lut_rgba(&mut px, self.darkroom_lut);
+                if let Some(ref cube) = self.sliders.custom_cube {
+                    apply_cube_lut_rgba(&mut px, cube, self.sliders.lut_strength);
+                } else {
+                    apply_builtin_lut_rgba(&mut px, self.darkroom_lut, self.sliders.lut_strength);
+                }
                 if self.darkroom_soft_proof != SoftProofProfileId::Off {
                     let _ = apply_soft_proof_rgba(&mut px, self.darkroom_soft_proof, false);
                 }
                 self.darkroom_dev_rgba = Some(RgbaBuffer {
                     width: frame.width,
                     height: frame.height,
-                    bytes: px.clone(),
+                    bytes: px,
                 });
-                let rad = (frame.width.min(frame.height) as f32 * 0.020).clamp(10.0, 24.0);
-                round_rgba_corners_in_place(&mut px, frame.width, frame.height, rad);
-                self.darkroom_preview = Some(image::Handle::from_rgba(
-                    frame.width,
-                    frame.height,
-                    px,
-                ));
-                if self.compare_mode == CompareMode::Split {
-                    self.rebuild_split_preview();
-                }
+                self.refresh_darkroom_display();
             }
             Ok(None) => {}
             Err(err) => {
@@ -1872,6 +2862,8 @@ impl AppState {
             return;
         };
         self.ensure_thumbnail(photo.id, &photo.path, 960);
+        let exif_line = self.build_frame_exif_line(&photo);
+        let wm_text = self.frame_watermark_text.clone();
         if let Some(src) = self.rgba_cache.get(&photo.id) {
             let mut work = src.clone();
             if self.frame_soft_proof != SoftProofProfileId::Off {
@@ -1883,7 +2875,15 @@ impl AppState {
             } else {
                 self.frame_oog_pct = 0.0;
             }
-            let composed = compose_framed_print_preview(&work, &self.frame_recipe, 860);
+            let meta = FramePrintMeta {
+                exif_line: &exif_line,
+                watermark_text: &wm_text,
+                film_badge: "",
+                include_bleed: self.frame_include_bleed,
+                crop_marks: self.frame_include_bleed,
+            };
+            let composed =
+                compose_framed_print_preview_with_meta(&work, &self.frame_recipe, 860, &meta);
             self.frame_preview = Some(image::Handle::from_rgba(
                 composed.width,
                 composed.height,
@@ -1984,23 +2984,36 @@ impl AppState {
                     ThemeMode::Light => ThemeMode::Dark,
                     ThemeMode::Dark => ThemeMode::Light,
                 };
+                self.persist_ui_prefs();
             }
-            Message::SetPalette(p) => self.surface_palette = p,
-            Message::SetAccent(a) => self.accent = a,
+            Message::SetPalette(p) => {
+                self.surface_palette = p;
+                self.persist_ui_prefs();
+            }
+            Message::SetAccent(a) => {
+                self.accent = a;
+                self.persist_ui_prefs();
+            }
             Message::ToggleDynamicPhotoAccent => {
                 self.dynamic_photo_accent = !self.dynamic_photo_accent;
+                self.persist_ui_prefs();
                 self.set_toast(if self.dynamic_photo_accent {
                     "Dynamic Photo Accent enabled"
                 } else {
                     "Dynamic Photo Accent disabled"
                 });
             }
-            Message::SetWindowControlsMode(m) => self.window_controls_mode = m,
+            Message::SetWindowControlsMode(m) => {
+                self.window_controls_mode = m;
+                self.persist_ui_prefs();
+            }
             Message::OpenModal(m) => {
                 self.modal = m;
                 self.filter_popover_open = false;
                 if m == Some(ActiveModal::CommandPalette) {
                     self.command_query.clear();
+                } else if m == Some(ActiveModal::Settings) && !self.lan_sync_running {
+                    self.start_lan_server();
                 }
             }
             Message::TickSpring => {
@@ -2008,8 +3021,8 @@ impl AppState {
                 let _ = self.zoom_spring.advance(t);
                 self.darkroom_zoom = (*self.zoom_spring).clamp(0.5, 4.0);
             }
-            Message::KeyPressed(ev) => {
-                self.handle_keyboard(ev);
+            Message::KeyPressed(ev, is_ignored) => {
+                self.handle_keyboard(ev, is_ignored);
             }
 
             // ── Photos Room & Detail Lightbox ────────────────────────────────
@@ -2023,7 +3036,10 @@ impl AppState {
             Message::CloseFilterPopover => {
                 self.filter_popover_open = false;
             }
-            Message::SetViewMode(m) => self.view_mode = m,
+            Message::SetViewMode(m) => {
+                self.view_mode = m;
+                self.persist_ui_prefs();
+            }
             Message::SetCullFilter(f) => {
                 self.cull_filter = f;
                 self.refresh_photos();
@@ -2044,6 +3060,54 @@ impl AppState {
                     "Burst stacks expanded"
                 });
             }
+            Message::ToggleBurstExpand(master_id) => {
+                if !self.expanded_bursts.remove(&master_id) {
+                    self.expanded_bursts.insert(master_id);
+                }
+            }
+            Message::TogglePhotoSelect(id) => {
+                if !self.selected_photo_ids.remove(&id) {
+                    self.selected_photo_ids.insert(id);
+                }
+            }
+            Message::SelectAllVisible => {
+                self.selected_photo_ids = self.photos.iter().map(|p| p.id).collect();
+            }
+            Message::ClearSelection => self.selected_photo_ids.clear(),
+            Message::BatchRate(r) => {
+                let ids: Vec<u64> = self.selected_photo_ids.iter().copied().collect();
+                for id in &ids {
+                    let _ = self.core.catalog.set_rating(*id, r);
+                }
+                self.refresh_photos();
+                self.set_toast(format!("Rated {} photos ({r}★)", ids.len()));
+            }
+            Message::BatchFlag(flag_str) => {
+                let flag = match flag_str.as_str() {
+                    "pick" => Flag::Pick,
+                    "reject" => Flag::Reject,
+                    _ => Flag::None,
+                };
+                let ids: Vec<u64> = self.selected_photo_ids.iter().copied().collect();
+                for id in &ids {
+                    let _ = self.core.catalog.set_flag(*id, flag);
+                }
+                self.refresh_photos();
+                self.set_toast(format!("Updated flag on {} photos", ids.len()));
+            }
+            Message::BatchAddToAlbum(aid) => {
+                let ids: Vec<u64> = self.selected_photo_ids.iter().copied().collect();
+                let _ = self.core.catalog.add_photos_to_album(aid, &ids);
+                self.refresh_photos();
+                self.set_toast(format!("Added {} photos to album", ids.len()));
+            }
+            Message::BatchSoftDelete => {
+                let ids: Vec<u64> = self.selected_photo_ids.iter().copied().collect();
+                let _ = self.core.catalog.soft_delete(&ids);
+                self.selected_photo_ids.clear();
+                self.refresh_photos();
+                self.set_toast(format!("Archived {} photos (Ctrl+Z to undo)", ids.len()));
+            }
             Message::SelectAlbum(aid) => {
                 self.selected_album_id = aid;
                 self.refresh_photos();
@@ -2059,6 +3123,7 @@ impl AppState {
             Message::OpenDetail(id) => {
                 self.detail_photo_id = Some(id);
                 self.detail_zoom = 1.0;
+                self.detail_pan = [0.0, 0.0];
                 self.detail_focus_peak = false;
                 self.detail_focus_handle = None;
                 self.filter_popover_open = false;
@@ -2068,6 +3133,8 @@ impl AppState {
             }
             Message::CloseDetail => {
                 self.detail_photo_id = None;
+                self.detail_zoom = 1.0;
+                self.detail_pan = [0.0, 0.0];
                 self.detail_focus_peak = false;
                 self.detail_focus_handle = None;
             }
@@ -2079,6 +3146,8 @@ impl AppState {
                             let next = (idx as i32 + delta).rem_euclid(len) as usize;
                             let next_p = self.photos[next].clone();
                             self.detail_photo_id = Some(next_p.id);
+                            self.detail_zoom = 1.0;
+                            self.detail_pan = [0.0, 0.0];
                             self.ensure_thumbnail(next_p.id, &next_p.path, 1400);
                             if self.detail_focus_peak {
                                 self.rebuild_detail_focus_peak();
@@ -2102,8 +3171,26 @@ impl AppState {
                 } else if self.detail_zoom < 3.5 {
                     4.0
                 } else {
+                    self.detail_pan = [0.0, 0.0];
                     1.0
                 };
+            }
+            Message::DetailZoomWheel(delta) => {
+                let next = (self.detail_zoom + delta * 0.25).clamp(1.0, 4.0);
+                self.detail_zoom = next;
+                if next <= 1.02 {
+                    self.detail_pan = [0.0, 0.0];
+                }
+            }
+            Message::DetailPanDelta(dx, dy) => {
+                if self.detail_zoom > 1.05 {
+                    self.detail_pan[0] = (self.detail_pan[0] + dx).clamp(-0.45, 0.45);
+                    self.detail_pan[1] = (self.detail_pan[1] + dy).clamp(-0.45, 0.45);
+                }
+            }
+            Message::DetailResetPan => {
+                self.detail_zoom = 1.0;
+                self.detail_pan = [0.0, 0.0];
             }
             Message::ToggleDetailInfo => {
                 self.detail_show_info = !self.detail_show_info;
@@ -2119,6 +3206,16 @@ impl AppState {
                         self.set_toast(format!("Tagged \"{tag}\""));
                     }
                 }
+            }
+            Message::RemovePhotoKeyword(id, tag) => {
+                let _ = self.core.catalog.remove_tag(&[id], &tag);
+                self.refresh_photos();
+                self.set_toast(format!("Removed keyword \"{tag}\""));
+            }
+            Message::AddPhotoToAlbum(id, aid) => {
+                let _ = self.core.catalog.add_photos_to_album(aid, &[id]);
+                self.refresh_photos();
+                self.set_toast("Assigned photograph to album");
             }
             Message::OpenInDarkroom(id) => self.load_photo_into_darkroom(id),
             Message::OpenInFrame(id) => {
@@ -2261,15 +3358,75 @@ impl AppState {
                 self.warm_visible_thumbnails(24);
                 self.set_toast("Disposable preview cache cleared and rebuilding cleanly");
             }
+            Message::SetSettingsTab(t) => self.settings_tab = t.min(2),
+            Message::SetLibraryTab(t) => self.library_tab = t.min(2),
+            Message::SetChronicleTab(t) => self.chronicle_tab = t.min(2),
             Message::ToggleLanSyncServer => {
-                self.lan_sync_running = !self.lan_sync_running;
                 if self.lan_sync_running {
-                    let n = (Utc::now().timestamp_subsec_micros() % 900_000) + 100_000;
-                    self.lan_sync_pin = format!("{:03}-{:03}", n / 1000, n % 1000);
-                    self.set_toast("Zero-Cloud LAN Sync server listening on :38472");
-                } else {
+                    if let Some(srv) = self.lan_server.take() {
+                        srv.stop();
+                    }
+                    self.lan_sync_running = false;
                     self.set_toast("LAN Sync server paused");
+                } else {
+                    self.start_lan_server();
+                    if self.lan_sync_running {
+                        self.set_toast(format!(
+                            "Zero-Cloud LAN Sync server listening on :{}",
+                            self.lan_sync_port
+                        ));
+                    }
                 }
+            }
+            Message::PollLanSync => {
+                let incoming = if let Some(ref srv) = self.lan_server {
+                    srv.drain_incoming()
+                } else {
+                    Vec::new()
+                };
+                if !incoming.is_empty() {
+                    let mut total_photos = 0usize;
+                    let mut total_recipes = 0usize;
+                    let mut last_peer = String::from("Peer");
+                    for ev in incoming {
+                        if let Ok(bundle) = serde_json::from_str::<LanSyncBundle>(&ev.bundle_json) {
+                            if let Ok(rep) = apply_peer_bundle(
+                                &mut self.core.catalog,
+                                &mut self.core.domain,
+                                &bundle,
+                            ) {
+                                total_photos += rep.updated_photos;
+                                total_recipes += rep.merged_recipes;
+                                last_peer = ev.peer_name;
+                            }
+                        }
+                    }
+                    let _ = self.core.domain.save();
+                    let ids: Vec<u64> = self.photos.iter().map(|p| p.id).collect();
+                    for id in ids {
+                        self.invalidate_thumbnail(id);
+                    }
+                    self.refresh_photos();
+                    if let Some(ref srv) = self.lan_server {
+                        let bundle = export_bundle(
+                            &self.core.catalog,
+                            &self.core.domain,
+                            "desktop",
+                            "Galleria Studio",
+                        );
+                        if let Ok(j) = serde_json::to_string(&bundle) {
+                            srv.update_local_bundle(j);
+                        }
+                    }
+                    self.set_toast(format!(
+                        "LAN Sync from {last_peer}: merged {total_photos} photos & {total_recipes} recipes"
+                    ));
+                }
+            }
+            Message::CopyLanPairingUri => {
+                let uri = self.lan_pairing_uri();
+                self.set_toast("Copied LAN Sync pairing URI to clipboard");
+                return iced::clipboard::write(uri);
             }
             Message::ExportLanSyncBundle => {
                 let bundle =
@@ -2328,6 +3485,8 @@ impl AppState {
             Message::TourSetStep(step) => {
                 if step >= 5 {
                     self.modal = None;
+                    self.tour_completed = true;
+                    self.persist_ui_prefs();
                 } else {
                     self.tour_step = step;
                 }
@@ -2335,9 +3494,13 @@ impl AppState {
 
             // ── Darkroom ─────────────────────────────────────────────────────
             Message::SetDarkroomTab(tab) => {
+                let was_crop = self.darkroom_tab == DarkroomTab::Crop;
                 self.darkroom_tab = tab;
                 if tab == DarkroomTab::Recipes {
                     self.ensure_recipe_thumbnails();
+                }
+                if was_crop || tab == DarkroomTab::Crop {
+                    self.render_darkroom_frame(false);
                 }
             }
             Message::ToggleAccordion(acc) => {
@@ -2366,6 +3529,9 @@ impl AppState {
             Message::ZoomReset => {
                 self.darkroom_zoom = 1.0;
                 self.zoom_spring.to(1.0);
+            }
+            Message::CommitDarkroomRender => {
+                self.render_darkroom_frame(false);
             }
             Message::ToggleBw(bw) => {
                 self.sliders.bw = bw;
@@ -2483,17 +3649,54 @@ impl AppState {
             }
             Message::SetCurveChannel(ch) => self.curve_channel = ch,
             Message::SetToneCurvePoint(ch, idx, ny) => {
-                if idx < 5 {
+                let len = self.sliders.curve_for(ch).len();
+                if idx < len {
                     let pts = self.sliders.curve_for_mut(ch);
                     pts[idx].1 = ny.clamp(0.0, 1.0);
                     self.render_darkroom_frame(true);
                 }
             }
+            Message::SetToneCurvePointXY(ch, idx, nx, ny) => {
+                let pts = self.sliders.curve_for_mut(ch);
+                let n = pts.len();
+                if idx < n {
+                    let safe_x = if idx == 0 {
+                        0.0
+                    } else if idx + 1 == n {
+                        1.0
+                    } else {
+                        let lo = pts[idx - 1].0 + 0.02;
+                        let hi = (pts[idx + 1].0 - 0.02).max(lo);
+                        nx.clamp(lo, hi)
+                    };
+                    pts[idx] = (safe_x, ny.clamp(0.0, 1.0));
+                    self.render_darkroom_frame(true);
+                }
+            }
+            Message::AddToneCurvePoint(ch, nx, ny) => {
+                let pts = self.sliders.curve_for_mut(ch);
+                if pts.len() < 9 {
+                    let x = nx.clamp(0.03, 0.97);
+                    let y = ny.clamp(0.0, 1.0);
+                    pts.push((x, y));
+                    pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    self.render_darkroom_frame(false);
+                    self.push_history("Add Curve Point");
+                }
+            }
+            Message::RemoveToneCurvePoint(ch, idx) => {
+                let pts = self.sliders.curve_for_mut(ch);
+                if pts.len() > 2 && idx > 0 && idx + 1 < pts.len() {
+                    pts.remove(idx);
+                    self.render_darkroom_frame(false);
+                    self.push_history("Remove Curve Point");
+                }
+            }
             Message::ApplyCurvePreset(preset) => {
                 let pts = match preset {
-                    "s_curve" => [(0.0, 0.0), (0.25, 0.20), (0.5, 0.50), (0.75, 0.80), (1.0, 1.0)],
-                    "matte" => [(0.0, 0.09), (0.25, 0.27), (0.5, 0.50), (0.75, 0.74), (1.0, 0.94)],
-                    "punchy" => [(0.0, 0.0), (0.25, 0.16), (0.5, 0.52), (0.75, 0.85), (1.0, 1.0)],
+                    "s_curve" => vec![(0.0, 0.0), (0.25, 0.20), (0.5, 0.50), (0.75, 0.80), (1.0, 1.0)],
+                    "matte" => vec![(0.0, 0.09), (0.25, 0.27), (0.5, 0.50), (0.75, 0.74), (1.0, 0.94)],
+                    "punchy" => vec![(0.0, 0.0), (0.25, 0.16), (0.5, 0.52), (0.75, 0.85), (1.0, 1.0)],
                     _ => default_curve_points(),
                 };
                 *self.sliders.curve_for_mut(self.curve_channel) = pts;
@@ -2527,6 +3730,16 @@ impl AppState {
                 self.sliders.hsl = [[0.0; 3]; 8];
                 self.render_darkroom_frame(false);
             }
+            Message::SetBwMixBand(band, val) => {
+                if band < 8 {
+                    self.sliders.bw_mix[band] = val;
+                    self.render_darkroom_frame(true);
+                }
+            }
+            Message::ResetBwMix => {
+                self.sliders.bw_mix = [0.0; 8];
+                self.render_darkroom_frame(false);
+            }
             Message::AddPointColorSwatch(name, hue) => {
                 let id = format!("pc-{}", self.sliders.point_colors.len() + 1);
                 self.sliders.point_colors.push(PointColorTarget {
@@ -2534,8 +3747,8 @@ impl AppState {
                     name: name.to_string(),
                     enabled: true,
                     src_hue: hue,
-                    src_sat: 0.6,
-                    src_lum: 0.5,
+                    src_sat: 65.0,
+                    src_lum: 50.0,
                     hue_shift: 0.0,
                     sat_shift: 12.0,
                     lum_shift: 0.0,
@@ -2570,6 +3783,10 @@ impl AppState {
                 self.sliders.wheel_for_mut(wheel).lum = lum;
                 self.render_darkroom_frame(true);
             }
+            Message::ResetColorWheel(wheel) => {
+                *self.sliders.wheel_for_mut(wheel) = ColorWheelValue::default();
+                self.render_darkroom_frame(false);
+            }
             Message::ResetColorGrading => {
                 self.sliders.cg_shadows = ColorWheelValue::default();
                 self.sliders.cg_midtones = ColorWheelValue::default();
@@ -2590,6 +3807,13 @@ impl AppState {
             Message::ToggleLensBlurAiFocus => {
                 self.sliders.lens_blur_ai_focus = !self.sliders.lens_blur_ai_focus;
                 self.render_darkroom_frame(false);
+            }
+            Message::ToggleLensBlurDepthMap => {
+                self.lens_blur_depth_map = !self.lens_blur_depth_map;
+                if self.lens_blur_depth_map {
+                    self.sliders.lens_blur_enabled = true;
+                }
+                self.refresh_darkroom_display();
             }
             Message::ToggleFocusPicking => {
                 self.focus_picking = !self.focus_picking;
@@ -2664,15 +3888,99 @@ impl AppState {
             }
             Message::SetDarkroomLut(lut) => {
                 self.darkroom_lut = lut;
+                self.sliders.custom_cube = None;
+                self.sliders.lut_id = lut.core_id().map(|s| s.to_string());
+                if let Some(photo) = self.active_photo().cloned() {
+                    let key = build_photo_sync_key(Path::new(&photo.path), &photo.folder_rel);
+                    if let Some(id) = lut.core_id() {
+                        self.core
+                            .domain
+                            .state_mut()
+                            .photo_luts
+                            .insert(key, id.to_string());
+                    } else {
+                        self.core.domain.state_mut().photo_luts.remove(&key);
+                    }
+                    let _ = self.core.domain.save();
+                }
                 self.render_darkroom_frame(false);
                 self.push_history(format!("LUT: {}", lut.label()));
+            }
+            Message::LoadCustomCubeLut => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("Load 3D Cinema .cube LUT")
+                    .add_filter("3D LUT (.cube)", &["cube", "CUBE"])
+                    .pick_file()
+                {
+                    match std::fs::read_to_string(&path).and_then(|raw| {
+                        parse_cube_lut(&raw)
+                            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+                    }) {
+                        Ok(cube) => {
+                            let title = cube.title.clone();
+                            self.sliders.custom_cube = Some(cube);
+                            self.sliders.lut_id = Some("custom".to_string());
+                            self.darkroom_lut = LutPresetId::None;
+                            self.render_darkroom_frame(false);
+                            self.push_history(format!("LUT: {title}"));
+                            self.set_toast(format!("Loaded .cube LUT \"{title}\""));
+                        }
+                        Err(e) => self.set_toast(format!("Invalid .cube LUT: {e}")),
+                    }
+                }
+            }
+            Message::ClearCustomCubeLut => {
+                self.sliders.custom_cube = None;
+                self.sliders.lut_id = None;
+                self.darkroom_lut = LutPresetId::None;
+                self.render_darkroom_frame(false);
             }
             Message::SetDarkroomSoftProof(sp) => {
                 self.darkroom_soft_proof = sp;
                 self.render_darkroom_frame(false);
             }
             Message::OpenRecipeQrCard => {
+                if let Some(ref rid) = self.sliders.active_recipe_id {
+                    if let Some(rec) = self.film_recipes.iter().find(|r| r.id == rid) {
+                        self.recipe_card_title = rec.name.to_string();
+                    }
+                }
                 self.modal = Some(ActiveModal::RecipeQrCard);
+            }
+            Message::SetRecipeTitle(t) => self.recipe_card_title = t,
+            Message::CopyRecipeJson => {
+                let json_str = serde_json::to_string_pretty(&serde_json::json!({
+                    "name": self.recipe_card_title,
+                    "engine": galleria_core::ENGINE_VERSION,
+                    "develop": self.sliders.to_lightcraft_json(),
+                }))
+                .unwrap_or_default();
+                self.set_toast("Copied LightCraft recipe JSON to clipboard");
+                return iced::clipboard::write(json_str);
+            }
+            Message::ExportRecipeQrPng => {
+                let payload = serde_json::to_string(&serde_json::json!({
+                    "t": self.recipe_card_title,
+                    "exp": (self.sliders.exposure * 100.0).round() / 100.0,
+                    "con": self.sliders.contrast,
+                    "temp": self.sliders.temp,
+                    "sat": self.sliders.saturation,
+                    "vib": self.sliders.vibrance,
+                    "lut": self.darkroom_lut.core_id(),
+                }))
+                .unwrap_or_else(|_| "galleria://recipe".to_string());
+                let (w, h, bytes) = render_qr_rgba(&payload, 8, 4);
+                let buf = RgbaBuffer { width: w, height: h, bytes };
+                if let Some(out) = rfd::FileDialog::new()
+                    .set_title("Export Recipe QR Card PNG")
+                    .set_file_name("galleria-recipe-qr.png")
+                    .save_file()
+                {
+                    match buf.save_png(&out) {
+                        Ok(()) => self.set_toast("Saved Recipe QR Code PNG"),
+                        Err(e) => self.set_toast(format!("QR PNG save error: {e}")),
+                    }
+                }
             }
             Message::SetCropAspect(aspect) => {
                 self.sliders.crop_aspect = aspect.clone();
@@ -2685,6 +3993,9 @@ impl AppState {
                     _ => [0.0, 0.0, 1.0, 1.0],
                 };
                 self.render_darkroom_frame(false);
+            }
+            Message::SetCropRect(rect) => {
+                self.sliders.crop_rect = rect;
             }
             Message::Rotate90(delta) => {
                 self.sliders.rotation_90 = (self.sliders.rotation_90 + delta).rem_euclid(360);
@@ -2699,28 +4010,115 @@ impl AppState {
                 self.render_darkroom_frame(false);
             }
             Message::AddMask(kind) => {
-                let n = self.masks.len() + 1;
-                self.masks.push(MaskLayerUi {
-                    id: format!("mask-{n}"),
-                    name: format!("{kind} {n}"),
-                    kind,
-                    visible: true,
-                    inverted: false,
-                    exposure: 0.0,
-                    contrast: 0.0,
-                    saturation: 0.0,
-                });
+                let n = self.sliders.masks.len() + 1;
+                self.active_mask_tool = match kind {
+                    "Radial" => MaskToolKind::Radial,
+                    "Brush" => MaskToolKind::Brush,
+                    _ => MaskToolKind::Linear,
+                };
+                self.sliders.masks.push(MaskLayerUi::new(kind, n));
+                self.active_mask_idx = self.sliders.masks.len() - 1;
+                self.render_darkroom_frame(false);
                 self.set_toast(format!("Added {kind} mask layer"));
+            }
+            Message::SelectMask(idx) => {
+                if idx < self.sliders.masks.len() {
+                    self.active_mask_idx = idx;
+                    self.active_mask_tool = self.sliders.masks[idx].shape_kind;
+                }
+            }
+            Message::SetMaskTool(tool) => {
+                self.active_mask_tool = tool;
+                if let Some(m) = self.sliders.masks.get_mut(self.active_mask_idx) {
+                    m.shape_kind = tool;
+                    m.kind = match tool {
+                        MaskToolKind::Linear => "Linear",
+                        MaskToolKind::Radial => "Radial",
+                        MaskToolKind::Brush => "Brush",
+                    };
+                }
+            }
+            Message::SetMaskSlider(axis, val) => {
+                if let Some(m) = self.sliders.masks.get_mut(self.active_mask_idx) {
+                    match axis {
+                        0 => m.exposure = val,
+                        1 => m.contrast = val,
+                        2 => m.highlights = val,
+                        3 => m.shadows = val,
+                        4 => m.clarity = val,
+                        5 => m.saturation = val,
+                        6 => m.temp = val,
+                        7 => m.tint = val,
+                        8 => m.dehaze = val,
+                        _ => {
+                            m.feather = val.clamp(0.0, 100.0);
+                            m.radial[4] = m.feather;
+                        }
+                    }
+                    self.render_darkroom_frame(true);
+                }
             }
             Message::ToggleMaskOverlay => self.mask_overlay = !self.mask_overlay,
             Message::ToggleMaskVisible(i) => {
-                if let Some(m) = self.masks.get_mut(i) {
+                if let Some(m) = self.sliders.masks.get_mut(i) {
                     m.visible = !m.visible;
+                    self.render_darkroom_frame(false);
+                }
+            }
+            Message::ToggleMaskInvert(i) => {
+                if let Some(m) = self.sliders.masks.get_mut(i) {
+                    m.inverted = !m.inverted;
+                    self.render_darkroom_frame(false);
                 }
             }
             Message::RemoveMask(i) => {
-                if i < self.masks.len() {
-                    self.masks.remove(i);
+                if i < self.sliders.masks.len() {
+                    self.sliders.masks.remove(i);
+                    if self.active_mask_idx >= self.sliders.masks.len() && !self.sliders.masks.is_empty() {
+                        self.active_mask_idx = self.sliders.masks.len() - 1;
+                    }
+                    self.render_darkroom_frame(false);
+                }
+            }
+            Message::UpdateMaskLinear(coords) => {
+                if self.sliders.masks.is_empty() {
+                    self.sliders.masks.push(MaskLayerUi::new("Linear", 1));
+                    self.active_mask_idx = 0;
+                }
+                if let Some(m) = self.sliders.masks.get_mut(self.active_mask_idx) {
+                    m.shape_kind = MaskToolKind::Linear;
+                    m.kind = "Linear";
+                    m.linear = coords;
+                    self.render_darkroom_frame(true);
+                }
+            }
+            Message::UpdateMaskRadial(coords) => {
+                if self.sliders.masks.is_empty() {
+                    self.sliders.masks.push(MaskLayerUi::new("Radial", 1));
+                    self.active_mask_idx = 0;
+                }
+                if let Some(m) = self.sliders.masks.get_mut(self.active_mask_idx) {
+                    m.shape_kind = MaskToolKind::Radial;
+                    m.kind = "Radial";
+                    m.radial = coords;
+                    m.feather = coords[4];
+                    self.render_darkroom_frame(true);
+                }
+            }
+            Message::AppendMaskBrushPoint(nx, ny, start_new) => {
+                if self.sliders.masks.is_empty() {
+                    self.sliders.masks.push(MaskLayerUi::new("Brush", 1));
+                    self.active_mask_idx = 0;
+                }
+                if let Some(m) = self.sliders.masks.get_mut(self.active_mask_idx) {
+                    m.shape_kind = MaskToolKind::Brush;
+                    m.kind = "Brush";
+                    if start_new || m.strokes.is_empty() {
+                        m.strokes.push(vec![[nx, ny]]);
+                    } else if let Some(last) = m.strokes.last_mut() {
+                        last.push([nx, ny]);
+                    }
+                    self.render_darkroom_frame(true);
                 }
             }
             Message::ToggleHealActive => self.heal_active = !self.heal_active,
@@ -2728,12 +4126,51 @@ impl AppState {
             Message::SetHealBrush(v) => self.heal_brush_size = v,
             Message::SetHealFeather(v) => self.heal_feather = v,
             Message::SetHealOpacity(v) => self.heal_opacity = v,
+            Message::PlaceHealSpot(nx, ny) => {
+                let n = self.sliders.spots.len() + 1;
+                let mode = if self.heal_clone_mode { "clone" } else { "heal" };
+                self.sliders.spots.push(HealSpotUi {
+                    id: format!("spot-{n}"),
+                    mode,
+                    x: nx,
+                    y: ny,
+                    size: (self.heal_brush_size / 800.0).clamp(0.008, 0.08),
+                    feather: self.heal_feather,
+                    opacity: self.heal_opacity,
+                });
+                self.active_spot_idx = Some(self.sliders.spots.len() - 1);
+                self.render_darkroom_frame(false);
+                self.push_history("Add Heal Spot");
+            }
+            Message::SelectHealSpot(opt) => self.active_spot_idx = opt,
+            Message::RemoveHealSpot(idx) => {
+                if idx < self.sliders.spots.len() {
+                    self.sliders.spots.remove(idx);
+                    self.active_spot_idx = None;
+                    self.render_darkroom_frame(false);
+                }
+            }
             Message::AddVirtualCopy => {
                 if let Some(id) = self.active_photo_id {
                     let dev = self.sliders.to_lightcraft_json();
                     match self.core.catalog.add_variant(id, "Virtual Copy", &dev) {
                         Ok(_) => self.set_toast("Created non-destructive Virtual Copy in op-log"),
                         Err(e) => self.set_toast(format!("Virtual copy error: {e}")),
+                    }
+                }
+            }
+            Message::ActivateVirtualCopy(idx) => {
+                if let Some(id) = self.active_photo_id {
+                    match self.core.catalog.apply_variant(id, idx) {
+                        Ok(()) => {
+                            if let Some(d) = self.core.catalog.get_photo(id) {
+                                self.sliders = DevelopSliders::from_lightcraft_json(&d.develop);
+                                self.render_darkroom_frame(false);
+                                self.invalidate_thumbnail(id);
+                                self.set_toast("Activated Virtual Copy develop state");
+                            }
+                        }
+                        Err(e) => self.set_toast(format!("Variant load error: {e}")),
                     }
                 }
             }
@@ -2747,6 +4184,14 @@ impl AppState {
                 });
                 self.set_toast(format!("Saved Grade Snapshot #{idx}"));
             }
+            Message::ApplySnapshot(idx) => {
+                if let Some(snap) = self.snapshots.get(idx).cloned() {
+                    self.sliders = snap.sliders;
+                    self.render_darkroom_frame(false);
+                    self.push_history(format!("Snapshot: {}", snap.label));
+                    self.set_toast(format!("Restored snapshot \"{}\"", snap.label));
+                }
+            }
             Message::RestoreHistory(idx) => {
                 if let Some(entry) = self.history_log.get(idx).cloned() {
                     self.sliders = entry.sliders;
@@ -2756,7 +4201,10 @@ impl AppState {
             }
             Message::CopyEdits => {
                 self.copied_sliders = Some(self.sliders.clone());
+                let json_str = serde_json::to_string_pretty(&self.sliders.to_lightcraft_json())
+                    .unwrap_or_default();
                 self.set_toast("Copied LightCraft develop recipe to clipboard");
+                return iced::clipboard::write(json_str);
             }
             Message::PasteEdits => {
                 if let Some(ref clip) = self.copied_sliders {
@@ -2765,21 +4213,109 @@ impl AppState {
                     self.set_toast("Pasted LightCraft develop recipe");
                 }
             }
+            Message::OpenBatchSyncModal => {
+                self.modal = Some(ActiveModal::BatchSync);
+            }
+            Message::ToggleBatchSyncFlag(bit) => {
+                match bit {
+                    0 => self.batch_sync_flags.wb = !self.batch_sync_flags.wb,
+                    1 => self.batch_sync_flags.tone = !self.batch_sync_flags.tone,
+                    2 => self.batch_sync_flags.curve = !self.batch_sync_flags.curve,
+                    3 => self.batch_sync_flags.effects = !self.batch_sync_flags.effects,
+                    4 => self.batch_sync_flags.mixer = !self.batch_sync_flags.mixer,
+                    5 => self.batch_sync_flags.grading = !self.batch_sync_flags.grading,
+                    6 => self.batch_sync_flags.detail = !self.batch_sync_flags.detail,
+                    7 => self.batch_sync_flags.vignette_grain = !self.batch_sync_flags.vignette_grain,
+                    8 => self.batch_sync_flags.optics_geom = !self.batch_sync_flags.optics_geom,
+                    9 => self.batch_sync_flags.calibration = !self.batch_sync_flags.calibration,
+                    10 => self.batch_sync_flags.crop = !self.batch_sync_flags.crop,
+                    _ => self.batch_sync_flags.masks = !self.batch_sync_flags.masks,
+                }
+            }
+            Message::ApplyBatchSync => {
+                self.modal = None;
+                let _ = self.update(Message::SyncEditsToLibrary);
+            }
             Message::SyncEditsToLibrary => {
-                let json = self.sliders.to_lightcraft_json();
+                let src_json = self.sliders.to_lightcraft_json();
+                let target_ids: Vec<u64> = if self.selected_photo_ids.is_empty() {
+                    self.photos.iter().map(|p| p.id).collect()
+                } else {
+                    self.selected_photo_ids.iter().copied().collect()
+                };
                 let mut count = 0usize;
-                for p in &self.photos {
+                for pid in target_ids {
+                    let mut merged = self
+                        .core
+                        .catalog
+                        .get_photo(pid)
+                        .map(|d| d.develop)
+                        .unwrap_or_else(|| serde_json::json!({}));
+                    if let Some(m) = merged.as_object_mut() {
+                        let copy_key = |dst: &mut serde_json::Map<String, serde_json::Value>, k: &str| {
+                            if let Some(v) = src_json.get(k) {
+                                dst.insert(k.to_string(), v.clone());
+                            }
+                        };
+                        if self.batch_sync_flags.wb {
+                            copy_key(m, "wb");
+                        }
+                        if self.batch_sync_flags.tone {
+                            copy_key(m, "treatment");
+                            copy_key(m, "hdr");
+                            copy_key(m, "light");
+                            copy_key(m, "color");
+                        }
+                        if self.batch_sync_flags.curve {
+                            copy_key(m, "curve");
+                        }
+                        if self.batch_sync_flags.effects {
+                            copy_key(m, "effects");
+                            copy_key(m, "lens_blur");
+                        }
+                        if self.batch_sync_flags.mixer {
+                            copy_key(m, "mixer");
+                            copy_key(m, "bw_mix");
+                            copy_key(m, "point_colors");
+                        }
+                        if self.batch_sync_flags.grading {
+                            copy_key(m, "grading");
+                        }
+                        if self.batch_sync_flags.detail {
+                            copy_key(m, "detail");
+                        }
+                        if self.batch_sync_flags.vignette_grain {
+                            copy_key(m, "vignette");
+                            copy_key(m, "grain");
+                        }
+                        if self.batch_sync_flags.optics_geom {
+                            copy_key(m, "optics");
+                            copy_key(m, "geometry");
+                        }
+                        if self.batch_sync_flags.calibration {
+                            copy_key(m, "calibration");
+                        }
+                        if self.batch_sync_flags.crop {
+                            copy_key(m, "crop");
+                            copy_key(m, "orientation");
+                        }
+                        if self.batch_sync_flags.masks {
+                            copy_key(m, "masks");
+                            copy_key(m, "spots");
+                        }
+                    }
                     if self
                         .core
                         .catalog
-                        .set_develop_settings(p.id, &json, "Batch Sync")
+                        .set_develop_settings(pid, &merged, "Selective Sync")
                         .is_ok()
                     {
+                        self.invalidate_thumbnail(pid);
                         count += 1;
                     }
                 }
                 self.refresh_photos();
-                self.set_toast(format!("Synced develop recipe across {count} photos"));
+                self.set_toast(format!("Synced selected sections across {count} photos"));
             }
             Message::SaveDarkroomEdits => {
                 if let Some(id) = self.active_photo_id {
@@ -2791,6 +4327,7 @@ impl AppState {
                     {
                         Ok(()) => {
                             let _ = self.core.catalog.snapshot_now();
+                            self.invalidate_thumbnail(id);
                             self.refresh_photos();
                             self.set_toast("Saved non-destructive edits to op-log");
                         }
@@ -2800,6 +4337,9 @@ impl AppState {
             }
             Message::UndoCatalog => {
                 if let Ok(true) = self.core.catalog.undo() {
+                    if let Some(id) = self.active_photo_id {
+                        self.invalidate_thumbnail(id);
+                    }
                     self.refresh_photos();
                     if self.room == Room::Darkroom {
                         if let Some(id) = self.active_photo_id {
@@ -2814,6 +4354,9 @@ impl AppState {
             }
             Message::RedoCatalog => {
                 if let Ok(true) = self.core.catalog.redo() {
+                    if let Some(id) = self.active_photo_id {
+                        self.invalidate_thumbnail(id);
+                    }
                     self.refresh_photos();
                     if self.room == Room::Darkroom {
                         if let Some(id) = self.active_photo_id {
@@ -2826,8 +4369,14 @@ impl AppState {
                     self.set_toast("Redid op-log transaction");
                 }
             }
-            Message::ToggleShadowClip => self.show_shadow_clip = !self.show_shadow_clip,
-            Message::ToggleHighlightClip => self.show_highlight_clip = !self.show_highlight_clip,
+            Message::ToggleShadowClip => {
+                self.show_shadow_clip = !self.show_shadow_clip;
+                self.refresh_darkroom_display();
+            }
+            Message::ToggleHighlightClip => {
+                self.show_highlight_clip = !self.show_highlight_clip;
+                self.refresh_darkroom_display();
+            }
             Message::WriteXmpSidecar => {
                 if let Some(photo) = self.active_photo().cloned() {
                     let json = self.sliders.to_lightcraft_json();
@@ -2843,6 +4392,8 @@ impl AppState {
             Message::SetExportQuality(q) => self.export_quality = q.clamp(60, 100),
             Message::SetExportLongEdge(e) => self.export_long_edge = e,
             Message::SetExportColorSpace(cs) => self.export_color_space = cs,
+            Message::ToggleExportPreserveHdr => self.export_preserve_hdr = !self.export_preserve_hdr,
+            Message::ToggleExportWriteXmp => self.export_write_xmp = !self.export_write_xmp,
             Message::RunExportDialog => {
                 if let Some(photo) = self.active_photo().cloned() {
                     let stem = Path::new(&photo.filename)
@@ -2864,7 +4415,7 @@ impl AppState {
                             } else {
                                 None
                             },
-                            hdr_output: Some(self.sliders.hdr),
+                            hdr_output: Some(self.sliders.hdr && self.export_preserve_hdr),
                             color_space: Some(self.export_color_space.clone()),
                         };
                         let json = self.sliders.to_lightcraft_json();
@@ -2875,6 +4426,9 @@ impl AppState {
                             &out_path.to_string_lossy(),
                         ) {
                             Ok(()) => {
+                                if self.export_write_xmp {
+                                    let _ = self.core.develop.write_xmp_sidecar(&photo.path, &json);
+                                }
                                 self.modal = None;
                                 self.set_toast(format!(
                                     "Exported {} via LightCraft v0.22.0",
@@ -2949,8 +4503,14 @@ impl AppState {
                 self.frame_gamut_warning = !self.frame_gamut_warning;
                 self.rebuild_frame_preview();
             }
-            Message::SetFramePrintSize(sz) => self.frame_print_size = sz,
-            Message::ToggleFrameBleed => self.frame_include_bleed = !self.frame_include_bleed,
+            Message::SetFramePrintSize(sz) => {
+                self.frame_print_size = sz;
+                self.rebuild_frame_preview();
+            }
+            Message::ToggleFrameBleed => {
+                self.frame_include_bleed = !self.frame_include_bleed;
+                self.rebuild_frame_preview();
+            }
             Message::ToggleFrameExif => {
                 self.frame_recipe.show_exif = !self.frame_recipe.show_exif;
                 self.rebuild_frame_preview();
@@ -2959,19 +4519,34 @@ impl AppState {
                 self.frame_recipe.show_logo_mark = !self.frame_recipe.show_logo_mark;
                 self.rebuild_frame_preview();
             }
-            Message::ToggleFrameDate => self.frame_recipe.show_date = !self.frame_recipe.show_date,
-            Message::ToggleFrameCamera => {
-                self.frame_recipe.show_camera = !self.frame_recipe.show_camera
+            Message::ToggleFrameDate => {
+                self.frame_recipe.show_date = !self.frame_recipe.show_date;
+                self.rebuild_frame_preview();
             }
-            Message::ToggleFrameLens => self.frame_recipe.show_lens = !self.frame_recipe.show_lens,
+            Message::ToggleFrameCamera => {
+                self.frame_recipe.show_camera = !self.frame_recipe.show_camera;
+                self.rebuild_frame_preview();
+            }
+            Message::ToggleFrameLens => {
+                self.frame_recipe.show_lens = !self.frame_recipe.show_lens;
+                self.rebuild_frame_preview();
+            }
             Message::ToggleFrameExposure => {
-                self.frame_recipe.show_exposure = !self.frame_recipe.show_exposure
+                self.frame_recipe.show_exposure = !self.frame_recipe.show_exposure;
+                self.rebuild_frame_preview();
             }
             Message::ToggleFrameFilmStock => {
-                self.frame_recipe.show_film_stock = !self.frame_recipe.show_film_stock
+                self.frame_recipe.show_film_stock = !self.frame_recipe.show_film_stock;
+                self.rebuild_frame_preview();
             }
-            Message::FrameCaptionChanged(s) => self.frame_recipe.custom_caption = s,
-            Message::FrameWatermarkChanged(s) => self.frame_watermark_text = s,
+            Message::FrameCaptionChanged(s) => {
+                self.frame_recipe.custom_caption = s;
+                self.rebuild_frame_preview();
+            }
+            Message::FrameWatermarkChanged(s) => {
+                self.frame_watermark_text = s;
+                self.rebuild_frame_preview();
+            }
             Message::SaveFramePreset => {
                 let mut rec = self.frame_recipe.clone();
                 rec.id = format!("preset-{}", Utc::now().timestamp_millis());
@@ -2997,9 +4572,29 @@ impl AppState {
                     self.set_toast("Loaded saved frame preset");
                 }
             }
+            Message::DeleteFramePreset(id) => {
+                let before = self.core.domain.state().frame_recipes.len();
+                self.core
+                    .domain
+                    .state_mut()
+                    .frame_recipes
+                    .retain(|r| r.id != id);
+                if self.core.domain.state().frame_recipes.len() < before {
+                    let _ = self.core.domain.save();
+                    self.set_toast("Removed frame preset");
+                }
+            }
             Message::ExportFramedPrint(as_png) => {
                 if let Some(photo) = self.frame_photo().cloned() {
-                    self.ensure_thumbnail(photo.id, &photo.path, 2048);
+                    let (in_w, in_h) = self.frame_print_size.inches();
+                    let target_edge = if self.frame_print_size == PrintSizeId::Original {
+                        2048
+                    } else {
+                        ((in_w.max(in_h) * 240.0).round() as u32).clamp(1600, 4200)
+                    };
+                    self.ensure_thumbnail(photo.id, &photo.path, target_edge.min(2400));
+                    let exif_line = self.build_frame_exif_line(&photo);
+                    let wm = self.frame_watermark_text.clone();
                     let ext = if as_png { "png" } else { "jpg" };
                     let stem = Path::new(&photo.filename)
                         .file_stem()
@@ -3019,7 +4614,19 @@ impl AppState {
                                     false,
                                 );
                             }
-                            let buf = compose_framed_print(&work, &self.frame_recipe, 2048);
+                            let meta = FramePrintMeta {
+                                exif_line: &exif_line,
+                                watermark_text: &wm,
+                                film_badge: "",
+                                include_bleed: self.frame_include_bleed,
+                                crop_marks: self.frame_include_bleed,
+                            };
+                            let buf = compose_framed_print_with_meta(
+                                &work,
+                                &self.frame_recipe,
+                                target_edge,
+                                &meta,
+                            );
                             let res = if as_png {
                                 buf.save_png(&out)
                             } else {
@@ -3033,23 +4640,74 @@ impl AppState {
                     }
                 }
             }
+            Message::ExportFramedPrintTiff16 => {
+                if let Some(photo) = self.frame_photo().cloned() {
+                    let (in_w, in_h) = self.frame_print_size.inches();
+                    let target_edge = if self.frame_print_size == PrintSizeId::Original {
+                        2400
+                    } else {
+                        ((in_w.max(in_h) * 240.0).round() as u32).clamp(1600, 4200)
+                    };
+                    self.ensure_thumbnail(photo.id, &photo.path, target_edge.min(2400));
+                    let exif_line = self.build_frame_exif_line(&photo);
+                    let wm = self.frame_watermark_text.clone();
+                    let stem = Path::new(&photo.filename)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("framed");
+                    if let Some(out) = rfd::FileDialog::new()
+                        .set_title("Export 16-bit Archival Print TIFF")
+                        .set_file_name(&format!("{stem}-print-16bit.tiff"))
+                        .save_file()
+                    {
+                        if let Some(src) = self.rgba_cache.get(&photo.id) {
+                            let meta = FramePrintMeta {
+                                exif_line: &exif_line,
+                                watermark_text: &wm,
+                                film_badge: "",
+                                include_bleed: self.frame_include_bleed,
+                                crop_marks: self.frame_include_bleed,
+                            };
+                            let buf = compose_framed_print_with_meta(
+                                src,
+                                &self.frame_recipe,
+                                target_edge,
+                                &meta,
+                            );
+                            match buf.save_tiff16(&out) {
+                                Ok(()) => self.set_toast("Exported 16-bit Print TIFF master"),
+                                Err(e) => self.set_toast(format!("TIFF16 export error: {e}")),
+                            }
+                        }
+                    }
+                }
+            }
             Message::BatchFrameExport => {
                 if let Some(dir) = rfd::FileDialog::new()
                     .set_title("Select Output Folder for Batch Framed Prints")
                     .pick_folder()
                 {
                     let mut exported = 0usize;
-                    let list: Vec<(u64, String, String)> = self
-                        .photos
-                        .iter()
-                        .take(12)
-                        .map(|p| (p.id, p.path.clone(), p.filename.clone()))
-                        .collect();
-                    for (id, path, name) in list {
-                        self.ensure_thumbnail(id, &path, 1600);
-                        if let Some(src) = self.rgba_cache.get(&id) {
-                            let buf = compose_framed_print(src, &self.frame_recipe, 1600);
-                            let stem = Path::new(&name)
+                    let list: Vec<PhotoSummary> = self.photos.iter().take(24).cloned().collect();
+                    let wm = self.frame_watermark_text.clone();
+                    for p in list {
+                        self.ensure_thumbnail(p.id, &p.path, 1600);
+                        let exif_line = self.build_frame_exif_line(&p);
+                        if let Some(src) = self.rgba_cache.get(&p.id) {
+                            let meta = FramePrintMeta {
+                                exif_line: &exif_line,
+                                watermark_text: &wm,
+                                film_badge: "",
+                                include_bleed: self.frame_include_bleed,
+                                crop_marks: self.frame_include_bleed,
+                            };
+                            let buf = compose_framed_print_with_meta(
+                                src,
+                                &self.frame_recipe,
+                                1600,
+                                &meta,
+                            );
+                            let stem = Path::new(&p.filename)
                                 .file_stem()
                                 .and_then(|s| s.to_str())
                                 .unwrap_or("plate");
@@ -3068,7 +4726,6 @@ impl AppState {
             // ── Boards ───────────────────────────────────────────────────────
             Message::SelectBoardTemplate(tpl) => {
                 self.board_config.template = tpl;
-                // Auto-match darkroom obsidian sheet for Contact Sheet (matches Svelte 01:41)
                 if tpl == StoryboardTemplateId::ContactSheet4x3 {
                     self.board_config.paper_color = "#141518".to_string();
                     self.board_config.ink_color = "#E5B454".to_string();
@@ -3096,6 +4753,32 @@ impl AppState {
                 if idx < max {
                     self.board_active_slot = idx;
                     self.rebuild_board_preview();
+                }
+            }
+            Message::SelectBoardSlotAtNorm(nx, ny) => {
+                let aspect = match self.board_config.template {
+                    StoryboardTemplateId::DiptychH => 16.0 / 9.4,
+                    StoryboardTemplateId::DiptychV => 4.0 / 5.0,
+                    StoryboardTemplateId::TriptychClassic => 16.0 / 8.8,
+                    StoryboardTemplateId::TriptychHero => 16.0 / 9.2,
+                    StoryboardTemplateId::ZineSpread => 16.0 / 9.4,
+                    StoryboardTemplateId::Carousel4x5 => 12.0 / 5.0,
+                    StoryboardTemplateId::ContactSheet4x3 => 4.0 / 3.0,
+                };
+                let mut cfg = self.board_config.clone();
+                cfg.show_header = false;
+                cfg.margin_pct = cfg.margin_pct.clamp(0.4, 12.0);
+                cfg.gap_pct = cfg.gap_pct.max(1.2);
+                let w = 1000.0;
+                let h = w / aspect;
+                let px = nx.clamp(0.0, 1.0) * w;
+                let py = ny.clamp(0.0, 1.0) * h;
+                for slot in galleria_core::compute_board_slots(&cfg, w, h) {
+                    if px >= slot.x && px <= slot.x + slot.width && py >= slot.y && py <= slot.y + slot.height {
+                        self.board_active_slot = slot.index;
+                        self.rebuild_board_preview();
+                        break;
+                    }
                 }
             }
             Message::AssignPhotoToActiveSlot(photo_id) => {
@@ -3128,18 +4811,29 @@ impl AppState {
                 if let Some(tf) = self.board_transforms.get_mut(self.board_active_slot) {
                     tf.zoom = z.clamp(1.0, 2.5);
                     self.rebuild_board_preview();
+                    self.persist_board();
                 }
             }
             Message::SetBoardSlotPanX(x) => {
                 if let Some(tf) = self.board_transforms.get_mut(self.board_active_slot) {
                     tf.pan_x = x.clamp(-1.0, 1.0);
                     self.rebuild_board_preview();
+                    self.persist_board();
                 }
             }
             Message::SetBoardSlotPanY(y) => {
                 if let Some(tf) = self.board_transforms.get_mut(self.board_active_slot) {
                     tf.pan_y = y.clamp(-1.0, 1.0);
                     self.rebuild_board_preview();
+                    self.persist_board();
+                }
+            }
+            Message::BoardSlotPanDelta(dx, dy) => {
+                if let Some(tf) = self.board_transforms.get_mut(self.board_active_slot) {
+                    tf.pan_x = (tf.pan_x + dx).clamp(-1.0, 1.0);
+                    tf.pan_y = (tf.pan_y + dy).clamp(-1.0, 1.0);
+                    self.rebuild_board_preview();
+                    self.persist_board();
                 }
             }
             Message::BoardTitleChanged(t) => {
@@ -3169,14 +4863,17 @@ impl AppState {
             Message::SetBoardMargin(m) => {
                 self.board_config.margin_pct = m;
                 self.rebuild_board_preview();
+                self.persist_board();
             }
             Message::SetBoardGap(g) => {
                 self.board_config.gap_pct = g;
                 self.rebuild_board_preview();
+                self.persist_board();
             }
             Message::SetBoardCornerRadius(r) => {
                 self.board_config.corner_radius = r;
                 self.rebuild_board_preview();
+                self.persist_board();
             }
             Message::ShuffleBoardPhotos => {
                 if !self.photos.is_empty() {
@@ -3271,33 +4968,64 @@ impl AppState {
                     .set_file_name("galleria-monograph.html")
                     .save_file()
                 {
+                    let esc = |s: &str| -> String {
+                        s.replace('&', "&amp;")
+                            .replace('<', "&lt;")
+                            .replace('>', "&gt;")
+                            .replace('"', "&quot;")
+                    };
                     let mut items = String::new();
-                    for (i, p) in self.photos.iter().take(24).enumerate() {
+                    let list: Vec<PhotoSummary> = self.photos.iter().take(24).cloned().collect();
+                    for (i, p) in list.iter().enumerate() {
+                        self.ensure_thumbnail(p.id, &p.path, 960);
+                        let b64_img = self
+                            .rgba_cache
+                            .get(&p.id)
+                            .and_then(|buf| buf.to_jpeg_bytes(88).ok())
+                            .map(|bytes| {
+                                format!(
+                                    "<img src=\"data:image/jpeg;base64,{}\" alt=\"{}\" style=\"width:100%;height:auto;border-radius:6px;display:block;margin-bottom:20px\"/>",
+                                    BASE64_STD.encode(bytes),
+                                    esc(&p.filename)
+                                )
+                            })
+                            .unwrap_or_default();
                         let stem = Path::new(&p.filename)
                             .file_stem()
                             .and_then(|s| s.to_str())
                             .unwrap_or(&p.filename);
-                        items.push_str(&format!(
-                            "<article style='margin:48px 0;padding:32px;background:#fff;border-radius:12px;box-shadow:0 16px 40px rgba(0,0,0,.08)'>\
-                            <div style='font-family:monospace;font-size:11px;letter-spacing:.18em;color:#888'>PLATE {:02}</div>\
-                            <h2 style='font-family:Georgia,serif;margin:8px 0 6px'>{}</h2>\
-                            <p style='font-family:monospace;font-size:12px;color:#666'>{} · {} × {}</p></article>\n",
-                            i + 1,
-                            stem,
-                            p.folder_rel,
+                        let meta_line = format!(
+                            "{} · {} × {}{}",
+                            esc(&p.folder_rel),
                             p.width,
-                            p.height
+                            p.height,
+                            p.camera
+                                .as_deref()
+                                .map(|c| format!(" · {}", esc(c)))
+                                .unwrap_or_default()
+                        );
+                        items.push_str(&format!(
+                            "<article class='plate' id='plate-{}' style='margin:48px 0;padding:32px;background:#fff;border-radius:12px;box-shadow:0 16px 40px rgba(0,0,0,.08)'>\
+                            <div style='font-family:monospace;font-size:11px;letter-spacing:.18em;color:#888;margin-bottom:14px'>PLATE {:02}</div>\
+                            {b64_img}\
+                            <h2 style='font-family:Georgia,serif;margin:8px 0 6px'>{}</h2>\
+                            <p style='font-family:monospace;font-size:12px;color:#666'>{meta_line}</p></article>\n",
+                            i + 1,
+                            i + 1,
+                            esc(stem),
                         ));
                     }
                     let html = format!(
                         "<!doctype html><html><head><meta charset='utf-8'><title>Galleria Exhibition Monograph</title></head>\
                         <body style='max-width:860px;margin:64px auto;padding:0 24px;background:#f4f0e8;color:#1c1917'>\
                         <h1 style='font-family:Georgia,serif;font-size:40px;font-weight:400'>Galleria Exhibition Monograph</h1>\
-                        <p style='font-family:monospace;font-size:12px;color:#666'>{} Plates · Curated in Galleria Expressive</p>{items}</body></html>",
+                        <p style='font-family:monospace;font-size:12px;color:#666'>{} Plates · Curated in Galleria Expressive · Use ← / → keys</p>{items}\
+                        <script>let idx=0;const p=[...document.querySelectorAll('.plate')];addEventListener('keydown',e=>{{if(e.key==='ArrowRight')idx=Math.min(p.length-1,idx+1);else if(e.key==='ArrowLeft')idx=Math.max(0,idx-1);else return;p[idx]?.scrollIntoView({{behavior:'smooth',block:'center'}});}});</script>\
+                        </body></html>",
                         self.photos.len()
                     );
                     match std::fs::write(&out, html) {
-                        Ok(()) => self.set_toast("Exported Exhibition Monograph HTML"),
+                        Ok(()) => self.set_toast("Exported self-contained Exhibition Monograph HTML"),
                         Err(e) => self.set_toast(format!("Monograph export error: {e}")),
                     }
                 }
@@ -3332,11 +5060,20 @@ impl AppState {
         Task::none()
     }
 
-    fn handle_keyboard(&mut self, ev: iced::keyboard::Event) {
-        use iced::keyboard::{key::Named, Event, Key};
-        let Event::KeyPressed { key, modifiers, .. } = ev else {
+    fn handle_keyboard(&mut self, ev: iced::keyboard::Event, is_ignored: bool) {
+        let iced::keyboard::Event::KeyPressed { key, modifiers, .. } = ev else {
             return;
         };
+        self.handle_key_press(key, modifiers, is_ignored);
+    }
+
+    pub(crate) fn handle_key_press(
+        &mut self,
+        key: iced::keyboard::Key,
+        modifiers: iced::keyboard::Modifiers,
+        is_ignored: bool,
+    ) {
+        use iced::keyboard::{key::Named, Key};
 
         if modifiers.command() {
             if let Key::Character(ref c) = key {
@@ -3350,7 +5087,7 @@ impl AppState {
                         };
                         return;
                     }
-                    "z" => {
+                    "z" if is_ignored => {
                         if modifiers.shift() {
                             let _ = self.update(Message::RedoCatalog);
                         } else {
@@ -3367,18 +5104,24 @@ impl AppState {
             }
         }
 
-        match key {
-            Key::Named(Named::Escape) => {
-                if self.modal.is_some() {
-                    self.modal = None;
-                } else if self.detail_photo_id.is_some() {
-                    self.detail_photo_id = None;
-                } else if self.filter_popover_open {
-                    self.filter_popover_open = false;
-                } else if self.room == Room::Darkroom {
-                    self.room = Room::Photos;
-                }
+        if let Key::Named(Named::Escape) = key {
+            if self.modal.is_some() {
+                self.modal = None;
+            } else if self.detail_photo_id.is_some() {
+                self.detail_photo_id = None;
+            } else if self.filter_popover_open {
+                self.filter_popover_open = false;
+            } else if self.room == Room::Darkroom {
+                self.room = Room::Photos;
             }
+            return;
+        }
+
+        if !is_ignored {
+            return;
+        }
+
+        match key {
             Key::Named(Named::ArrowLeft) => {
                 if self.detail_photo_id.is_some() {
                     let _ = self.update(Message::StepDetail(-1));
@@ -3396,7 +5139,7 @@ impl AppState {
             Key::Named(Named::Space) if self.room == Room::Exhibit && self.modal.is_none() => {
                 self.auto_walk = !self.auto_walk;
             }
-            Key::Character(ref c) if self.modal.is_none() && self.search_text.is_empty() => {
+            Key::Character(ref c) if self.modal.is_none() => {
                 match c.as_str() {
                     "\\" if self.room == Room::Darkroom => {
                         let _ = self.update(Message::SetCompareMode(CompareMode::Original));

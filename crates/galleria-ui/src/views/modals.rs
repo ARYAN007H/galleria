@@ -38,6 +38,7 @@ pub fn view(app: &AppState) -> Option<Element<'_, Message>> {
         ActiveModal::Shortcuts => modal_shortcuts(t),
         ActiveModal::WelcomeTour => modal_welcome_tour(app, t),
         ActiveModal::RecipeQrCard => modal_recipe_qr_card(app, t),
+        ActiveModal::BatchSync => modal_batch_sync(app, t),
     };
 
     Some(
@@ -176,34 +177,39 @@ fn modal_settings(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
         );
     }
 
-    // 6 Accent Swatches
-    let mut acc_row = row![].spacing(6);
-    for &acc in &AccentChoice::ALL {
-        let active = app.accent == acc;
-        let sw = acc.color(t.is_dark);
-        acc_row = acc_row.push(
-            button(
-                column![
-                    container(Space::new().width(18).height(18)).style(move |_| container::Style {
-                        background: Some(Background::Color(sw)),
-                        border: Border {
-                            color: if active { Color::WHITE } else { Color::TRANSPARENT },
-                            width: if active { 2.0 } else { 0.0 },
-                            radius: Radius::from(999.0),
-                        },
-                        ..Default::default()
-                    }),
-                    text(acc.label()).font(FONT_UI_MEDIUM).size(10),
-                ]
-                .spacing(4)
-                .align_x(Alignment::Center),
-            )
-            .width(Length::Fill)
-            .padding(Padding::from([7, 4]))
-            .style(move |_, s| card_select_btn(t, active, 10.0, s))
-            .on_press(Message::SetAccent(acc)),
-        );
-    }
+    // 10 Accent Swatches (2 symmetrical rows of 5)
+    let build_acc_row = |slice: &[AccentChoice]| {
+        let mut r = row![].spacing(6);
+        for &acc in slice {
+            let active = app.accent == acc;
+            let sw = acc.color(t.is_dark);
+            r = r.push(
+                button(
+                    column![
+                        container(Space::new().width(18).height(18)).style(move |_| container::Style {
+                            background: Some(Background::Color(sw)),
+                            border: Border {
+                                color: if active { Color::WHITE } else { Color::TRANSPARENT },
+                                width: if active { 2.0 } else { 0.0 },
+                                radius: Radius::from(999.0),
+                            },
+                            ..Default::default()
+                        }),
+                        text(acc.label()).font(FONT_UI_MEDIUM).size(10),
+                    ]
+                    .spacing(4)
+                    .align_x(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding(Padding::from([7, 4]))
+                .style(move |_, s| card_select_btn(t, active, 10.0, s))
+                .on_press(Message::SetAccent(acc)),
+            );
+        }
+        r
+    };
+    let acc_row1 = build_acc_row(&AccentChoice::ALL[0..5]);
+    let acc_row2 = build_acc_row(&AccentChoice::ALL[5..10]);
 
     // Dynamic Photo Accent & Frameless Window Controls
     let dyn_toggle = button(
@@ -251,13 +257,20 @@ fn modal_settings(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
         .style(move |_| surface_box(t, 10.0));
 
     // Zero-Cloud LAN Sync with Live Scannable QR Code + Pairing PIN
-    let qr_payload = format!(
-        "galleria://sync?pin={}&port=38472&engine={}",
-        app.lan_sync_pin, ENGINE_VERSION
-    );
+    let qr_payload = app.lan_pairing_uri();
+    let lan_host = app
+        .lan_server
+        .as_ref()
+        .and_then(|s| s.host.clone())
+        .unwrap_or_else(|| "auto-detect".to_string());
+    let lan_peer = app
+        .lan_server
+        .as_ref()
+        .and_then(|s| s.connected_peer())
+        .unwrap_or_else(|| "Waiting for peer…".to_string());
     let lan_card = container(
         row![
-            container(qr_code_canvas(&qr_payload, 106.0))
+            container(qr_code_canvas(&qr_payload, 114.0))
                 .padding(6)
                 .style(|_| container::Style {
                     background: Some(Background::Color(Color::WHITE)),
@@ -295,22 +308,39 @@ fn modal_settings(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
                         .font(FONT_MONO)
                         .size(18)
                         .color(t.accent),
+                    Space::new().width(Length::Fill),
+                    text(format!(":{port} · {lan_host}", port = app.lan_sync_port))
+                        .font(FONT_MONO)
+                        .size(9)
+                        .color(t.text_muted),
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center),
+                text(format!("Peer: {lan_peer}"))
+                    .font(FONT_MONO)
+                    .size(9)
+                    .color(if app.lan_server.as_ref().and_then(|s| s.connected_peer()).is_some() {
+                        t.success
+                    } else {
+                        t.text_muted
+                    }),
                 row![
-                    button(text("Export Bundle").font(FONT_UI_MEDIUM).size(11))
-                        .padding(Padding::from([5, 10]))
+                    button(text("Copy Pairing URI").font(FONT_UI_MEDIUM).size(10))
+                        .padding(Padding::from([5, 9]))
+                        .style(move |_, s| pill_btn(t, s))
+                        .on_press(Message::CopyLanPairingUri),
+                    button(text("Export Bundle").font(FONT_UI_MEDIUM).size(10))
+                        .padding(Padding::from([5, 9]))
                         .style(move |_, s| pill_btn(t, s))
                         .on_press(Message::ExportLanSyncBundle),
-                    button(text("Import Bundle").font(FONT_UI_MEDIUM).size(11))
-                        .padding(Padding::from([5, 10]))
+                    button(text("Import Bundle").font(FONT_UI_MEDIUM).size(10))
+                        .padding(Padding::from([5, 9]))
                         .style(move |_, s| accent_subtle_pill_btn(t, s))
                         .on_press(Message::ImportLanSyncBundle),
                 ]
                 .spacing(6),
             ]
-            .spacing(6)
+            .spacing(5)
             .width(Length::Fill),
         ]
         .spacing(14)
@@ -319,8 +349,20 @@ fn modal_settings(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
     .padding(12)
     .style(move |_| surface_box(t, 14.0));
 
-    // LightCraft Engine Status + Multi-Segment Storage & Cache Quota Bar
+    // LightCraft Engine Status + Real Measured Disk Storage & Cache Quota Bar
     let stats = app.core.catalog.stats();
+    let (lib_b, cache_b) = app.measure_storage_bytes();
+    let lib_kb = (lib_b / 1024).max(1);
+    let cache_kb = (cache_b / 1024).max(1);
+    let total_kb = lib_kb + cache_kb;
+    let free_kb = (total_kb / 2).max(2048);
+    let sum_kb = total_kb + free_kb;
+    let lib_p = (((lib_kb * 100) / sum_kb) as u16).max(2);
+    let cache_p = (((cache_kb * 100) / sum_kb) as u16).max(2);
+    let free_p = 100u16.saturating_sub(lib_p + cache_p).max(2);
+    let lib_mb = lib_b as f64 / (1024.0 * 1024.0);
+    let cache_mb = cache_b as f64 / (1024.0 * 1024.0);
+
     let storage_card = container(
         column![
             row![
@@ -334,22 +376,22 @@ fn modal_settings(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
                     .size(10)
                     .color(t.success),
             ],
-            // 3-segment visual storage bar (Catalog Op-Log / Preview Cache / Free)
+            // 3-segment measured disk usage bar (Library+OpLog / Preview Cache / Headroom)
             container(
                 row![
-                    container(Space::new().width(Length::FillPortion(22)).height(8)).style(move |_| {
+                    container(Space::new().width(Length::FillPortion(lib_p)).height(8)).style(move |_| {
                         container::Style {
                             background: Some(Background::Color(t.accent)),
                             ..Default::default()
                         }
                     }),
-                    container(Space::new().width(Length::FillPortion(18)).height(8)).style(move |_| {
+                    container(Space::new().width(Length::FillPortion(cache_p)).height(8)).style(move |_| {
                         container::Style {
                             background: Some(Background::Color(t.warning)),
                             ..Default::default()
                         }
                     }),
-                    container(Space::new().width(Length::FillPortion(60)).height(8)).style(move |_| {
+                    container(Space::new().width(Length::FillPortion(free_p)).height(8)).style(move |_| {
                         container::Style {
                             background: Some(Background::Color(t.bg_surface_hover)),
                             ..Default::default()
@@ -368,7 +410,13 @@ fn modal_settings(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
                 ..Default::default()
             }),
             row![
-                text(format!("{} photos · {} albums · {} cached thumbs", stats.active_photos, stats.album_count, app.thumb_handles.len()))
+                text(format!(
+                    "{} photos · Lib {:.2} MiB · Cache {:.2} MiB ({} thumbs)",
+                    stats.active_photos,
+                    lib_mb,
+                    cache_mb,
+                    app.thumb_handles.len()
+                ))
                     .font(FONT_MONO)
                     .size(10)
                     .color(t.text_secondary),
@@ -403,39 +451,92 @@ fn modal_settings(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
     .spacing(8)
     .align_y(Alignment::Center);
 
+    let mut settings_tabs = row![].spacing(4);
+    for (idx, lbl) in [
+        "Appearance & Sync",
+        "Workspace & Library",
+        "LAN Diagnostics",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let active = app.settings_tab == idx;
+        settings_tabs = settings_tabs.push(
+            button(text(lbl).font(FONT_UI_MEDIUM).size(11))
+                .width(Length::Fill)
+                .padding(Padding::from([6, 8]))
+                .style(move |_, s| tab_btn(t, active, s))
+                .on_press(Message::SetSettingsTab(idx)),
+        );
+    }
+    let settings_tab_bar = container(settings_tabs)
+        .padding(3)
+        .style(move |_| surface_box(t, 10.0));
+
+    let scroll_col = match app.settings_tab {
+        1 => column![
+            text("FRAMELESS WINDOW CONTROLS").font(FONT_MONO).size(10).color(t.text_muted),
+            wc_shell,
+            dyn_toggle,
+            storage_card,
+            footer_actions,
+        ],
+        2 => column![
+            lan_card,
+            container(
+                column![
+                    text("PAIRING URI (RFC-1918 & ANDROID CLIENT)").font(FONT_MONO).size(10).color(t.text_muted),
+                    text(qr_payload).font(FONT_MONO).size(10).color(t.text_secondary),
+                    text(format!("UDP Discovery Port: 47832 (GALLERIA_DISCOVER_V1) · TCP Port: {}", app.lan_sync_port))
+                        .font(FONT_MONO)
+                        .size(10)
+                        .color(t.text_muted),
+                ]
+                .spacing(6),
+            )
+            .width(Length::Fill)
+            .padding(12)
+            .style(move |_| surface_box(t, 12.0)),
+            footer_actions,
+        ],
+        _ => column![
+            text("THEME MODE").font(FONT_MONO).size(10).color(t.text_muted),
+            theme_cards,
+            text("TONAL SURFACE PALETTE").font(FONT_MONO).size(10).color(t.text_muted),
+            pal_row1,
+            pal_row2,
+            text("ACCENT COLOR").font(FONT_MONO).size(10).color(t.text_muted),
+            acc_row1,
+            acc_row2,
+            dyn_toggle,
+            text("FRAMELESS WINDOW CONTROLS").font(FONT_MONO).size(10).color(t.text_muted),
+            wc_shell,
+            lan_card,
+            storage_card,
+            footer_actions,
+        ],
+    };
+
     let body = column![
         modal_header(
             t,
             "Appearance & Library",
             "Material 3 Expressive surfaces, Zero-Cloud LAN Sync, and LightCraft engine",
         ),
+        settings_tab_bar,
         scrollable(
-            column![
-                text("THEME MODE").font(FONT_MONO).size(10).color(t.text_muted),
-                theme_cards,
-                text("TONAL SURFACE PALETTE").font(FONT_MONO).size(10).color(t.text_muted),
-                pal_row1,
-                pal_row2,
-                text("ACCENT COLOR").font(FONT_MONO).size(10).color(t.text_muted),
-                acc_row,
-                dyn_toggle,
-                text("FRAMELESS WINDOW CONTROLS").font(FONT_MONO).size(10).color(t.text_muted),
-                wc_shell,
-                lan_card,
-                storage_card,
-                footer_actions,
-            ]
-            .spacing(10)
-            .padding(Padding {
-                top: 2.0,
-                right: 6.0,
-                bottom: 4.0,
-                left: 0.0,
-            }),
+            scroll_col
+                .spacing(10)
+                .padding(Padding {
+                    top: 2.0,
+                    right: 6.0,
+                    bottom: 4.0,
+                    left: 0.0,
+                }),
         )
-        .height(Length::Fixed(540.0)),
+        .height(Length::Fixed(510.0)),
     ]
-    .spacing(12);
+    .spacing(10);
 
     container(body)
         .width(Length::Fixed(620.0))
@@ -482,20 +583,28 @@ fn modal_welcome_tour(app: &AppState, t: PaletteTokens) -> Element<'_, Message> 
     for i in 0..5 {
         let active = i == step;
         dots = dots.push(
-            container(Space::new().width(if active { 22 } else { 7 }).height(7)).style(move |_| {
-                container::Style {
-                    background: Some(Background::Color(if active {
-                        t.accent
-                    } else {
-                        t.border_strong
-                    })),
-                    border: Border {
-                        radius: Radius::from(999.0),
+            button(
+                container(Space::new().width(if active { 22 } else { 7 }).height(7)).style(
+                    move |_| container::Style {
+                        background: Some(Background::Color(if active {
+                            t.accent
+                        } else {
+                            t.border_strong
+                        })),
+                        border: Border {
+                            radius: Radius::from(999.0),
+                            ..Default::default()
+                        },
                         ..Default::default()
                     },
-                    ..Default::default()
-                }
-            }),
+                ),
+            )
+            .padding(0)
+            .style(|_, _| button::Style {
+                background: None,
+                ..Default::default()
+            })
+            .on_press(Message::TourSetStep(i)),
         );
     }
 
@@ -554,23 +663,32 @@ fn modal_welcome_tour(app: &AppState, t: PaletteTokens) -> Element<'_, Message> 
 
 fn modal_recipe_qr_card(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
     let s = &app.sliders;
-    let name = s
-        .active_recipe_id
-        .as_deref()
-        .and_then(|id| app.film_recipes.iter().find(|r| r.id == id))
-        .map(|r| format!("{} ({})", r.name, r.stock_code))
-        .unwrap_or_else(|| "Custom LightCraft Recipe".to_string());
+    let display_title = if !app.recipe_card_title.trim().is_empty() {
+        app.recipe_card_title.clone()
+    } else {
+        s.active_recipe_id
+            .as_deref()
+            .and_then(|id| app.film_recipes.iter().find(|r| r.id == id))
+            .map(|r| format!("{} ({})", r.name, r.stock_code))
+            .unwrap_or_else(|| "Custom LightCraft Recipe".to_string())
+    };
 
-    let payload = format!(
-        "galleria://recipe?exp={:.2}&con={:.0}&hi={:.0}&sh={:.0}&tmp={:.0}&vib={:.0}&grn={:.0}",
-        s.exposure, s.contrast, s.highlights, s.shadows, s.temp, s.vibrance, s.grain_amount
-    );
+    let payload = serde_json::to_string(&serde_json::json!({
+        "t": display_title,
+        "exp": (s.exposure * 100.0).round() / 100.0,
+        "con": s.contrast,
+        "temp": s.temp,
+        "sat": s.saturation,
+        "vib": s.vibrance,
+        "lut": app.darkroom_lut.core_id(),
+    }))
+    .unwrap_or_else(|_| "galleria://recipe".to_string());
 
     container(
         column![
             modal_header(t, "Film Recipe QR Card", "Scan from Galleria Mobile to import this exact develop grade"),
             row![
-                container(qr_code_canvas(&payload, 156.0))
+                container(qr_code_canvas(&payload, 162.0))
                     .padding(10)
                     .style(|_| container::Style {
                         background: Some(Background::Color(Color::WHITE)),
@@ -581,10 +699,12 @@ fn modal_recipe_qr_card(app: &AppState, t: PaletteTokens) -> Element<'_, Message
                         ..Default::default()
                     }),
                 column![
-                    text(name)
-                        .font(FONT_DISPLAY_SEMIBOLD)
-                        .size(18)
-                        .color(t.text_primary),
+                    text("RECIPE CARD TITLE").font(FONT_MONO).size(9).color(t.text_muted),
+                    text_input("Custom LightCraft Recipe", &app.recipe_card_title)
+                        .on_input(Message::SetRecipeTitle)
+                        .size(13)
+                        .padding(Padding::from([7, 10]))
+                        .style(move |_, st| pill_input(t, st)),
                     text(format!("Temp {:.0}K · Tint {:+.0}", s.temp, s.tint))
                         .font(FONT_MONO)
                         .size(11)
@@ -603,22 +723,123 @@ fn modal_recipe_qr_card(app: &AppState, t: PaletteTokens) -> Element<'_, Message
                     .font(FONT_MONO)
                     .size(11)
                     .color(t.text_secondary),
-                    Space::new().height(8),
-                    button(text("Copy Recipe JSON").font(FONT_UI_MEDIUM).size(11))
-                        .padding(Padding::from([7, 14]))
-                        .style(move |_, st| accent_subtle_pill_btn(t, st))
-                        .on_press(Message::CopyEdits),
+                    Space::new().height(6),
+                    row![
+                        button(text("Copy Recipe JSON").font(FONT_UI_MEDIUM).size(11))
+                            .padding(Padding::from([7, 12]))
+                            .style(move |_, st| accent_subtle_pill_btn(t, st))
+                            .on_press(Message::CopyRecipeJson),
+                        button(text("Save QR PNG").font(FONT_UI_MEDIUM).size(11))
+                            .padding(Padding::from([7, 12]))
+                            .style(move |_, st| primary_pill_btn(t, st))
+                            .on_press(Message::ExportRecipeQrPng),
+                    ]
+                    .spacing(6),
                 ]
-                .spacing(6),
+                .spacing(6)
+                .width(Length::Fill),
             ]
             .spacing(18)
             .align_y(Alignment::Center),
         ]
         .spacing(16),
     )
-    .width(Length::Fixed(520.0))
+    .width(Length::Fixed(540.0))
     .padding(22)
     .style(move |_| panel_card(t, 22.0))
+    .into()
+}
+
+fn modal_batch_sync(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
+    let f = &app.batch_sync_flags;
+    let items: [(u8, &str, bool); 12] = [
+        (0, "White Balance", f.wb),
+        (1, "Basic Tone", f.tone),
+        (2, "Tone Curve", f.curve),
+        (3, "Clarity / Dehaze", f.effects),
+        (4, "HSL & B&W Mix", f.mixer),
+        (5, "Color Grading", f.grading),
+        (6, "Sharpen / Noise", f.detail),
+        (7, "Vignette & Grain", f.vignette_grain),
+        (8, "Optics & Geometry", f.optics_geom),
+        (9, "Calibration & LUT", f.calibration),
+        (10, "Crop & Rotate", f.crop),
+        (11, "Local Masks & Heal", f.masks),
+    ];
+
+    let mut grid = column![].spacing(6);
+    for chunk in items.chunks(3) {
+        let mut r = row![].spacing(6);
+        for &(bit, lbl, on) in chunk {
+            r = r.push(
+                button(
+                    row![
+                        container(
+                            text(if on { "✓" } else { "" })
+                                .font(FONT_MONO)
+                                .size(10)
+                                .color(t.on_accent),
+                        )
+                        .width(Length::Fixed(16.0))
+                        .height(Length::Fixed(16.0))
+                        .align_x(Alignment::Center)
+                        .align_y(Alignment::Center)
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(if on {
+                                t.accent
+                            } else {
+                                Color::TRANSPARENT
+                            })),
+                            border: Border {
+                                color: if on { t.accent } else { t.border_strong },
+                                width: 1.5,
+                                radius: Radius::from(4.0),
+                            },
+                            ..Default::default()
+                        }),
+                        text(lbl).font(FONT_UI_MEDIUM).size(11).color(t.text_primary),
+                    ]
+                    .spacing(7)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding(Padding::from([8, 10]))
+                .style(move |_, s| card_select_btn(t, on, 10.0, s))
+                .on_press(Message::ToggleBatchSyncFlag(bit)),
+            );
+        }
+        grid = grid.push(r);
+    }
+
+    let target_desc = if app.selected_photo_ids.is_empty() {
+        format!("Apply checked groups to all {} photos in view", app.photos.len())
+    } else {
+        format!("Apply checked groups to {} selected photos", app.selected_photo_ids.len())
+    };
+
+    container(
+        column![
+            modal_header(t, "Sync Develop Adjustments", "Select which LightCraft sections to propagate"),
+            text(target_desc).font(FONT_MONO).size(10).color(t.accent),
+            grid,
+            row![
+                Space::new().width(Length::Fill),
+                button(text("Cancel").font(FONT_UI_MEDIUM).size(12))
+                    .padding(Padding::from([8, 14]))
+                    .style(move |_, s| pill_btn(t, s))
+                    .on_press(Message::OpenModal(None)),
+                button(text("Sync Selected").font(FONT_UI_SEMIBOLD).size(12))
+                    .padding(Padding::from([8, 18]))
+                    .style(move |_, s| primary_pill_btn(t, s))
+                    .on_press(Message::ApplyBatchSync),
+            ]
+            .spacing(8),
+        ]
+        .spacing(12),
+    )
+    .width(Length::Fixed(560.0))
+    .padding(22)
+    .style(move |_| panel_card(t, 20.0))
     .into()
 }
 
@@ -632,6 +853,13 @@ fn modal_command_palette(app: &AppState, t: PaletteTokens) -> Element<'_, Messag
         ("Switch to Frame Atelier", "Room · Archival Mats & Print Lab", Message::SwitchRoom(Room::Frame)),
         ("Switch to Boards", "Room · Editorial Storyboards", Message::SwitchRoom(Room::Boards)),
         ("Switch to Exhibit Wall", "Room · Museum Presentation", Message::SwitchRoom(Room::Exhibit)),
+        ("Save Darkroom Adjustments", "Darkroom · Ctrl+S", Message::SaveDarkroomEdits),
+        ("Sync Develop Across Photos…", "Darkroom · Batch Sync", Message::OpenBatchSyncModal),
+        ("Open Recipe QR Share Card", "Darkroom · Mobile Sync", Message::OpenRecipeQrCard),
+        ("Load Custom .cube 3D LUT…", "Darkroom · Color Grade", Message::LoadCustomCubeLutDialog),
+        ("Export Framed 16-Bit TIFF Print…", "Frame · Archival 16-bit", Message::ExportFramedPrintTiff16),
+        ("Export Master Photograph…", "Export · JPEG/PNG/TIFF/AVIF", Message::OpenModal(Some(ActiveModal::Export))),
+        ("Manage Library, Albums & Cache", "Library · Op-Log", Message::OpenModal(Some(ActiveModal::LibraryManager))),
         ("Import Photograph Folder…", "Library · Op-Log", Message::ImportFolderDialog),
         ("Migrate Legacy SQLite Library…", "Library · Read-Only Import", Message::MigrateSqliteDialog),
         ("Toggle Light / Dark Theme", "Appearance", Message::ToggleThemeMode),
@@ -643,7 +871,10 @@ fn modal_command_palette(app: &AppState, t: PaletteTokens) -> Element<'_, Messag
 
     let mut list = column![].spacing(6);
     for (label, hint, msg) in commands {
-        if !q.is_empty() && !label.to_ascii_lowercase().contains(&q) {
+        if !q.is_empty()
+            && !label.to_ascii_lowercase().contains(&q)
+            && !hint.to_ascii_lowercase().contains(&q)
+        {
             continue;
         }
         list = list.push(
@@ -688,6 +919,26 @@ fn modal_command_palette(app: &AppState, t: PaletteTokens) -> Element<'_, Messag
 fn modal_library_manager(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
     let stats = app.core.catalog.stats();
     let roots = &app.core.domain.state().library_roots;
+    let albums = app.core.catalog.albums();
+    let (lib_b, cache_b) = app.measure_storage_bytes();
+
+    let mut lib_tabs = row![].spacing(4);
+    for (idx, lbl) in ["Folders & Import", "Albums", "Cache & Migration"]
+        .into_iter()
+        .enumerate()
+    {
+        let active = app.library_tab == idx;
+        lib_tabs = lib_tabs.push(
+            button(text(lbl).font(FONT_UI_MEDIUM).size(11))
+                .width(Length::Fill)
+                .padding(Padding::from([6, 8]))
+                .style(move |_, s| tab_btn(t, active, s))
+                .on_press(Message::SetLibraryTab(idx)),
+        );
+    }
+    let lib_tab_bar = container(lib_tabs)
+        .padding(3)
+        .style(move |_| surface_box(t, 10.0));
 
     let mut root_col = column![].spacing(6);
     for r in roots {
@@ -704,19 +955,99 @@ fn modal_library_manager(app: &AppState, t: PaletteTokens) -> Element<'_, Messag
         root_col = root_col.push(text("No folders watched yet.").size(12).color(t.text_muted));
     }
 
-    container(
-        column![
-            modal_header(
-                t,
-                "Library & Op-Log Catalog",
-                "Zero-lock append-only catalog with instant undo and disposable preview cache",
-            ),
+    let mut album_col = column![].spacing(6);
+    for al in &albums {
+        let active = app.selected_album_id == Some(al.id);
+        album_col = album_col.push(
+            button(
+                row![
+                    text(al.name.clone()).font(FONT_UI_MEDIUM).size(12).color(t.text_primary),
+                    Space::new().width(Length::Fill),
+                    text(format!("{} plates", al.photo_count))
+                        .font(FONT_MONO)
+                        .size(10)
+                        .color(t.text_muted),
+                ]
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding(Padding::from([8, 12]))
+            .style(move |_, s| card_select_btn(t, active, 10.0, s))
+            .on_press(Message::SelectAlbum(Some(al.id))),
+        );
+    }
+    if albums.is_empty() {
+        album_col = album_col.push(text("No albums created yet.").size(12).color(t.text_muted));
+    }
+
+    let tab_body: Element<'_, Message> = match app.library_tab {
+        1 => column![
+            text("ALBUMS (CLICK TO FILTER GALLERY)").font(FONT_MONO).size(10).color(t.text_muted),
+            scrollable(album_col).height(Length::Fixed(150.0)),
             row![
-                stat_pill(t, "PHOTOS", format!("{}", stats.active_photos)),
-                stat_pill(t, "ALBUMS", format!("{}", stats.album_count)),
-                stat_pill(t, "CACHED", format!("{}", app.thumb_handles.len())),
+                text_input("Album title…", &app.new_album_name)
+                    .on_input(Message::CreateAlbumInputChanged)
+                    .on_submit(Message::CreateAlbumSubmit)
+                    .size(12)
+                    .padding(Padding::from([8, 12]))
+                    .style(move |_, s| pill_input(t, s)),
+                button(text("Create").font(FONT_UI_MEDIUM).size(12))
+                    .padding(Padding::from([8, 16]))
+                    .style(move |_, s| primary_pill_btn(t, s))
+                    .on_press(Message::CreateAlbumSubmit),
             ]
-            .spacing(10),
+            .spacing(8),
+        ]
+        .spacing(10)
+        .into(),
+        2 => column![
+            container(
+                column![
+                    row![
+                        text("Library & Op-Log Dir").font(FONT_UI_MEDIUM).size(11).color(t.text_secondary),
+                        Space::new().width(Length::Fill),
+                        text(format!("{:.2} MiB", lib_b as f64 / 1_048_576.0)).font(FONT_MONO).size(11).color(t.text_primary),
+                    ],
+                    row![
+                        text("Disposable Preview Cache").font(FONT_UI_MEDIUM).size(11).color(t.text_secondary),
+                        Space::new().width(Length::Fill),
+                        text(format!("{:.2} MiB ({} handles)", cache_b as f64 / 1_048_576.0, app.thumb_handles.len()))
+                            .font(FONT_MONO)
+                            .size(11)
+                            .color(t.text_primary),
+                    ],
+                ]
+                .spacing(6),
+            )
+            .width(Length::Fill)
+            .padding(12)
+            .style(move |_| surface_box(t, 12.0)),
+            row![
+                button(text("Clear Preview Cache").font(FONT_UI_MEDIUM).size(12))
+                    .padding(Padding::from([9, 14]))
+                    .style(move |_, s| pill_btn(t, s))
+                    .on_press(Message::ClearPreviewCache),
+                button(text("Migrate Legacy SQLite…").font(FONT_UI_MEDIUM).size(12))
+                    .padding(Padding::from([9, 14]))
+                    .style(move |_, s| accent_subtle_pill_btn(t, s))
+                    .on_press(Message::MigrateSqliteDialog),
+            ]
+            .spacing(8),
+            row![
+                button(text("Export LAN Sync Bundle…").font(FONT_UI_MEDIUM).size(12))
+                    .padding(Padding::from([8, 14]))
+                    .style(move |_, s| pill_btn(t, s))
+                    .on_press(Message::ExportLanSyncBundle),
+                button(text("Import LAN Sync Bundle…").font(FONT_UI_MEDIUM).size(12))
+                    .padding(Padding::from([8, 14]))
+                    .style(move |_, s| pill_btn(t, s))
+                    .on_press(Message::ImportLanSyncBundle),
+            ]
+            .spacing(8),
+        ]
+        .spacing(12)
+        .into(),
+        _ => column![
             row![
                 button(text("Import Folder…").font(FONT_UI_SEMIBOLD).size(12))
                     .padding(Padding::from([9, 16]))
@@ -755,9 +1086,29 @@ fn modal_library_manager(app: &AppState, t: PaletteTokens) -> Element<'_, Messag
             ]
             .spacing(8),
         ]
+        .spacing(10)
+        .into(),
+    };
+
+    container(
+        column![
+            modal_header(
+                t,
+                "Library & Op-Log Catalog",
+                "Zero-lock append-only catalog with instant undo and disposable preview cache",
+            ),
+            row![
+                stat_pill(t, "PHOTOS", format!("{}", stats.active_photos)),
+                stat_pill(t, "ALBUMS", format!("{}", stats.album_count)),
+                stat_pill(t, "CACHED", format!("{}", app.thumb_handles.len())),
+            ]
+            .spacing(10),
+            lib_tab_bar,
+            tab_body,
+        ]
         .spacing(12),
     )
-    .width(Length::Fixed(580.0))
+    .width(Length::Fixed(600.0))
     .padding(22)
     .style(move |_| panel_card(t, 20.0))
     .into()
@@ -840,6 +1191,39 @@ fn modal_export(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
             .spacing(10)
             .align_y(Alignment::Center),
             row![
+                button(
+                    row![
+                        text("Preserve HDR").font(FONT_UI_MEDIUM).size(11).color(t.text_primary),
+                        Space::new().width(Length::Fill),
+                        text(if app.export_preserve_hdr { "ON" } else { "OFF" })
+                            .font(FONT_MONO)
+                            .size(10)
+                            .color(if app.export_preserve_hdr { t.accent } else { t.text_muted }),
+                    ]
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding(Padding::from([8, 10]))
+                .style(move |_, s| card_select_btn(t, app.export_preserve_hdr, 10.0, s))
+                .on_press(Message::ToggleExportPreserveHdr),
+                button(
+                    row![
+                        text("Write .XMP Sidecar").font(FONT_UI_MEDIUM).size(11).color(t.text_primary),
+                        Space::new().width(Length::Fill),
+                        text(if app.export_write_xmp { "ON" } else { "OFF" })
+                            .font(FONT_MONO)
+                            .size(10)
+                            .color(if app.export_write_xmp { t.accent } else { t.text_muted }),
+                    ]
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding(Padding::from([8, 10]))
+                .style(move |_, s| card_select_btn(t, app.export_write_xmp, 10.0, s))
+                .on_press(Message::ToggleExportWriteXmp),
+            ]
+            .spacing(8),
+            row![
                 Space::new().width(Length::Fill),
                 button(text("Cancel").font(FONT_UI_MEDIUM).size(12))
                     .padding(Padding::from([9, 16]))
@@ -867,12 +1251,30 @@ fn modal_chronicle_atlas(app: &AppState, t: PaletteTokens) -> Element<'_, Messag
     let gear = app.gear_analytics();
     let clusters = app.geo_clusters();
 
+    let mut tabs = row![].spacing(4);
+    for (idx, lbl) in ["Timeline", "Cameras & Lenses", "Geo Atlas"]
+        .into_iter()
+        .enumerate()
+    {
+        let active = app.chronicle_tab == idx;
+        tabs = tabs.push(
+            button(text(lbl).font(FONT_UI_MEDIUM).size(11))
+                .width(Length::Fill)
+                .padding(Padding::from([6, 8]))
+                .style(move |_, s| tab_btn(t, active, s))
+                .on_press(Message::SetChronicleTab(idx)),
+        );
+    }
+    let tab_bar = container(tabs)
+        .padding(3)
+        .style(move |_| surface_box(t, 10.0));
+
     let mut ch_col = column![text("CHRONICLE TIMELINE")
         .font(FONT_MONO)
         .size(10)
         .color(t.text_muted)]
     .spacing(6);
-    for b in buckets.iter().take(6) {
+    for b in buckets.iter().take(12) {
         ch_col = ch_col.push(
             row![
                 text(b.month_key.clone()).font(FONT_UI_MEDIUM).size(12).color(t.text_primary),
@@ -885,22 +1287,65 @@ fn modal_chronicle_atlas(app: &AppState, t: PaletteTokens) -> Element<'_, Messag
             .align_y(Alignment::Center),
         );
     }
+    if buckets.is_empty() {
+        ch_col = ch_col.push(text("No dated photographs yet.").size(11).color(t.text_muted));
+    }
 
     let mut gear_col = column![text("CAMERAS & LENSES")
         .font(FONT_MONO)
         .size(10)
         .color(t.text_muted)]
     .spacing(6);
-    for (name, count) in gear.cameras.iter().take(4) {
+    for (name, count) in gear.cameras.iter().take(6) {
         gear_col = gear_col.push(row![
             text(name.clone()).font(FONT_UI_MEDIUM).size(12).color(t.text_primary),
             Space::new().width(Length::Fill),
-            text(format!("{count}")).font(FONT_MONO).size(11).color(t.text_muted),
+            text(format!("{count} · body")).font(FONT_MONO).size(11).color(t.accent),
         ]);
     }
-    if gear.cameras.is_empty() {
+    for (name, count) in gear.lenses.iter().take(6) {
+        gear_col = gear_col.push(row![
+            text(name.clone()).font(FONT_UI_MEDIUM).size(11).color(t.text_secondary),
+            Space::new().width(Length::Fill),
+            text(format!("{count} · lens")).font(FONT_MONO).size(10).color(t.text_muted),
+        ]);
+    }
+    if gear.cameras.is_empty() && gear.lenses.is_empty() {
         gear_col = gear_col.push(text("Import EXIF-tagged RAW/JPEG files for camera stats.").size(11).color(t.text_muted));
     }
+
+    let mut geo_col = column![text("GEOGRAPHY CLUSTERS")
+        .font(FONT_MONO)
+        .size(10)
+        .color(t.text_muted)]
+    .spacing(6);
+    for c in clusters.iter().take(10) {
+        geo_col = geo_col.push(row![
+            column![
+                text(c.label.clone()).font(FONT_UI_MEDIUM).size(12).color(t.text_primary),
+                text(format!("{:.3}°, {:.3}°", c.lat, c.lon))
+                    .font(FONT_MONO)
+                    .size(9)
+                    .color(t.text_muted),
+            ]
+            .spacing(1),
+            Space::new().width(Length::Fill),
+            text(format!("{} plates", c.photo_ids.len()))
+                .font(FONT_MONO)
+                .size(11)
+                .color(t.accent),
+        ]
+        .align_y(Alignment::Center));
+    }
+    if clusters.is_empty() {
+        geo_col = geo_col.push(text("No GPS EXIF coordinates indexed yet.").size(11).color(t.text_muted));
+    }
+
+    let tab_panel = match app.chronicle_tab {
+        1 => scrollable(gear_col).height(Length::Fixed(240.0)),
+        2 => scrollable(geo_col).height(Length::Fixed(240.0)),
+        _ => scrollable(ch_col).height(Length::Fixed(240.0)),
+    };
 
     container(
         column![
@@ -915,12 +1360,12 @@ fn modal_chronicle_atlas(app: &AppState, t: PaletteTokens) -> Element<'_, Messag
                 stat_pill(t, "GEO CLUSTERS", format!("{}", clusters.len())),
             ]
             .spacing(10),
-            container(ch_col).padding(12).style(move |_| surface_box(t, 12.0)),
-            container(gear_col).padding(12).style(move |_| surface_box(t, 12.0)),
+            tab_bar,
+            container(tab_panel).padding(12).style(move |_| surface_box(t, 12.0)),
         ]
         .spacing(12),
     )
-    .width(Length::Fixed(540.0))
+    .width(Length::Fixed(560.0))
     .padding(22)
     .style(move |_| panel_card(t, 20.0))
     .into()

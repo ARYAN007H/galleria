@@ -860,6 +860,27 @@ impl LibraryCatalog {
         self.apply_ops(vec![Op::SetVersions { id: pid, versions }])
     }
 
+    pub fn apply_variant(
+        &mut self,
+        photo_id: u64,
+        variant_idx: usize,
+    ) -> Result<(), CatalogError> {
+        let pid = PhotoId(photo_id);
+        let photo = self
+            .catalog
+            .photo(pid)
+            .ok_or(CatalogError::PhotoNotFound(photo_id))?;
+        let ver = photo
+            .versions
+            .get(variant_idx)
+            .ok_or_else(|| CatalogError::InvalidDevelopSettings("Variant index out of bounds".into()))?;
+        let settings = ver.settings.as_ref().clone();
+        self.apply_ops(vec![Op::SetDevelop {
+            id: pid,
+            settings: Box::new(settings),
+        }])
+    }
+
     // ── Albums ────────────────────────────────────────────────────────────────
 
     pub fn create_album(&mut self, name: impl Into<String>) -> Result<u64, CatalogError> {

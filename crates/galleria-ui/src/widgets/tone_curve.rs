@@ -1,6 +1,7 @@
 //! Interactive Darkroom Tone Curve Canvas widget matching `ToneCurve.svelte` 1:1.
 //! Features a 4x4 darkroom grid, subtle histogram backdrop, diagonal reference line,
-//! smooth curve rendering (RGB / Red / Green / Blue), and live drag-to-adjust control points.
+//! dynamic multi-point spline rendering (RGB / Red / Green / Blue), click-to-add,
+//! right-click-to-remove, and mouse-release pipeline commit.
 
 use galleria_core::HistogramSnapshot;
 use iced::mouse::{self, Cursor};
@@ -18,8 +19,7 @@ pub struct ToneCurveState {
 
 struct ToneCurveCanvas<'a> {
     channel: CurveChannel,
-    /// Normalized 5-point curve `(x, y)` in `[0.0, 1.0]` (`x` ascending).
-    points: [(f32, f32); 5],
+    points: Vec<(f32, f32)>,
     histogram: Option<&'a HistogramSnapshot>,
 }
 
@@ -35,26 +35,29 @@ impl<'a> ToneCurveCanvas<'a> {
 
     fn eval_curve(&self, x: f32) -> f32 {
         let pts = &self.points;
+        let n = pts.len();
+        if n == 0 {
+            return x;
+        }
         if x <= pts[0].0 {
             return pts[0].1;
         }
-        if x >= pts[4].0 {
-            return pts[4].1;
+        if x >= pts[n - 1].0 {
+            return pts[n - 1].1;
         }
-        for i in 0..4 {
+        for i in 0..(n - 1) {
             let (x0, y0) = pts[i];
             let (x1, y1) = pts[i + 1];
             if x >= x0 && x <= x1 {
                 let span = (x1 - x0).max(1e-4);
                 let t = (x - x0) / span;
-                // Smooth Hermite interpolation using neighbor slopes (Fritsch-Carlson style)
                 let m0 = if i == 0 {
                     (y1 - y0) / span
                 } else {
                     let (xp, yp) = pts[i - 1];
                     0.5 * ((y0 - yp) / (x0 - xp).max(1e-4) + (y1 - y0) / span)
                 };
-                let m1 = if i + 1 == 4 {
+                let m1 = if i + 1 == n - 1 {
                     (y1 - y0) / span
                 } else {
                     let (xn, yn) = pts[i + 2];
@@ -87,6 +90,9 @@ impl<'a> canvas::Program<Message> for ToneCurveCanvas<'a> {
         let pad = 8.0;
         let iw = (bounds.width - pad * 2.0).max(1.0);
         let ih = (bounds.height - pad * 2.0).max(1.0);
+        if self.points.len() < 2 {
+            return None;
+        }
 
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
@@ -104,19 +110,60 @@ impl<'a> canvas::Program<Message> for ToneCurveCanvas<'a> {
                         best_idx = i;
                     }
                 }
-                state.dragging_idx = Some(best_idx);
+                let nx = ((pos.x - pad) / iw).clamp(0.0, 1.0);
                 let ny = (1.0 - (pos.y - pad) / ih).clamp(0.0, 1.0);
-                Some(Action::publish(Message::SetToneCurvePoint(self.channel, best_idx, ny)).and_capture())
+                if best_d2 <= 14.0 * 14.0 || self.points.len() >= 9 {
+                    state.dragging_idx = Some(best_idx);
+                    Some(
+                        Action::publish(Message::SetToneCurvePointXY(
+                            self.channel,
+                            best_idx,
+                            nx,
+                            ny,
+                        ))
+                        .and_capture(),
+                    )
+                } else {
+                    Some(
+                        Action::publish(Message::AddToneCurvePoint(self.channel, nx, ny))
+                            .and_capture(),
+                    )
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+                let pos = cursor.position_in(bounds)?;
+                if self.points.len() <= 2 {
+                    return None;
+                }
+                let mut best_idx = None;
+                let mut best_d2 = 14.0 * 14.0;
+                for i in 1..(self.points.len() - 1) {
+                    let (px, py) = self.points[i];
+                    let cx = pad + px * iw;
+                    let cy = pad + (1.0 - py) * ih;
+                    let d2 = (pos.x - cx).powi(2) + (pos.y - cy).powi(2);
+                    if d2 <= best_d2 {
+                        best_d2 = d2;
+                        best_idx = Some(i);
+                    }
+                }
+                best_idx.map(|idx| {
+                    Action::publish(Message::RemoveToneCurvePoint(self.channel, idx)).and_capture()
+                })
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 let idx = state.dragging_idx?;
                 let pos = cursor.position_in(bounds)?;
+                let nx = ((pos.x - pad) / iw).clamp(0.0, 1.0);
                 let ny = (1.0 - (pos.y - pad) / ih).clamp(0.0, 1.0);
-                Some(Action::publish(Message::SetToneCurvePoint(self.channel, idx, ny)).and_capture())
+                Some(
+                    Action::publish(Message::SetToneCurvePointXY(self.channel, idx, nx, ny))
+                        .and_capture(),
+                )
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 if state.dragging_idx.take().is_some() {
-                    Some(Action::capture())
+                    Some(Action::publish(Message::CommitDarkroomRender).and_capture())
                 } else {
                     None
                 }
@@ -140,10 +187,8 @@ impl<'a> canvas::Program<Message> for ToneCurveCanvas<'a> {
         let iw = (w - pad * 2.0).max(1.0);
         let ih = (h - pad * 2.0).max(1.0);
 
-        // Background
         frame.fill_rectangle(Point::ORIGIN, bounds.size(), hex(0x0B0C10));
 
-        // Subtle luminance histogram backdrop
         if let Some(hist) = self.histogram {
             let bins = hist.l.len();
             if bins >= 4 {
@@ -166,7 +211,6 @@ impl<'a> canvas::Program<Message> for ToneCurveCanvas<'a> {
             }
         }
 
-        // 4x4 darkroom grid
         let grid_stroke = Stroke::default()
             .with_color(rgba(255, 255, 255, 0.07))
             .with_width(1.0);
@@ -177,7 +221,6 @@ impl<'a> canvas::Program<Message> for ToneCurveCanvas<'a> {
             frame.stroke(&Path::line(Point::new(pad, gy), Point::new(pad + iw, gy)), grid_stroke);
         }
 
-        // Identity diagonal baseline
         frame.stroke(
             &Path::line(Point::new(pad, pad + ih), Point::new(pad + iw, pad)),
             Stroke::default()
@@ -185,7 +228,6 @@ impl<'a> canvas::Program<Message> for ToneCurveCanvas<'a> {
                 .with_width(1.0),
         );
 
-        // Smooth curve stroke
         let curve_col = self.channel_color();
         let curve_path = Path::new(|b| {
             let steps = 48usize;
@@ -205,7 +247,6 @@ impl<'a> canvas::Program<Message> for ToneCurveCanvas<'a> {
             Stroke::default().with_color(curve_col).with_width(2.0),
         );
 
-        // Control point handles
         for &(px, py) in &self.points {
             let center = Point::new(pad + px * iw, pad + (1.0 - py) * ih);
             frame.fill(&Path::circle(center, 4.5), hex(0x0E0F12));
@@ -221,12 +262,12 @@ impl<'a> canvas::Program<Message> for ToneCurveCanvas<'a> {
 
 pub fn tone_curve_canvas<'a>(
     channel: CurveChannel,
-    points: [(f32, f32); 5],
+    points: &[(f32, f32)],
     histogram: Option<&'a HistogramSnapshot>,
 ) -> Element<'a, Message> {
     Canvas::new(ToneCurveCanvas {
         channel,
-        points,
+        points: points.to_vec(),
         histogram,
     })
     .width(Length::Fill)

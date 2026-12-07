@@ -60,6 +60,22 @@ pub enum ThemeMode {
     Dark,
 }
 
+impl ThemeMode {
+    pub fn as_pref(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    pub fn from_pref(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "dark" => Self::Dark,
+            _ => Self::Light,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SurfacePalette {
     Pure,
@@ -80,6 +96,28 @@ impl SurfacePalette {
         Self::Ocean,
         Self::Mauve,
     ];
+
+    pub fn as_pref(self) -> &'static str {
+        match self {
+            Self::Pure => "pure",
+            Self::Lavender => "lavender",
+            Self::Sage => "sage",
+            Self::Coral => "coral",
+            Self::Ocean => "ocean",
+            Self::Mauve => "mauve",
+        }
+    }
+
+    pub fn from_pref(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "pure" | "default" => Self::Pure,
+            "lavender" => Self::Lavender,
+            "sage" => Self::Sage,
+            "ocean" => Self::Ocean,
+            "mauve" => Self::Mauve,
+            _ => Self::Coral,
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -111,19 +149,58 @@ pub enum AccentChoice {
     Indigo,
     Violet,
     Teal,
+    Green,
     Sage,
     Brass,
+    Orange,
+    Red,
+    Pink,
 }
 
 impl AccentChoice {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 10] = [
         Self::Cobalt,
         Self::Indigo,
         Self::Violet,
         Self::Teal,
+        Self::Green,
         Self::Sage,
         Self::Brass,
+        Self::Orange,
+        Self::Red,
+        Self::Pink,
     ];
+
+    pub fn as_pref(self) -> &'static str {
+        match self {
+            Self::Cobalt => "cobalt",
+            Self::Indigo => "indigo",
+            Self::Violet => "violet",
+            Self::Teal => "teal",
+            Self::Green => "green",
+            Self::Sage => "sage",
+            Self::Brass => "amber",
+            Self::Orange => "orange",
+            Self::Red => "red",
+            Self::Pink => "pink",
+        }
+    }
+
+    pub fn from_pref(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "cobalt" | "blue" => Self::Cobalt,
+            "indigo" => Self::Indigo,
+            "violet" | "purple" => Self::Violet,
+            "teal" => Self::Teal,
+            "green" => Self::Green,
+            "sage" => Self::Sage,
+            "brass" | "amber" => Self::Brass,
+            "orange" => Self::Orange,
+            "red" => Self::Red,
+            "pink" => Self::Pink,
+            _ => Self::Indigo,
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -131,25 +208,37 @@ impl AccentChoice {
             Self::Indigo => "Indigo",
             Self::Violet => "Violet",
             Self::Teal => "Teal",
+            Self::Green => "Green",
             Self::Sage => "Sage",
-            Self::Brass => "Brass",
+            Self::Brass => "Amber",
+            Self::Orange => "Orange",
+            Self::Red => "Red",
+            Self::Pink => "Pink",
         }
     }
 
     pub fn color(self, dark: bool) -> Color {
         match (self, dark) {
-            (Self::Cobalt, false) => hex(0x2563EB),
-            (Self::Cobalt, true) => hex(0x60A5FA),
+            (Self::Cobalt, false) => hex(0x0A66FF),
+            (Self::Cobalt, true) => hex(0x7EB2FF),
             (Self::Indigo, false) => hex(0x4F46E5),
-            (Self::Indigo, true) => hex(0x818CF8),
+            (Self::Indigo, true) => hex(0xA5B4FC),
             (Self::Violet, false) => hex(0x7C3AED),
-            (Self::Violet, true) => hex(0xA78BFA),
-            (Self::Teal, false) => hex(0x0D9488),
-            (Self::Teal, true) => hex(0x2DD4BF),
+            (Self::Violet, true) => hex(0xC4B5FD),
+            (Self::Teal, false) => hex(0x0D8A7D),
+            (Self::Teal, true) => hex(0x67D5C8),
+            (Self::Green, false) => hex(0x1E8E5A),
+            (Self::Green, true) => hex(0x72D19C),
             (Self::Sage, false) => hex(0x2E7D5B),
             (Self::Sage, true) => hex(0x52B788),
-            (Self::Brass, false) => hex(0xB46B2A),
-            (Self::Brass, true) => hex(0xE0A259),
+            (Self::Brass, false) => hex(0xA8741D),
+            (Self::Brass, true) => hex(0xE0B96F),
+            (Self::Orange, false) => hex(0xD46117),
+            (Self::Orange, true) => hex(0xF2A366),
+            (Self::Red, false) => hex(0xD9382E),
+            (Self::Red, true) => hex(0xF28B82),
+            (Self::Pink, false) => hex(0xD81B60),
+            (Self::Pink, true) => hex(0xF48FB1),
         }
     }
 
@@ -353,6 +442,37 @@ impl PaletteTokens {
             success: hex(0x34D399),
             pill_bg: rgba(22, 24, 30, 0.95),
         }
+    }
+
+    /// Blends an extracted dominant photo RGB color into a legible accent while guaranteeing contrast.
+    pub fn with_dynamic_accent(mut self, rgb: [u8; 3]) -> Self {
+        let mut r = rgb[0] as f32 / 255.0;
+        let mut g = rgb[1] as f32 / 255.0;
+        let mut b = rgb[2] as f32 / 255.0;
+        // Mix gently toward moderate saturation/luminance so text and fills remain readable
+        let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        if self.is_dark && lum < 0.45 {
+            let boost = (0.58 - lum).clamp(0.0, 0.5);
+            r = (r + boost).min(1.0);
+            g = (g + boost).min(1.0);
+            b = (b + boost).min(1.0);
+        } else if !self.is_dark && lum > 0.42 {
+            let scale = (0.36 / lum.max(0.01)).clamp(0.35, 1.0);
+            r *= scale;
+            g *= scale;
+            b *= scale;
+        }
+        let dyn_acc = Color::from_rgb(r, g, b);
+        self.accent = dyn_acc;
+        self.accent_subtle = with_alpha(dyn_acc, if self.is_dark { 0.20 } else { 0.13 });
+        self.accent_border = with_alpha(dyn_acc, if self.is_dark { 0.48 } else { 0.42 });
+        let out_lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        self.on_accent = if out_lum > 0.52 {
+            hex(0x0B0C10)
+        } else {
+            Color::WHITE
+        };
+        self
     }
 }
 

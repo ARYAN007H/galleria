@@ -4,10 +4,15 @@
 
 use galleria_core::StoryboardTemplateId;
 use iced::border::Radius;
+use iced::mouse::{self, Cursor};
+use iced::widget::canvas::{self, Action, Canvas, Geometry};
 use iced::widget::{
-    button, column, container, image, row, scrollable, slider, text, text_input, Space,
+    button, column, container, image, row, scrollable, slider, stack, text, text_input, Space,
 };
-use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Padding, Shadow, Vector};
+use iced::{
+    Alignment, Background, Border, Color, ContentFit, Element, Event, Length, Padding, Point,
+    Rectangle, Shadow, Theme, Vector,
+};
 
 use crate::icons::{self, icon};
 use crate::state::{AppState, Message};
@@ -46,7 +51,7 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
     });
 
     let mut tray_col = column![slot_pill].spacing(10).align_x(Alignment::Center);
-    for p in app.photos.iter().take(24) {
+    for p in app.photos.iter().take(96) {
         let assigned_idx = app.board_slot_ids.iter().position(|opt| *opt == Some(p.id));
         let thumb: Element<'_, Message> = if let Some(h) = app
             .square_thumbs
@@ -212,17 +217,25 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
     let muted_ink = Color::from_rgba(ink_col.r, ink_col.g, ink_col.b, 0.58);
 
     let (sheet_w, sheet_h) = match cfg.template {
-        StoryboardTemplateId::DiptychV => (390.0f32, 460.0f32),
-        StoryboardTemplateId::ContactSheet4x3 => (600.0f32, 440.0f32),
-        StoryboardTemplateId::Carousel4x5 => (700.0f32, 310.0f32),
-        _ => (660.0f32, 400.0f32),
+        StoryboardTemplateId::DiptychV => (368.0f32, 460.0f32),
+        StoryboardTemplateId::ContactSheet4x3 => (588.0f32, 441.0f32),
+        StoryboardTemplateId::Carousel4x5 => (696.0f32, 290.0f32),
+        StoryboardTemplateId::TriptychClassic => (660.0f32, 363.0f32),
+        StoryboardTemplateId::TriptychHero => (660.0f32, 380.0f32),
+        StoryboardTemplateId::DiptychH | StoryboardTemplateId::ZineSpread => (660.0f32, 388.0f32),
     };
 
     let board_img: Element<'_, Message> = if let Some(h) = app.board_preview.as_ref() {
-        image(h.clone())
+        let img = image(h.clone())
             .width(Length::Fixed(sheet_w))
             .height(Length::Fixed(sheet_h))
-            .content_fit(ContentFit::Contain)
+            .content_fit(ContentFit::Contain);
+        let overlay = Canvas::new(BoardInteractiveOverlay)
+            .width(Length::Fixed(sheet_w))
+            .height(Length::Fixed(sheet_h));
+        stack![img, overlay]
+            .width(Length::Fixed(sheet_w))
+            .height(Length::Fixed(sheet_h))
             .into()
     } else {
         container(text("Composing editorial sheet…").color(muted_ink))
@@ -271,7 +284,7 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
         });
 
     let hint_pill = container(
-        text("Click a slot or tap any thumbnail on the left tray to assign")
+        text("Click a slot to select · Drag inside slot to pan · Tap tray photo to assign")
             .font(FONT_UI_MEDIUM)
             .size(11)
             .color(t.text_secondary),
@@ -388,6 +401,7 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
         ("Archival", "#F7F3EA", "#1D1B18"),
         ("Ivory", "#FFFFFF", "#18181B"),
         ("Obsidian", "#141518", "#E5B454"),
+        ("Warm Moss", "#EDEFE8", "#1F2620"),
     ];
     let mut paper_row = row![].spacing(6);
     for &(name, phex, ihex) in &papers {
@@ -484,4 +498,87 @@ where
     ]
     .spacing(3)
     .into()
+}
+
+#[derive(Debug, Default)]
+struct BoardDragState {
+    dragging: bool,
+    last_pos: Option<Point>,
+}
+
+struct BoardInteractiveOverlay;
+
+impl canvas::Program<Message> for BoardInteractiveOverlay {
+    type State = BoardDragState;
+
+    fn update(
+        &self,
+        state: &mut Self::State,
+        event: &Event,
+        bounds: Rectangle,
+        cursor: Cursor,
+    ) -> Option<Action<Message>> {
+        let w = bounds.width.max(1.0);
+        let h = bounds.height.max(1.0);
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                let pos = cursor.position_in(bounds)?;
+                state.dragging = true;
+                state.last_pos = Some(pos);
+                let nx = (pos.x / w).clamp(0.0, 1.0);
+                let ny = (pos.y / h).clamp(0.0, 1.0);
+                Some(Action::publish(Message::SelectBoardSlotAtNorm(nx, ny)).and_capture())
+            }
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                if !state.dragging {
+                    return None;
+                }
+                let pos = cursor.position_in(bounds)?;
+                let prev = state.last_pos.unwrap_or(pos);
+                state.last_pos = Some(pos);
+                let dx = ((pos.x - prev.x) / w) * 2.4;
+                let dy = ((pos.y - prev.y) / h) * 2.4;
+                if dx.abs() < 0.0005 && dy.abs() < 0.0005 {
+                    return Some(Action::capture());
+                }
+                Some(Action::publish(Message::BoardSlotPanDelta(dx, dy)).and_capture())
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                if state.dragging {
+                    state.dragging = false;
+                    state.last_pos = None;
+                    Some(Action::capture())
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        state: &Self::State,
+        bounds: Rectangle,
+        cursor: Cursor,
+    ) -> mouse::Interaction {
+        if state.dragging {
+            mouse::Interaction::Grabbing
+        } else if cursor.is_over(bounds) {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::default()
+        }
+    }
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        _renderer: &iced::Renderer,
+        _theme: &Theme,
+        _bounds: Rectangle,
+        _cursor: Cursor,
+    ) -> Vec<Geometry> {
+        Vec::new()
+    }
 }
