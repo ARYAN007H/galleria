@@ -164,8 +164,8 @@ pub fn run_e2e_verification(work_dir: &Path) -> Result<(), String> {
 
     // 1. Sample plate generation + op-log open + folder import
     let generated = generate_sample_plates(&plates_dir)?;
-    if generated.len() < 6 {
-        return Err(format!("expected >= 6 sample plates, got {}", generated.len()));
+    if generated < 6 {
+        return Err(format!("expected >= 6 sample plates, got {generated}"));
     }
 
     let mut core = GalleriaCore::open(&lib_dir, &cache_dir)
@@ -175,7 +175,7 @@ pub fn run_e2e_verification(work_dir: &Path) -> Result<(), String> {
         .catalog
         .import_folder(&plates_dir, &cancel, |_| {})
         .map_err(|e| format!("import_folder failed: {e}"))?;
-    if report.imported != generated.len() || report.failed != 0 {
+    if report.imported != generated || report.failed != 0 {
         return Err(format!(
             "unexpected import counts: imported={} failed={}",
             report.imported, report.failed
@@ -189,7 +189,7 @@ pub fn run_e2e_verification(work_dir: &Path) -> Result<(), String> {
     let photos = core
         .catalog
         .query_photos(&LibraryQuery::default(), LibrarySort::default());
-    if photos.len() != generated.len() {
+    if photos.len() != generated {
         return Err("query_photos count mismatch".into());
     }
     let p0 = &photos[0];
