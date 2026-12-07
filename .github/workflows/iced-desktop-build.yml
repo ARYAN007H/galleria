@@ -38,9 +38,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libfontconfig1-dev libxkbcommon-dev libwayland-dev \
-            libx11-dev libxcursor-dev libxi-dev libxrandr-dev libgtk-3-dev \
-            xvfb xauth imagemagick openbox
+            pkg-config libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-0 \
+            libxkbcommon-x11-dev libwayland-dev libx11-dev libxcursor-dev \
+            libxi-dev libxrandr-dev libgtk-3-dev xvfb xauth imagemagick
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -61,19 +61,28 @@ jobs:
         run: |
           mkdir -p /tmp/visual-report/screenshots /tmp/galleria-showcase-lib
           export ICED_BACKEND=tiny-skia
-          for room in photos darkroom frame boards exhibit; do
-            echo "=== Capturing room: $room ==="
+          export WINIT_UNIX_BACKEND=x11
+          for spec in "photos:0" "darkroom:1" "frame:2" "boards:0" "exhibit:0"; do
+            room="${spec%%:*}"
+            idx="${spec##*:}"
+            echo "=== Capturing room: $room (photo index $idx) ==="
             xvfb-run -a -s "-screen 0 1360x860x24" sh -c "
               ./target/release/galleria-ui \
                 --library-dir /tmp/galleria-showcase-lib \
-                --room $room &
+                --room $room \
+                --photo-index $idx &
               APP_PID=\$!
               sleep 4
               import -window root /tmp/visual-report/screenshots/${room}.png
               kill \$APP_PID 2>/dev/null || true
               wait \$APP_PID 2>/dev/null || true
             "
-            ls -lh "/tmp/visual-report/screenshots/${room}.png"
+            SIZE=$(stat -c%s "/tmp/visual-report/screenshots/${room}.png")
+            echo "Captured ${room}.png (${SIZE} bytes)"
+            if [ "$SIZE" -lt 10000 ]; then
+              echo "ERROR: ${room}.png appears blank (${SIZE} bytes)!"
+              exit 1
+            fi
           done
 
       - name: Package downloadable Linux release bundle

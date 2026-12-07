@@ -982,7 +982,7 @@ impl AppState {
         };
         let settings = self.sliders.to_lightcraft_json();
         let ticket = self.core.develop.next_ticket();
-        let max_edge = if draft { 960 } else { 1500 };
+        let max_edge = if draft { 640 } else { 1500 };
         match self.core.develop.render_frame(
             ticket,
             &photo.path,

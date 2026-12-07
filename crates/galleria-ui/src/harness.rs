@@ -448,7 +448,7 @@ pub fn run_benchmark(out_json: &Path) -> Result<(), String> {
     });
     let _ = core
         .develop
-        .render_frame(warm_ticket, &hero_4k.to_string_lossy(), &warm_settings, true, 960, true)
+        .render_frame(warm_ticket, &hero_4k.to_string_lossy(), &warm_settings, true, 640, true)
         .map_err(|e| format!("warmup render: {e}"))?;
 
     let mut draft_samples = Vec::with_capacity(20);
@@ -462,7 +462,7 @@ pub fn run_benchmark(out_json: &Path) -> Result<(), String> {
         let ts = Instant::now();
         let _ = core
             .develop
-            .render_frame(ticket, &hero_4k.to_string_lossy(), &settings, true, 960, true)
+            .render_frame(ticket, &hero_4k.to_string_lossy(), &settings, true, 640, true)
             .map_err(|e| format!("draft render: {e}"))?;
         draft_samples.push(ts.elapsed().as_secs_f64() * 1000.0);
     }
