@@ -248,10 +248,10 @@ impl Drop for ActiveLanServer {
 
 fn is_allowed_peer_ip(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => is_private_lan_ipv4(v4) || v4.is_loopback(),
+        IpAddr::V4(v4) => is_private_lan_ipv4(&v4.to_string()) || v4.is_loopback(),
         IpAddr::V6(v6) => {
             if let Some(v4) = v6.to_ipv4_mapped() {
-                is_private_lan_ipv4(v4) || v4.is_loopback()
+                is_private_lan_ipv4(&v4.to_string()) || v4.is_loopback()
             } else {
                 v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00
             }
@@ -265,8 +265,9 @@ fn detect_local_rfc1918_ipv4() -> Option<String> {
             if sock.connect(target).is_ok() {
                 if let Ok(addr) = sock.local_addr() {
                     if let IpAddr::V4(v4) = addr.ip() {
-                        if is_private_lan_ipv4(v4) {
-                            return Some(v4.to_string());
+                        let s = v4.to_string();
+                        if is_private_lan_ipv4(&s) {
+                            return Some(s);
                         }
                     }
                 }

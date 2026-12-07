@@ -1657,7 +1657,7 @@ fn tab_history(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
                                     .size(11)
                                     .color(t.text_primary),
                                 Space::new().width(Length::Fill),
-                                text(&ver.created_at)
+                                text(ver.created_at.clone())
                                     .font(FONT_MONO)
                                     .size(9)
                                     .color(t.text_muted),

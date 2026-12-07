@@ -856,7 +856,7 @@ fn modal_command_palette(app: &AppState, t: PaletteTokens) -> Element<'_, Messag
         ("Save Darkroom Adjustments", "Darkroom · Ctrl+S", Message::SaveDarkroomEdits),
         ("Sync Develop Across Photos…", "Darkroom · Batch Sync", Message::OpenBatchSyncModal),
         ("Open Recipe QR Share Card", "Darkroom · Mobile Sync", Message::OpenRecipeQrCard),
-        ("Load Custom .cube 3D LUT…", "Darkroom · Color Grade", Message::LoadCustomCubeLutDialog),
+        ("Load Custom .cube 3D LUT…", "Darkroom · Color Grade", Message::LoadCustomCubeLut),
         ("Export Framed 16-Bit TIFF Print…", "Frame · Archival 16-bit", Message::ExportFramedPrintTiff16),
         ("Export Master Photograph…", "Export · JPEG/PNG/TIFF/AVIF", Message::OpenModal(Some(ActiveModal::Export))),
         ("Manage Library, Albums & Cache", "Library · Op-Log", Message::OpenModal(Some(ActiveModal::LibraryManager))),

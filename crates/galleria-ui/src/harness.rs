@@ -17,14 +17,11 @@ use serde::Serialize;
 
 use crate::compositor::{
     apply_cube_lut_rgba, compose_board_image, compose_framed_print, generate_sample_plates,
-    parse_cube_lut, to_jpeg_bytes, LutPresetId, RgbaBuffer,
+    parse_cube_lut, RgbaBuffer,
 };
-use crate::state::{
-    ActiveModal, AppState, DarkroomTab, DevelopSliders, FrameTab, GalleryViewMode, HealSpotUi,
-    MaskLayerUi, Message, PointColorTarget,
-};
+use crate::state::{ActiveModal, DarkroomTab, FrameTab, GalleryViewMode};
 use crate::theme::{AccentChoice, SurfacePalette, ThemeMode};
-use crate::widgets::qr_code::{generate_qr, render_qr_rgba};
+use crate::widgets::qr_code::generate_qr;
 
 #[derive(Debug, Clone)]
 pub struct LaunchConfig {
@@ -116,7 +113,7 @@ impl LaunchConfig {
                 }
                 "--accent" => {
                     if let Some(v) = args.next() {
-                        cfg.accent = Some(AccentChoice::from_pref(v));
+                        cfg.accent = Some(AccentChoice::from_pref(&v));
                     }
                 }
                 "--view-mode" => {
@@ -436,7 +433,7 @@ pub fn run_e2e_verification(work_dir: &Path) -> Result<(), String> {
     if tiff_bytes.len() < 128 || &tiff_bytes[0..4] != b"II\x2a\x00" {
         return Err("exported 16-bit TIFF header invalid".into());
     }
-    let frame_jpg = to_jpeg_bytes(&tiff_buf, 88)?;
+    let frame_jpg = tiff_buf.to_jpeg_bytes(88)?;
     if frame_jpg.len() < 500 || frame_jpg[0] != 0xFF || frame_jpg[1] != 0xD8 {
         return Err("to_jpeg_bytes failed in compositor".into());
     }
@@ -691,7 +688,12 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::TcpStream;
 
+    use crate::compositor::LutPresetId;
     use crate::lan_server::ActiveLanServer;
+    use crate::state::{
+        AppState, DevelopSliders, HealSpotUi, MaskLayerUi, Message, PointColorTarget,
+    };
+    use crate::widgets::qr_code::render_qr_rgba;
 
     #[test]
     fn qr_iso18004_versions_format_and_rgba() {
@@ -831,7 +833,7 @@ LUT_3D_SIZE 2
         assert_eq!(&raw[0..4], b"II\x2a\x00");
         assert!(raw.len() > (framed.width * framed.height * 6) as usize);
 
-        let jpg = to_jpeg_bytes(&framed, 85).expect("jpeg encode");
+        let jpg = framed.to_jpeg_bytes(85).expect("jpeg encode");
         assert_eq!(&jpg[0..2], &[0xFF, 0xD8]);
         let _ = std::fs::remove_dir_all(&dir);
     }

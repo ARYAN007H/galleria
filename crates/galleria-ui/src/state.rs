@@ -2576,11 +2576,14 @@ impl AppState {
                     path,
                     &detail.develop,
                     false,
-                    max_edge.min(1024),
+                    max_edge.min(1024) as usize,
                     false,
                 ) {
                     let mut px = (*frame.rgba).clone();
-                    let sync_key = build_photo_sync_key(Path::new(path), &detail.summary.folder_rel);
+                    let sync_key = build_photo_sync_key(
+                        &detail.summary.filename,
+                        Some(&detail.summary.folder_rel),
+                    );
                     if let Some(lid) = self.core.domain.state().photo_luts.get(&sync_key) {
                         apply_builtin_lut_rgba(&mut px, LutPresetId::from_core_id(lid), 100.0);
                     }
@@ -2683,7 +2686,10 @@ impl AppState {
 
         if let Some(detail) = self.core.catalog.get_photo(photo_id) {
             self.sliders = DevelopSliders::from_lightcraft_json(&detail.develop);
-            let sync_key = build_photo_sync_key(Path::new(&detail.summary.path), &detail.summary.folder_rel);
+            let sync_key = build_photo_sync_key(
+                &detail.summary.filename,
+                Some(&detail.summary.folder_rel),
+            );
             if let Some(lid) = self.core.domain.state().photo_luts.get(&sync_key) {
                 self.darkroom_lut = LutPresetId::from_core_id(lid);
                 self.sliders.lut_id = Some(lid.clone());
@@ -3891,7 +3897,7 @@ impl AppState {
                 self.sliders.custom_cube = None;
                 self.sliders.lut_id = lut.core_id().map(|s| s.to_string());
                 if let Some(photo) = self.active_photo().cloned() {
-                    let key = build_photo_sync_key(Path::new(&photo.path), &photo.folder_rel);
+                    let key = build_photo_sync_key(&photo.filename, Some(&photo.folder_rel));
                     if let Some(id) = lut.core_id() {
                         self.core
                             .domain

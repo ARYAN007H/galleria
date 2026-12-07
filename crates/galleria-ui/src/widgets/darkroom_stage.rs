@@ -479,7 +479,7 @@ impl canvas::Program<Message> for StageOverlayCanvas {
                 ..
             } => {
                 let rubylith = rgba(224, 48, 48, 0.32);
-                if let Some([sx, sy, ex, ey]) = linear {
+                if let Some(&[sx, sy, ex, ey]) = linear {
                     let p0 = Point::new(sx * w, sy * h);
                     let p1 = Point::new(ex * w, ey * h);
                     if *show_overlay {
@@ -500,7 +500,7 @@ impl canvas::Program<Message> for StageOverlayCanvas {
                     frame.fill(&Path::circle(p1, 5.5), hex(0x7EB2FF));
                     frame.stroke(&Path::circle(p1, 5.5), Stroke::default().with_color(Color::WHITE).with_width(1.5));
                 }
-                if let Some([cx, cy, rx, ry, _feather]) = radial {
+                if let Some(&[cx, cy, rx, ry, _feather]) = radial {
                     let c = Point::new(cx * w, cy * h);
                     let rad = (rx * w).max(ry * h).max(16.0);
                     if *show_overlay {
