@@ -1771,18 +1771,53 @@ pub fn apply_focus_peaking_rgba(src: &RgbaBuffer) -> RgbaBuffer {
 
 /// Splices Before (left) and After (right) RGBA frames cleanly at normalized `split_x`.
 pub fn compose_split_preview(orig: &RgbaBuffer, dev: &RgbaBuffer, split_x: f32) -> RgbaBuffer {
-    if orig.width != dev.width || orig.height != dev.height {
+    if orig.width == 0 || orig.height == 0 || dev.width == 0 || dev.height == 0 {
         return dev.clone();
     }
     let w = dev.width as usize;
     let h = dev.height as usize;
     let cut = ((split_x.clamp(0.05, 0.95) * w as f32).round() as usize).min(w);
     let mut bytes = dev.bytes.clone();
-    for y in 0..h {
-        let row_start = y * w * 4;
+    if orig.width == dev.width && orig.height == dev.height {
         let cut_bytes = cut * 4;
-        bytes[row_start..row_start + cut_bytes]
-            .copy_from_slice(&orig.bytes[row_start..row_start + cut_bytes]);
+        for y in 0..h {
+            let row_start = y * w * 4;
+            bytes[row_start..row_start + cut_bytes]
+                .copy_from_slice(&orig.bytes[row_start..row_start + cut_bytes]);
+        }
+    } else {
+        // Fallback when `orig` and `dev` dimensions differ (e.g., transient crop/rotation states):
+        // resample `orig` to `dev` bounds on the left side of the split instead of dropping Before.
+        let ow = orig.width as usize;
+        let oh = orig.height as usize;
+        let sx_scale = (ow as f32) / (w as f32);
+        let sy_scale = (oh as f32) / (h as f32);
+        for y in 0..h {
+            let fy = ((y as f32 + 0.5) * sy_scale - 0.5).clamp(0.0, (oh - 1) as f32);
+            let y0 = fy.floor() as usize;
+            let y1 = (y0 + 1).min(oh - 1);
+            let wy = fy - y0 as f32;
+            let dst_row = y * w * 4;
+            for x in 0..cut {
+                let fx = ((x as f32 + 0.5) * sx_scale - 0.5).clamp(0.0, (ow - 1) as f32);
+                let x0 = fx.floor() as usize;
+                let x1 = (x0 + 1).min(ow - 1);
+                let wx = fx - x0 as f32;
+
+                let p00 = (y0 * ow + x0) * 4;
+                let p10 = (y0 * ow + x1) * 4;
+                let p01 = (y1 * ow + x0) * 4;
+                let p11 = (y1 * ow + x1) * 4;
+                let dst = dst_row + x * 4;
+                for c in 0..4 {
+                    let top = orig.bytes[p00 + c] as f32 * (1.0 - wx)
+                        + orig.bytes[p10 + c] as f32 * wx;
+                    let bot = orig.bytes[p01 + c] as f32 * (1.0 - wx)
+                        + orig.bytes[p11 + c] as f32 * wx;
+                    bytes[dst + c] = (top * (1.0 - wy) + bot * wy).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
     }
     RgbaBuffer {
         width: dev.width,

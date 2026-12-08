@@ -4,7 +4,7 @@
 //! `Darkroom`, `Frame`, `Boards`, `Exhibit`), Detail Lightbox, 11 Darkroom Accordions,
 //! Print Soft Proofing Lab, Live Recipe Thumbnails, Ambient Exhibit Wall, and Settings.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -35,7 +35,52 @@ use crate::compositor::{
 use crate::lan_server::ActiveLanServer;
 use crate::theme::{AccentChoice, PaletteTokens, SurfacePalette, ThemeMode};
 use crate::widgets::darkroom_stage::MaskToolKind;
-use crate::widgets::qr_code::render_qr_rgba;
+use crate::widgets::qr_code::try_render_qr_rgba;
+
+const MAX_CACHED_THUMB_PHOTOS: usize = 160;
+
+fn url_encode_qr_param(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 8);
+    for b in input.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            b' ' => out.push('+'),
+            _ => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "%{b:02X}");
+            }
+        }
+    }
+    out
+}
+
+fn mask_kind_from_label(kind: &str) -> (&'static str, MaskToolKind) {
+    match kind {
+        "Radial" | "radial" => ("Radial", MaskToolKind::Radial),
+        "Brush" | "brush" => ("Brush", MaskToolKind::Brush),
+        "Luminance" | "Luminance Range" | "luminance_range" => ("Luminance", MaskToolKind::Luminance),
+        "Color" | "Color Range" | "color_range" => ("Color", MaskToolKind::Color),
+        "Subject" | "AI Subject" | "ai_subject" => ("Subject", MaskToolKind::Subject),
+        "Sky" | "AI Sky" | "ai_sky" => ("Sky", MaskToolKind::Sky),
+        "Background" | "AI Background" | "ai_background" => ("Background", MaskToolKind::Background),
+        _ => ("Linear", MaskToolKind::Linear),
+    }
+}
+
+fn label_from_mask_tool(tool: MaskToolKind) -> &'static str {
+    match tool {
+        MaskToolKind::Linear => "Linear",
+        MaskToolKind::Radial => "Radial",
+        MaskToolKind::Brush => "Brush",
+        MaskToolKind::Luminance => "Luminance",
+        MaskToolKind::Color => "Color",
+        MaskToolKind::Subject => "Subject",
+        MaskToolKind::Sky => "Sky",
+        MaskToolKind::Background => "Background",
+    }
+}
 
 // ── UI Enums ──────────────────────────────────────────────────────────────────
 
@@ -214,19 +259,19 @@ pub struct MaskLayerUi {
     pub linear: [f32; 4],
     pub radial: [f32; 5],
     pub strokes: Vec<Vec<[f32; 2]>>,
+    pub range_min: f32,
+    pub range_max: f32,
+    pub range_hue: f32,
+    pub range_tolerance: f32,
 }
 
 impl MaskLayerUi {
     pub fn new(kind: &'static str, index: usize) -> Self {
-        let shape_kind = match kind {
-            "Radial" => MaskToolKind::Radial,
-            "Brush" => MaskToolKind::Brush,
-            _ => MaskToolKind::Linear,
-        };
+        let (canonical_kind, shape_kind) = mask_kind_from_label(kind);
         Self {
             id: format!("mask-{index}"),
-            name: format!("{kind} {index}"),
-            kind,
+            name: format!("{canonical_kind} {index}"),
+            kind: canonical_kind,
             shape_kind,
             visible: true,
             inverted: false,
@@ -243,6 +288,10 @@ impl MaskLayerUi {
             linear: [0.5, 0.15, 0.5, 0.65],
             radial: [0.5, 0.5, 0.22, 0.18, 50.0],
             strokes: Vec::new(),
+            range_min: 20.0,
+            range_max: 80.0,
+            range_hue: 210.0,
+            range_tolerance: 35.0,
         }
     }
 }
@@ -737,13 +786,83 @@ impl DevelopSliders {
         }
     }
 
-    /// Serializes to exact LightCraft v0.22.0 DevelopSettings JSON wire format.
-    pub fn to_lightcraft_json(&self) -> serde_json::Value {
-        self.to_lightcraft_json_for_render(true)
+    fn geometry_and_crop_json(&self, apply_crop: bool) -> (serde_json::Value, serde_json::Value, &'static str) {
+        let orientation = match self.rotation_90.rem_euclid(360) {
+            90 => "Rotate90",
+            180 => "Rotate180",
+            270 => "Rotate270",
+            _ => "Normal",
+        };
+        let rect = if apply_crop {
+            self.crop_rect
+        } else {
+            [0.0, 0.0, 1.0, 1.0]
+        };
+        let angle = if apply_crop { self.straighten } else { 0.0 };
+        let aspect_val = if self.crop_aspect.is_empty() || self.crop_aspect == "Original" {
+            serde_json::Value::Null
+        } else {
+            serde_json::json!(self.crop_aspect)
+        };
+        let geometry = serde_json::json!({
+            "upright": self.upright_mode,
+            "vertical": self.geom_vertical,
+            "horizontal": self.geom_horizontal,
+            "rotate": self.geom_rotate,
+            "aspect": self.geom_aspect,
+            "scale": self.geom_scale,
+            "offset_x": self.geom_offset_x,
+            "offset_y": self.geom_offset_y
+        });
+        let crop = serde_json::json!({
+            "geometry": {
+                "rect": {
+                    "x0": rect[0],
+                    "y0": rect[1],
+                    "x1": rect[2],
+                    "y1": rect[3]
+                },
+                "angle": angle
+            },
+            "aspect": aspect_val,
+            "flip_h": self.flip_h,
+            "flip_v": self.flip_v
+        });
+        (geometry, crop, orientation)
     }
 
-    /// Serializes DevelopSettings, optionally deferring crop while actively editing Crop frame.
+    /// Serializes geometry, crop, and orientation only so Split preview Before matches crop/rotation.
+    pub fn geometry_only_json(&self, apply_crop: bool) -> serde_json::Value {
+        let (geometry, crop, orientation) = self.geometry_and_crop_json(apply_crop);
+        serde_json::json!({
+            "geometry": geometry,
+            "crop": crop,
+            "orientation": orientation
+        })
+    }
+
+    pub fn geo_signature(&self, apply_crop: bool) -> (bool, [i32; 4], i32, i32, bool, bool) {
+        (
+            apply_crop,
+            self.crop_rect.map(|v| (v * 10000.0).round() as i32),
+            (self.straighten * 100.0).round() as i32,
+            self.rotation_90.rem_euclid(360),
+            self.flip_h,
+            self.flip_v,
+        )
+    }
+
+    /// Serializes to exact LightCraft v0.22.0 DevelopSettings JSON wire format (including custom LUT data).
+    pub fn to_lightcraft_json(&self) -> serde_json::Value {
+        self.to_lightcraft_json_options(true, true)
+    }
+
+    /// Serializes DevelopSettings for interactive Darkroom rendering (omitting huge `.cube` arrays).
     pub fn to_lightcraft_json_for_render(&self, apply_crop: bool) -> serde_json::Value {
+        self.to_lightcraft_json_options(apply_crop, false)
+    }
+
+    pub fn to_lightcraft_json_options(&self, apply_crop: bool, include_lut_data: bool) -> serde_json::Value {
         let pts_json = |pts: &[(f32, f32)]| -> Vec<serde_json::Value> {
             pts.iter()
                 .map(|&(x, y)| serde_json::json!({ "x": x, "y": y }))
@@ -834,6 +953,21 @@ impl DevelopSliders {
                             "strokes": strokes,
                         })
                     }
+                    MaskToolKind::Luminance => serde_json::json!({
+                        "kind": "luminance_range",
+                        "min": m.range_min,
+                        "max": m.range_max,
+                        "feather": m.feather.clamp(0.0, 100.0),
+                    }),
+                    MaskToolKind::Color => serde_json::json!({
+                        "kind": "color_range",
+                        "hue": m.range_hue,
+                        "tolerance": m.range_tolerance,
+                        "feather": m.feather.clamp(0.0, 100.0),
+                    }),
+                    MaskToolKind::Subject => serde_json::json!({ "kind": "ai_subject" }),
+                    MaskToolKind::Sky => serde_json::json!({ "kind": "ai_sky" }),
+                    MaskToolKind::Background => serde_json::json!({ "kind": "ai_background" }),
                 };
                 serde_json::json!({
                     "id": idx as u32 + 1,
@@ -877,20 +1011,7 @@ impl DevelopSliders {
             })
             .collect();
 
-        let canonical_bokeh = match self.lens_blur_bokeh_shape.as_str() {
-            "blade5" | "pentagon" => "pentagon",
-            "cateye" | "catseye" => "catseye",
-            "bubble" => "bubble",
-            "ring" => "ring",
-            _ => "circle",
-        };
-
-        let orientation = match self.rotation_90.rem_euclid(360) {
-            90 => "Rotate90",
-            180 => "Rotate180",
-            270 => "Rotate270",
-            _ => "Normal",
-        };
+        let (geometry_json, crop_json, orientation) = self.geometry_and_crop_json(apply_crop);
 
         let wb_mode = if self.wb_mode == "custom"
             || (self.temp - 6500.0).abs() > 1.0
@@ -900,14 +1021,13 @@ impl DevelopSliders {
         } else {
             "asShot"
         };
-
-        let rect = if apply_crop {
-            self.crop_rect
-        } else {
-            [0.0, 0.0, 1.0, 1.0]
+        let canonical_bokeh = match self.lens_blur_bokeh_shape.as_str() {
+            "blade5" | "pentagon" => "pentagon",
+            "cateye" | "catseye" => "catseye",
+            "bubble" => "bubble",
+            "ring" => "ring",
+            _ => "circle",
         };
-        let angle = if apply_crop { self.straighten } else { 0.0 };
-
         let mut root = serde_json::json!({
             "version": 1,
             "process": 2,
@@ -1014,16 +1134,7 @@ impl DevelopSliders {
                 "ca_red": 0.0,
                 "ca_blue": 0.0
             },
-            "geometry": {
-                "upright": self.upright_mode,
-                "vertical": self.geom_vertical,
-                "horizontal": self.geom_horizontal,
-                "rotate": self.geom_rotate,
-                "aspect": self.geom_aspect,
-                "scale": self.geom_scale,
-                "offset_x": self.geom_offset_x,
-                "offset_y": self.geom_offset_y
-            },
+            "geometry": geometry_json,
             "calibration": {
                 "shadows_tint": self.cal_shadow_tint,
                 "red_hue": self.cal_red_hue,
@@ -1035,37 +1146,36 @@ impl DevelopSliders {
             },
             "masks": masks_json,
             "spots": spots_json,
-            "crop": {
-                "geometry": {
-                    "rect": {
-                        "x0": rect[0],
-                        "y0": rect[1],
-                        "x1": rect[2],
-                        "y1": rect[3]
-                    },
-                    "angle": angle
-                },
-                "aspect": serde_json::Value::Null,
-                "flip_h": self.flip_h,
-                "flip_v": self.flip_v
-            },
+            "crop": crop_json,
             "orientation": orientation
         });
 
-        if let Some(ref cube) = self.custom_cube {
-            root.as_object_mut().map(|m| {
-                m.insert(
-                    "lut".to_string(),
-                    serde_json::json!({
-                        "id": "custom",
-                        "strength": self.lut_strength,
-                        "size": cube.size,
-                        "domain_min": cube.domain_min,
-                        "domain_max": cube.domain_max,
-                        "data": cube.table,
-                    }),
-                )
-            });
+        if include_lut_data {
+            if let Some(ref cube) = self.custom_cube {
+                root.as_object_mut().map(|m| {
+                    m.insert(
+                        "lut".to_string(),
+                        serde_json::json!({
+                            "id": "custom",
+                            "strength": self.lut_strength,
+                            "size": cube.size,
+                            "domain_min": cube.domain_min,
+                            "domain_max": cube.domain_max,
+                            "data": cube.table,
+                        }),
+                    )
+                });
+            } else if let Some(ref lid) = self.lut_id {
+                root.as_object_mut().map(|m| {
+                    m.insert(
+                        "lut".to_string(),
+                        serde_json::json!({
+                            "id": lid,
+                            "strength": self.lut_strength,
+                        }),
+                    )
+                });
+            }
         } else if let Some(ref lid) = self.lut_id {
             root.as_object_mut().map(|m| {
                 m.insert(
@@ -1316,6 +1426,11 @@ impl DevelopSliders {
         if let Some(crop) = val.get("crop") {
             s.flip_h = crop.get("flip_h").and_then(|v| v.as_bool()).unwrap_or(false);
             s.flip_v = crop.get("flip_v").and_then(|v| v.as_bool()).unwrap_or(false);
+            if let Some(asp) = crop.get("aspect").and_then(|v| v.as_str()) {
+                if !asp.is_empty() {
+                    s.crop_aspect = asp.to_string();
+                }
+            }
             if let Some(g) = crop.get("geometry") {
                 s.straighten = g.get("angle").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
                 if let Some(r) = g.get("rect") {
@@ -1390,6 +1505,32 @@ impl DevelopSliders {
                                     }
                                 }
                             }
+                            Some("luminance_range") => {
+                                ui.kind = "Luminance";
+                                ui.shape_kind = MaskToolKind::Luminance;
+                                ui.range_min = shape.get("min").and_then(|v| v.as_f64()).unwrap_or(20.0) as f32;
+                                ui.range_max = shape.get("max").and_then(|v| v.as_f64()).unwrap_or(80.0) as f32;
+                                ui.feather = shape.get("feather").and_then(|v| v.as_f64()).unwrap_or(15.0) as f32;
+                            }
+                            Some("color_range") => {
+                                ui.kind = "Color";
+                                ui.shape_kind = MaskToolKind::Color;
+                                ui.range_hue = shape.get("hue").and_then(|v| v.as_f64()).unwrap_or(210.0) as f32;
+                                ui.range_tolerance = shape.get("tolerance").and_then(|v| v.as_f64()).unwrap_or(35.0) as f32;
+                                ui.feather = shape.get("feather").and_then(|v| v.as_f64()).unwrap_or(15.0) as f32;
+                            }
+                            Some("ai_subject") => {
+                                ui.kind = "Subject";
+                                ui.shape_kind = MaskToolKind::Subject;
+                            }
+                            Some("ai_sky") => {
+                                ui.kind = "Sky";
+                                ui.shape_kind = MaskToolKind::Sky;
+                            }
+                            Some("ai_background") => {
+                                ui.kind = "Background";
+                                ui.shape_kind = MaskToolKind::Background;
+                            }
                             _ => {
                                 ui.kind = "Linear";
                                 ui.shape_kind = MaskToolKind::Linear;
@@ -1408,20 +1549,37 @@ impl DevelopSliders {
 
         if let Some(sps) = val.get("spots").and_then(|v| v.as_array()) {
             for (idx, sp) in sps.iter().enumerate() {
-                if let Some(pt) = sp.get("points").and_then(|v| v.as_array()).and_then(|a| a.first()) {
-                    let x = pt.get("x").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32;
-                    let y = pt.get("y").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32;
+                let first_pt = sp.get("points").and_then(|v| v.as_array()).and_then(|a| a.first());
+                let coords = first_pt
+                    .and_then(|pt| {
+                        Some((
+                            pt.get("x").and_then(|v| v.as_f64())? as f32,
+                            pt.get("y").and_then(|v| v.as_f64())? as f32,
+                        ))
+                    })
+                    .or_else(|| {
+                        Some((
+                            sp.get("x").and_then(|v| v.as_f64())? as f32,
+                            sp.get("y").and_then(|v| v.as_f64())? as f32,
+                        ))
+                    });
+                if let Some((x, y)) = coords {
                     let mode_s = match sp.get("mode").and_then(|v| v.as_str()) {
                         Some("clone") => "clone",
                         Some("heal") => "heal",
                         _ => "remove",
                     };
+                    let sz = sp
+                        .get("size")
+                        .or_else(|| sp.get("radius"))
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.025) as f32;
                     s.spots.push(HealSpotUi {
                         id: format!("spot-{}", idx + 1),
                         mode: mode_s,
                         x: x.clamp(0.01, 0.99),
                         y: y.clamp(0.01, 0.99),
-                        size: sp.get("size").and_then(|v| v.as_f64()).unwrap_or(0.025) as f32,
+                        size: sz,
                         feather: sp.get("feather").and_then(|v| v.as_f64()).unwrap_or(45.0) as f32,
                         opacity: sp.get("opacity").and_then(|v| v.as_f64()).unwrap_or(100.0) as f32,
                     });
@@ -1516,9 +1674,13 @@ impl DevelopSliders {
             25.0
         };
         self.grain_roughness = base.grain_roughness;
+        self.custom_cube = None;
+        self.lut_id = base.lut_id.clone();
         if let Some(ref lid) = base.lut_id {
             self.lut_id = Some(lid.clone());
             self.lut_strength = (base.lut_strength * t).clamp(0.0, 100.0);
+        } else {
+            self.lut_strength = 100.0;
         }
         self.active_recipe_id = Some(recipe.id.to_string());
         self.recipe_strength = strength_pct;
@@ -1847,6 +2009,7 @@ pub struct AppState {
     pub cache_dir: PathBuf,
 
     // Theme & Shell
+    pub catalog_fallback_warning: Option<String>,
     pub room: Room,
     pub theme_mode: ThemeMode,
     pub surface_palette: SurfacePalette,
@@ -1900,6 +2063,8 @@ pub struct AppState {
     pub square_thumbs: HashMap<u64, image::Handle>,
     pub strip_thumbs: HashMap<u64, image::Handle>,
     pub rgba_cache: HashMap<u64, RgbaBuffer>,
+    pub thumb_lru_order: VecDeque<u64>,
+    pub cached_dynamic_accent: Option<(u64, [u8; 3])>,
 
     // Darkroom
     pub active_photo_id: Option<u64>,
@@ -1911,6 +2076,7 @@ pub struct AppState {
     pub copied_sliders: Option<DevelopSliders>,
     pub batch_sync_flags: BatchSyncFlags,
     pub darkroom_orig_rgba: Option<RgbaBuffer>,
+    pub darkroom_orig_geo_sig: Option<(bool, [i32; 4], i32, i32, bool, bool)>,
     pub darkroom_dev_rgba: Option<RgbaBuffer>,
     pub darkroom_preview: Option<image::Handle>,
     pub darkroom_original: Option<image::Handle>,
@@ -2003,9 +2169,16 @@ impl AppState {
                     .join("galleria-expressive")
             });
 
-        let core = GalleriaCore::open(&library_dir, &cache_dir)
-            .or_else(|_| GalleriaCore::in_memory())
-            .expect("GalleriaCore initialization must succeed");
+        let mut catalog_fallback_warning = None;
+        let core = match GalleriaCore::open(&library_dir, &cache_dir) {
+            Ok(c) => c,
+            Err(open_err) => {
+                catalog_fallback_warning = Some(format!(
+                    "Catalog DB error ({open_err}); running in temporary memory mode"
+                ));
+                GalleriaCore::in_memory().expect("GalleriaCore in-memory fallback must succeed")
+            }
+        };
         let saved_prefs = core.domain.state().ui_preferences.clone();
         let persisted_view = match saved_prefs.view_mode.as_str() {
             "wall" => GalleryViewMode::Wall,
@@ -2027,6 +2200,7 @@ impl AppState {
             core,
             library_dir,
             cache_dir,
+            catalog_fallback_warning: catalog_fallback_warning.clone(),
             room: Room::Photos,
             theme_mode: cfg
                 .theme_mode
@@ -2080,6 +2254,8 @@ impl AppState {
             square_thumbs: HashMap::new(),
             strip_thumbs: HashMap::new(),
             rgba_cache: HashMap::new(),
+            thumb_lru_order: VecDeque::new(),
+            cached_dynamic_accent: None,
             active_photo_id: None,
             darkroom_tab: DarkroomTab::Adjust,
             compare_mode: CompareMode::Single,
@@ -2089,6 +2265,7 @@ impl AppState {
             copied_sliders: None,
             batch_sync_flags: BatchSyncFlags::default(),
             darkroom_orig_rgba: None,
+            darkroom_orig_geo_sig: None,
             darkroom_dev_rgba: None,
             darkroom_preview: None,
             darkroom_original: None,
@@ -2215,7 +2392,105 @@ impl AppState {
                 app.detail_show_info = true;
             }
         }
+        app.refresh_dynamic_accent();
+        if let Some(ref warn) = app.catalog_fallback_warning {
+            app.toast = Some(warn.clone());
+        }
         (app, Task::none())
+    }
+
+    fn dynamic_accent_target_id(&self) -> Option<u64> {
+        if let Some(id) = self.detail_photo_id {
+            return Some(id);
+        }
+        match self.room {
+            Room::Frame => self.frame_photo_id,
+            Room::Exhibit => self.photos.get(self.exhibit_index).map(|p| p.id),
+            Room::Darkroom => self.active_photo_id,
+            Room::Photos | Room::Boards => self.frame_photo_id.or(self.active_photo_id),
+        }
+    }
+
+    pub fn refresh_dynamic_accent(&mut self) {
+        if !self.dynamic_photo_accent {
+            self.cached_dynamic_accent = None;
+            return;
+        }
+        let Some(id) = self.dynamic_accent_target_id() else {
+            self.cached_dynamic_accent = None;
+            return;
+        };
+        if self.cached_dynamic_accent.map(|(cid, _)| cid) == Some(id) {
+            return;
+        }
+        if let Some(buf) = self.rgba_cache.get(&id) {
+            self.cached_dynamic_accent = Some((id, sample_dominant_rgb(buf)));
+        }
+    }
+
+    /// Encodes active Darkroom look into the compact `galleria://recipe/v1?...` URI parsed by Android.
+    pub fn recipe_qr_uri(&self) -> String {
+        use std::fmt::Write as _;
+        let name_src = self.recipe_card_title.trim();
+        let truncated_name: String = if name_src.is_empty() {
+            "Custom Grade".to_string()
+        } else {
+            name_src.chars().take(36).collect()
+        };
+        let mut uri = format!("galleria://recipe/v1?n={}", url_encode_qr_param(&truncated_name));
+        let s = &self.sliders;
+        if s.bw {
+            uri.push_str("&bw=1");
+        }
+        if (s.temp - 6500.0).abs() > 1.0 {
+            let _ = write!(uri, "&t={:.0}", s.temp.round());
+        }
+        if s.tint.abs() > 0.5 {
+            let _ = write!(uri, "&nt={:.0}", s.tint.round());
+        }
+        if s.exposure.abs() > 0.005 {
+            let _ = write!(uri, "&e={:.2}", s.exposure);
+        }
+        if s.contrast.abs() > 0.5 {
+            let _ = write!(uri, "&c={:.0}", s.contrast.round());
+        }
+        if s.highlights.abs() > 0.5 {
+            let _ = write!(uri, "&h={:.0}", s.highlights.round());
+        }
+        if s.shadows.abs() > 0.5 {
+            let _ = write!(uri, "&s={:.0}", s.shadows.round());
+        }
+        if s.whites.abs() > 0.5 {
+            let _ = write!(uri, "&w={:.0}", s.whites.round());
+        }
+        if s.blacks.abs() > 0.5 {
+            let _ = write!(uri, "&b={:.0}", s.blacks.round());
+        }
+        if s.vibrance.abs() > 0.5 {
+            let _ = write!(uri, "&v={:.0}", s.vibrance.round());
+        }
+        if s.saturation.abs() > 0.5 {
+            let _ = write!(uri, "&a={:.0}", s.saturation.round());
+        }
+        if s.texture.abs() > 0.5 {
+            let _ = write!(uri, "&x={:.0}", s.texture.round());
+        }
+        if s.clarity.abs() > 0.5 {
+            let _ = write!(uri, "&l={:.0}", s.clarity.round());
+        }
+        if s.dehaze.abs() > 0.5 {
+            let _ = write!(uri, "&d={:.0}", s.dehaze.round());
+        }
+        if s.vignette.abs() > 0.5 {
+            let _ = write!(uri, "&g={:.0}", s.vignette.round());
+        }
+        if s.grain_amount.abs() > 0.5 {
+            let _ = write!(uri, "&r={:.0}", s.grain_amount.round());
+        }
+        if let Some(lid) = self.darkroom_lut.core_id() {
+            let _ = write!(uri, "&lut={}", url_encode_qr_param(lid));
+        }
+        uri
     }
 
     pub fn tokens(&self) -> PaletteTokens {
@@ -2224,15 +2499,11 @@ impl AppState {
         } else {
             let base = PaletteTokens::resolve(self.theme_mode, self.surface_palette, self.accent);
             if self.dynamic_photo_accent {
-                let target_id = self
-                    .hovered_photo_id
-                    .or(self.detail_photo_id)
-                    .or(self.frame_photo_id)
-                    .or(self.active_photo_id)
-                    .or_else(|| self.photos.get(self.exhibit_index).map(|p| p.id));
-                if let Some(id) = target_id {
-                    if let Some(buf) = self.rgba_cache.get(&id) {
-                        return base.with_dynamic_accent(sample_dominant_rgb(buf));
+                if let (Some(target_id), Some((cached_id, rgb))) =
+                    (self.dynamic_accent_target_id(), self.cached_dynamic_accent)
+                {
+                    if target_id == cached_id {
+                        return base.with_dynamic_accent(rgb);
                     }
                 }
             }
@@ -2272,6 +2543,7 @@ impl AppState {
         let json = serde_json::to_string(&bundle).unwrap_or_else(|_| "{}".to_string());
         match ActiveLanServer::start(self.lan_sync_port, "Galleria Studio".into(), json) {
             Ok(srv) => {
+                srv.set_media_inbox_dir(self.library_dir.join("mobile-uploads"));
                 self.lan_sync_port = srv.port;
                 self.lan_sync_pin = srv.pin.clone();
                 self.lan_sync_running = true;
@@ -2429,6 +2701,38 @@ impl AppState {
         self.square_thumbs.remove(&id);
         self.strip_thumbs.remove(&id);
         self.rgba_cache.remove(&id);
+        self.thumb_lru_order.retain(|&x| x != id);
+        if self.cached_dynamic_accent.map(|(cid, _)| cid) == Some(id) {
+            self.cached_dynamic_accent = None;
+        }
+    }
+
+    fn evict_thumbnail_cache_if_needed(&mut self) {
+        let protected: [Option<u64>; 4] = [
+            self.active_photo_id,
+            self.detail_photo_id,
+            self.frame_photo_id,
+            self.photos.get(self.exhibit_index).map(|p| p.id),
+        ];
+        let mut attempts = 0usize;
+        let max_attempts = self.thumb_lru_order.len();
+        while self.rgba_cache.len() >= MAX_CACHED_THUMB_PHOTOS && attempts < max_attempts {
+            attempts += 1;
+            let Some(oldest) = self.thumb_lru_order.pop_front() else {
+                break;
+            };
+            if protected.iter().any(|p| *p == Some(oldest)) {
+                self.thumb_lru_order.push_back(oldest);
+                continue;
+            }
+            self.thumb_handles.remove(&oldest);
+            self.expressive_thumbs.remove(&oldest);
+            self.wall_thumbs.remove(&oldest);
+            self.mosaic_thumbs.remove(&oldest);
+            self.square_thumbs.remove(&oldest);
+            self.strip_thumbs.remove(&oldest);
+            self.rgba_cache.remove(&oldest);
+        }
     }
 
     pub fn title(&self) -> String {
@@ -2583,7 +2887,14 @@ impl AppState {
                         Some(&detail.summary.folder_rel),
                     );
                     if let Some(lid) = self.core.domain.state().photo_luts.get(&sync_key) {
-                        apply_builtin_lut_rgba(&mut px, LutPresetId::from_core_id(lid), 100.0);
+                        let lut_strength = detail
+                            .develop
+                            .get("lut")
+                            .and_then(|l| l.get("strength"))
+                            .and_then(|v| v.as_f64())
+                            .map(|v| (v as f32).clamp(0.0, 100.0))
+                            .unwrap_or(100.0);
+                        apply_builtin_lut_rgba(&mut px, LutPresetId::from_core_id(lid), lut_strength);
                     }
                     Some(RgbaBuffer {
                         width: frame.width,
@@ -2644,7 +2955,13 @@ impl AppState {
             id,
             image::Handle::from_rgba(strip.width, strip.height, strip.bytes),
         );
+        self.evict_thumbnail_cache_if_needed();
+        self.thumb_lru_order.retain(|&x| x != id);
+        self.thumb_lru_order.push_back(id);
         self.rgba_cache.insert(id, raw_buf);
+        if self.dynamic_photo_accent && self.dynamic_accent_target_id() == Some(id) {
+            self.refresh_dynamic_accent();
+        }
     }
 
     fn refresh_exhibit_ambient(&mut self) {
@@ -2654,6 +2971,7 @@ impl AppState {
                 self.exhibit_ambient_rgb = sample_dominant_rgb(buf);
             }
         }
+        self.refresh_dynamic_accent();
     }
 
     fn rebuild_detail_focus_peak(&mut self) {
@@ -2708,11 +3026,14 @@ impl AppState {
             }];
             let path = detail.summary.path.clone();
             let _ = self.core.develop.load_source(&path);
+            let apply_crop = self.darkroom_tab != DarkroomTab::Crop;
+            let geo_json = self.sliders.geometry_only_json(apply_crop);
+            let geo_sig = self.sliders.geo_signature(apply_crop);
             let t0 = self.core.develop.next_ticket();
             if let Ok(Some(orig)) = self.core.develop.render_frame(
                 t0,
                 &path,
-                &serde_json::json!({}),
+                &geo_json,
                 false,
                 1400,
                 false,
@@ -2723,6 +3044,7 @@ impl AppState {
                     bytes: (*orig.rgba).clone(),
                 };
                 self.darkroom_orig_rgba = Some(orig_buf.clone());
+                self.darkroom_orig_geo_sig = Some(geo_sig);
                 let mut orig_bytes = orig_buf.bytes;
                 let rad = (orig.width.min(orig.height) as f32 * 0.020).clamp(10.0, 24.0);
                 round_rgba_corners_in_place(&mut orig_bytes, orig.width, orig.height, rad);
@@ -2733,6 +3055,7 @@ impl AppState {
                 ));
             }
             self.render_darkroom_frame(false);
+            self.refresh_dynamic_accent();
             if self.darkroom_tab == DarkroomTab::Recipes {
                 self.ensure_recipe_thumbnails();
             }
@@ -2824,6 +3147,35 @@ impl AppState {
             return;
         };
         let apply_crop = self.darkroom_tab != DarkroomTab::Crop;
+        let geo_sig = self.sliders.geo_signature(apply_crop);
+        if self.darkroom_orig_geo_sig != Some(geo_sig) || self.darkroom_orig_rgba.is_none() {
+            let geo_json = self.sliders.geometry_only_json(apply_crop);
+            let t0 = self.core.develop.next_ticket();
+            if let Ok(Some(orig)) = self.core.develop.render_frame(
+                t0,
+                &photo.path,
+                &geo_json,
+                draft,
+                if draft { 680 } else { 1400 },
+                false,
+            ) {
+                let orig_buf = RgbaBuffer {
+                    width: orig.width,
+                    height: orig.height,
+                    bytes: (*orig.rgba).clone(),
+                };
+                self.darkroom_orig_rgba = Some(orig_buf.clone());
+                self.darkroom_orig_geo_sig = Some(geo_sig);
+                let mut orig_bytes = orig_buf.bytes;
+                let rad = (orig.width.min(orig.height) as f32 * 0.020).clamp(10.0, 24.0);
+                round_rgba_corners_in_place(&mut orig_bytes, orig.width, orig.height, rad);
+                self.darkroom_original = Some(image::Handle::from_rgba(
+                    orig.width,
+                    orig.height,
+                    orig_bytes,
+                ));
+            }
+        }
         let settings = self.sliders.to_lightcraft_json_for_render(apply_crop);
         let ticket = self.core.develop.next_ticket();
         let max_edge = if draft { 680 } else { 1400 };
@@ -2894,6 +3246,7 @@ impl AppState {
                 composed.bytes,
             ));
         }
+        self.refresh_dynamic_accent();
     }
 
     fn rebuild_board_preview(&mut self) {
@@ -2982,6 +3335,7 @@ impl AppState {
                         self.refresh_photos();
                     }
                 }
+                self.refresh_dynamic_accent();
             }
             Message::ToggleThemeMode => {
                 self.theme_mode = match self.theme_mode {
@@ -3000,6 +3354,7 @@ impl AppState {
             }
             Message::ToggleDynamicPhotoAccent => {
                 self.dynamic_photo_accent = !self.dynamic_photo_accent;
+                self.refresh_dynamic_accent();
                 self.persist_ui_prefs();
                 self.set_toast(if self.dynamic_photo_accent {
                     "Dynamic Photo Accent enabled"
@@ -3134,6 +3489,7 @@ impl AppState {
                 if let Some(p) = self.photos.iter().find(|p| p.id == id).cloned() {
                     self.ensure_thumbnail(p.id, &p.path, 1400);
                 }
+                self.refresh_dynamic_accent();
             }
             Message::CloseDetail => {
                 self.detail_photo_id = None;
@@ -3141,6 +3497,7 @@ impl AppState {
                 self.detail_pan = [0.0, 0.0];
                 self.detail_focus_peak = false;
                 self.detail_focus_handle = None;
+                self.refresh_dynamic_accent();
             }
             Message::StepDetail(delta) => {
                 if let Some(curr) = self.detail_photo_id {
@@ -3156,6 +3513,7 @@ impl AppState {
                             if self.detail_focus_peak {
                                 self.rebuild_detail_focus_peak();
                             }
+                            self.refresh_dynamic_accent();
                         }
                     }
                 }
@@ -3377,12 +3735,32 @@ impl AppState {
                 }
             }
             Message::PollLanSync => {
-                let incoming = if let Some(ref srv) = self.lan_server {
-                    srv.drain_incoming()
+                let (incoming, uploads) = if let Some(ref srv) = self.lan_server {
+                    (srv.drain_incoming(), srv.drain_uploads())
                 } else {
-                    Vec::new()
+                    (Vec::new(), Vec::new())
                 };
-                if !incoming.is_empty() {
+                let mut uploaded_count = 0usize;
+                if !uploads.is_empty() {
+                    let inbox_dir = self.library_dir.join("mobile-uploads");
+                    if inbox_dir.exists() {
+                        let cancel = AtomicBool::new(false);
+                        if let Ok(rep) = self.core.catalog.import_folder(&inbox_dir, &cancel, |_| {}) {
+                            uploaded_count = rep.imported;
+                            if uploaded_count > 0 {
+                                self.core
+                                    .domain
+                                    .register_library_root(&inbox_dir.to_string_lossy());
+                            }
+                        }
+                    }
+                    if uploaded_count == 0 {
+                        uploaded_count = uploads.len();
+                    }
+                    let _ = self.core.domain.save();
+                    self.refresh_photos();
+                }
+                if !incoming.is_empty() || uploaded_count > 0 {
                     let mut total_photos = 0usize;
                     let mut total_recipes = 0usize;
                     let mut last_peer = String::from("Peer");
@@ -3418,9 +3796,15 @@ impl AppState {
                             srv.update_local_bundle(j);
                         }
                     }
-                    self.set_toast(format!(
-                        "LAN Sync from {last_peer} ({last_ip}): merged {total_photos} photos & {total_recipes} recipes"
-                    ));
+                    if total_photos > 0 || total_recipes > 0 {
+                        self.set_toast(format!(
+                            "LAN Sync from {last_peer} ({last_ip}): merged {total_photos} photos, {total_recipes} recipes (+{uploaded_count} uploads)"
+                        ));
+                    } else {
+                        self.set_toast(format!(
+                            "Imported {uploaded_count} photo(s) from mobile LAN upload"
+                        ));
+                    }
                 }
             }
             Message::CopyLanPairingUri => {
@@ -3548,7 +3932,19 @@ impl AppState {
                     let cur = self.sliders.to_lightcraft_json();
                     match self.core.develop.auto_enhance(&photo.path, &cur) {
                         Ok(auto_json) => {
-                            self.sliders = DevelopSliders::from_lightcraft_json(&auto_json);
+                            let patch = DevelopSliders::from_lightcraft_json(&auto_json);
+                            self.sliders.wb_mode = patch.wb_mode;
+                            self.sliders.wb_preset = patch.wb_preset;
+                            self.sliders.temp = patch.temp;
+                            self.sliders.tint = patch.tint;
+                            self.sliders.exposure = patch.exposure;
+                            self.sliders.contrast = patch.contrast;
+                            self.sliders.highlights = patch.highlights;
+                            self.sliders.shadows = patch.shadows;
+                            self.sliders.whites = patch.whites;
+                            self.sliders.blacks = patch.blacks;
+                            self.sliders.vibrance = patch.vibrance;
+                            self.sliders.saturation = patch.saturation;
                             self.render_darkroom_frame(false);
                             self.push_history("Auto Tone");
                             self.set_toast("Applied LightCraft Auto Tone");
@@ -3856,6 +4252,11 @@ impl AppState {
                 self.sliders = DevelopSliders::default();
                 self.darkroom_lut = LutPresetId::None;
                 self.darkroom_soft_proof = SoftProofProfileId::Off;
+                if let Some(photo) = self.active_photo().cloned() {
+                    let key = build_photo_sync_key(&photo.filename, Some(&photo.folder_rel));
+                    self.core.domain.state_mut().photo_luts.remove(&key);
+                    let _ = self.core.domain.save();
+                }
                 self.render_darkroom_frame(false);
                 self.push_history("Reset All");
                 self.set_toast("Reset all darkroom adjustments");
@@ -3864,6 +4265,12 @@ impl AppState {
                 if let Some(rec) = self.film_recipes.iter().find(|r| r.id == recipe_id).cloned() {
                     let strength = self.sliders.recipe_strength;
                     self.sliders.apply_recipe(&rec, strength);
+                    self.darkroom_lut = self
+                        .sliders
+                        .lut_id
+                        .as_deref()
+                        .map(LutPresetId::from_core_id)
+                        .unwrap_or(LutPresetId::None);
                     self.render_darkroom_frame(false);
                     self.push_history(format!("Recipe: {}", rec.name));
                     self.set_toast(format!("Applied {} ({})", rec.name, rec.stock_code));
@@ -3951,17 +4358,14 @@ impl AppState {
                 return iced::clipboard::write(json_str);
             }
             Message::ExportRecipeQrPng => {
-                let payload = serde_json::to_string(&serde_json::json!({
-                    "t": self.recipe_card_title,
-                    "exp": (self.sliders.exposure * 100.0).round() / 100.0,
-                    "con": self.sliders.contrast,
-                    "temp": self.sliders.temp,
-                    "sat": self.sliders.saturation,
-                    "vib": self.sliders.vibrance,
-                    "lut": self.darkroom_lut.core_id(),
-                }))
-                .unwrap_or_else(|_| "galleria://recipe".to_string());
-                let (w, h, bytes) = render_qr_rgba(&payload, 8, 4);
+                let payload = self.recipe_qr_uri();
+                let (w, h, bytes) = match try_render_qr_rgba(&payload, 8, 4) {
+                    Ok(img) => img,
+                    Err(e) => {
+                        self.set_toast(format!("Recipe QR error: {e}"));
+                        return Task::none();
+                    }
+                };
                 let buf = RgbaBuffer { width: w, height: h, bytes };
                 if let Some(out) = rfd::FileDialog::new()
                     .set_title("Export Recipe QR Card PNG")
@@ -4003,15 +4407,12 @@ impl AppState {
             }
             Message::AddMask(kind) => {
                 let n = self.sliders.masks.len() + 1;
-                self.active_mask_tool = match kind {
-                    "Radial" => MaskToolKind::Radial,
-                    "Brush" => MaskToolKind::Brush,
-                    _ => MaskToolKind::Linear,
-                };
-                self.sliders.masks.push(MaskLayerUi::new(kind, n));
+                let (canonical_kind, tool_kind) = mask_kind_from_label(kind);
+                self.active_mask_tool = tool_kind;
+                self.sliders.masks.push(MaskLayerUi::new(canonical_kind, n));
                 self.active_mask_idx = self.sliders.masks.len() - 1;
                 self.render_darkroom_frame(false);
-                self.set_toast(format!("Added {kind} mask layer"));
+                self.set_toast(format!("Added {canonical_kind} mask layer"));
             }
             Message::SelectMask(idx) => {
                 if idx < self.sliders.masks.len() {
@@ -4023,11 +4424,7 @@ impl AppState {
                 self.active_mask_tool = tool;
                 if let Some(m) = self.sliders.masks.get_mut(self.active_mask_idx) {
                     m.shape_kind = tool;
-                    m.kind = match tool {
-                        MaskToolKind::Linear => "Linear",
-                        MaskToolKind::Radial => "Radial",
-                        MaskToolKind::Brush => "Brush",
-                    };
+                    m.kind = label_from_mask_tool(tool);
                 }
             }
             Message::SetMaskSlider(axis, val) => {
@@ -4653,6 +5050,14 @@ impl AppState {
                         .save_file()
                     {
                         if let Some(src) = self.rgba_cache.get(&photo.id) {
+                            let mut work = src.clone();
+                            if self.frame_soft_proof != SoftProofProfileId::Off {
+                                let _ = apply_soft_proof_rgba(
+                                    &mut work.bytes,
+                                    self.frame_soft_proof,
+                                    false,
+                                );
+                            }
                             let meta = FramePrintMeta {
                                 exif_line: &exif_line,
                                 watermark_text: &wm,
@@ -4661,7 +5066,7 @@ impl AppState {
                                 crop_marks: self.frame_include_bleed,
                             };
                             let buf = compose_framed_print_with_meta(
-                                src,
+                                &work,
                                 &self.frame_recipe,
                                 target_edge,
                                 &meta,
@@ -4711,7 +5116,14 @@ impl AppState {
                             }
                         }
                     }
-                    self.set_toast(format!("Batch framed {exported} archival prints"));
+                    if self.photos.len() > 24 {
+                        self.set_toast(format!(
+                            "Batch framed {exported} prints (capped at first 24 of {})",
+                            self.photos.len()
+                        ));
+                    } else {
+                        self.set_toast(format!("Batch framed {exported} archival prints"));
+                    }
                 }
             }
 
@@ -4774,17 +5186,20 @@ impl AppState {
                 }
             }
             Message::AssignPhotoToActiveSlot(photo_id) => {
-                let needed = self.board_config.template.meta().slot_count;
+                let needed = self.board_config.template.meta().slot_count.max(1);
                 self.board_slot_ids.resize(needed, None);
+                self.board_transforms.resize_with(needed, SlotTransform::default);
+                self.board_active_slot = self.board_active_slot.min(needed - 1);
                 self.board_slot_ids[self.board_active_slot] = Some(photo_id);
-                self.board_active_slot = (self.board_active_slot + 1) % needed.max(1);
+                self.board_active_slot = (self.board_active_slot + 1) % needed;
                 self.rebuild_board_preview();
                 self.persist_board();
             }
             Message::SwapBoardSlots => {
                 let len = self.board_slot_ids.len();
                 if len >= 2 {
-                    let a = self.board_active_slot;
+                    self.board_transforms.resize_with(len, SlotTransform::default);
+                    let a = self.board_active_slot.min(len - 1);
                     let b = (a + 1) % len;
                     self.board_slot_ids.swap(a, b);
                     self.board_transforms.swap(a, b);
@@ -4965,9 +5380,11 @@ impl AppState {
                             .replace('<', "&lt;")
                             .replace('>', "&gt;")
                             .replace('"', "&quot;")
+                            .replace('\'', "&#39;")
                     };
                     let mut items = String::new();
                     let list: Vec<PhotoSummary> = self.photos.iter().take(24).cloned().collect();
+                    let rendered_count = list.len();
                     for (i, p) in list.iter().enumerate() {
                         self.ensure_thumbnail(p.id, &p.path, 960);
                         let b64_img = self
@@ -5007,17 +5424,35 @@ impl AppState {
                             esc(stem),
                         ));
                     }
+                    let subtitle = if self.photos.len() > rendered_count {
+                        format!(
+                            "{rendered_count} Plates (first 24 of {}) · Curated in Galleria Expressive · Use ← / → keys",
+                            self.photos.len()
+                        )
+                    } else {
+                        format!(
+                            "{rendered_count} Plates · Curated in Galleria Expressive · Use ← / → keys"
+                        )
+                    };
                     let html = format!(
                         "<!doctype html><html><head><meta charset='utf-8'><title>Galleria Exhibition Monograph</title></head>\
                         <body style='max-width:860px;margin:64px auto;padding:0 24px;background:#f4f0e8;color:#1c1917'>\
                         <h1 style='font-family:Georgia,serif;font-size:40px;font-weight:400'>Galleria Exhibition Monograph</h1>\
-                        <p style='font-family:monospace;font-size:12px;color:#666'>{} Plates · Curated in Galleria Expressive · Use ← / → keys</p>{items}\
+                        <p style='font-family:monospace;font-size:12px;color:#666'>{subtitle}</p>{items}\
                         <script>let idx=0;const p=[...document.querySelectorAll('.plate')];addEventListener('keydown',e=>{{if(e.key==='ArrowRight')idx=Math.min(p.length-1,idx+1);else if(e.key==='ArrowLeft')idx=Math.max(0,idx-1);else return;p[idx]?.scrollIntoView({{behavior:'smooth',block:'center'}});}});</script>\
-                        </body></html>",
-                        self.photos.len()
+                        </body></html>"
                     );
                     match std::fs::write(&out, html) {
-                        Ok(()) => self.set_toast("Exported self-contained Exhibition Monograph HTML"),
+                        Ok(()) => {
+                            if self.photos.len() > rendered_count {
+                                self.set_toast(format!(
+                                    "Exported Exhibition Monograph HTML (first {rendered_count} of {} plates)",
+                                    self.photos.len()
+                                ));
+                            } else {
+                                self.set_toast("Exported self-contained Exhibition Monograph HTML");
+                            }
+                        }
                         Err(e) => self.set_toast(format!("Monograph export error: {e}")),
                     }
                 }

@@ -19,6 +19,11 @@ pub enum MaskToolKind {
     Linear,
     Radial,
     Brush,
+    Luminance,
+    Color,
+    Subject,
+    Sky,
+    Background,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -220,12 +225,20 @@ impl canvas::Program<Message> for StageOverlayCanvas {
                     }
                     if let Some(target_ar) = aspect {
                         if handle != CropDragHandle::Inside && *target_ar > 0.05 {
-                            let cur_w_px = (r - l) * w;
-                            let want_h = (cur_w_px / *target_ar / h).clamp(min_span, 1.0);
-                            if matches!(handle, CropDragHandle::TopLeft | CropDragHandle::TopRight | CropDragHandle::Top) {
-                                t = (b - want_h).clamp(0.0, b - min_span);
+                            if matches!(handle, CropDragHandle::Top | CropDragHandle::Bottom) {
+                                let cur_h_px = (b - t) * h;
+                                let want_w = (cur_h_px * *target_ar / w).clamp(min_span, 1.0);
+                                let cx = ((l + r) * 0.5).clamp(want_w * 0.5, 1.0 - want_w * 0.5);
+                                l = (cx - want_w * 0.5).clamp(0.0, 1.0 - min_span);
+                                r = (l + want_w).clamp(l + min_span, 1.0);
                             } else {
-                                b = (t + want_h).clamp(t + min_span, 1.0);
+                                let cur_w_px = (r - l) * w;
+                                let want_h = (cur_w_px / *target_ar / h).clamp(min_span, 1.0);
+                                if matches!(handle, CropDragHandle::TopLeft | CropDragHandle::TopRight) {
+                                    t = (b - want_h).clamp(0.0, b - min_span);
+                                } else {
+                                    b = (t + want_h).clamp(t + min_span, 1.0);
+                                }
                             }
                         }
                     }
@@ -258,6 +271,9 @@ impl canvas::Program<Message> for StageOverlayCanvas {
                         MaskToolKind::Brush => {
                             Some(Action::publish(Message::AppendMaskBrushPoint(nx, ny, true)).and_capture())
                         }
+                        MaskToolKind::Luminance | MaskToolKind::Color | MaskToolKind::Subject | MaskToolKind::Sky | MaskToolKind::Background => {
+                            None
+                        }
                     }
                 }
                 Event::Mouse(mouse::Event::CursorMoved { .. }) => {
@@ -281,6 +297,9 @@ impl canvas::Program<Message> for StageOverlayCanvas {
                         }
                         MaskToolKind::Brush => {
                             Some(Action::publish(Message::AppendMaskBrushPoint(nx, ny, false)).and_capture())
+                        }
+                        MaskToolKind::Luminance | MaskToolKind::Color | MaskToolKind::Subject | MaskToolKind::Sky | MaskToolKind::Background => {
+                            None
                         }
                     }
                 }
@@ -483,13 +502,27 @@ impl canvas::Program<Message> for StageOverlayCanvas {
                     let p0 = Point::new(sx * w, sy * h);
                     let p1 = Point::new(ex * w, ey * h);
                     if *show_overlay {
-                        let half_h = (ey - sy).hypot(ex - sx) * h.min(w) * 0.35;
-                        let top_y = sy.min(ey) * h;
-                        frame.fill_rectangle(
-                            Point::new(0.0, 0.0),
-                            Size::new(w, (top_y + half_h * 0.5).clamp(24.0, h)),
-                            rubylith,
-                        );
+                        // Fill angled half-plane on the `p0` start side of the gradient line
+                        let vx = p1.x - p0.x;
+                        let vy = p1.y - p0.y;
+                        let len = vx.hypot(vy).max(1.0);
+                        let nx = -vy / len;
+                        let ny = vx / len;
+                        let back_x = -vx / len;
+                        let back_y = -vy / len;
+                        let diag = w.hypot(h) * 2.0;
+                        let a = Point::new(p0.x + nx * diag, p0.y + ny * diag);
+                        let b = Point::new(p0.x - nx * diag, p0.y - ny * diag);
+                        let c = Point::new(b.x + back_x * diag, b.y + back_y * diag);
+                        let d = Point::new(a.x + back_x * diag, a.y + back_y * diag);
+                        let poly = Path::new(|pb| {
+                            pb.move_to(a);
+                            pb.line_to(b);
+                            pb.line_to(c);
+                            pb.line_to(d);
+                            pb.close();
+                        });
+                        frame.fill(&poly, rubylith);
                     }
                     frame.stroke(
                         &Path::line(p0, p1),
@@ -502,12 +535,26 @@ impl canvas::Program<Message> for StageOverlayCanvas {
                 }
                 if let Some([cx, cy, rx, ry, _feather]) = *radial {
                     let c = Point::new(cx * w, cy * h);
-                    let rad = (rx * w).max(ry * h).max(16.0);
+                    let rx_px = (rx * w).max(12.0);
+                    let ry_px = (ry * h).max(12.0);
+                    let ellipse = Path::new(|pb| {
+                        let steps = 40usize;
+                        for step in 0..steps {
+                            let theta = (step as f32 / steps as f32) * std::f32::consts::TAU;
+                            let pt = Point::new(c.x + rx_px * theta.cos(), c.y + ry_px * theta.sin());
+                            if step == 0 {
+                                pb.move_to(pt);
+                            } else {
+                                pb.line_to(pt);
+                            }
+                        }
+                        pb.close();
+                    });
                     if *show_overlay {
-                        frame.fill(&Path::circle(c, rad), rubylith);
+                        frame.fill(&ellipse, rubylith);
                     }
                     frame.stroke(
-                        &Path::circle(c, rad),
+                        &ellipse,
                         Stroke::default().with_color(Color::WHITE).with_width(1.8),
                     );
                     frame.fill(&Path::circle(c, 4.5), Color::WHITE);

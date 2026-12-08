@@ -499,6 +499,20 @@ fn linear_to_srgb(c: f32) -> f32 {
     }
 }
 
+fn normalize_color_space(raw: Option<&str>) -> String {
+    match raw
+        .unwrap_or("srgb")
+        .trim()
+        .to_ascii_lowercase()
+        .replace('_', "-")
+        .as_str()
+    {
+        "display-p3" | "p3" => "display-p3".to_string(),
+        "adobe-rgb" | "adobergb" => "adobe-rgb".to_string(),
+        _ => "srgb".to_string(),
+    }
+}
+
 fn convert_srgb_triplet(r: f32, g: f32, b: f32, color_space: &str) -> (f32, f32, f32) {
     match color_space {
         "display-p3" => {
@@ -544,7 +558,8 @@ fn encode_tiff_16_rgb(width: usize, height: usize, rgba8: &[u8], color_space: &s
     }
     let pixel_count = width.checked_mul(height).ok_or("Image dimensions overflow")?;
     let pixel_byte_len = pixel_count.checked_mul(6).ok_or("TIFF buffer size overflow")?;
-    let cs_label = match color_space {
+    let cs = normalize_color_space(Some(color_space));
+    let cs_label = match cs.as_str() {
         "display-p3" => "Display P3",
         "adobe-rgb" => "Adobe RGB (1998)",
         _ => "sRGB IEC61966-2.1",
@@ -561,7 +576,11 @@ fn encode_tiff_16_rgb(width: usize, height: usize, rgba8: &[u8], color_space: &s
     let software_offset = yres_offset + 8;
     let raw_strip_offset = software_offset + software_bytes.len() as u32;
     let strip_offset = raw_strip_offset + (raw_strip_offset % 2);
-    let total_bytes = strip_offset as usize + pixel_byte_len;
+    let strip_byte_len = u32::try_from(pixel_byte_len)
+        .map_err(|_| "TIFF image exceeds 4 GiB strip limit".to_string())?;
+    let total_bytes = (strip_offset as usize)
+        .checked_add(pixel_byte_len)
+        .ok_or("TIFF total buffer overflow")?;
 
     let mut out = vec![0u8; total_bytes];
     out[0] = 0x49;
@@ -594,7 +613,7 @@ fn encode_tiff_16_rgb(width: usize, height: usize, rgba8: &[u8], color_space: &s
     write_entry(273, 4, 1, strip_offset);
     write_entry(277, 3, 1, 3);
     write_entry(278, 4, 1, height as u32);
-    write_entry(279, 4, 1, pixel_byte_len as u32);
+    write_entry(279, 4, 1, strip_byte_len);
     write_entry(282, 5, 1, xres_offset);
     write_entry(283, 5, 1, yres_offset);
     write_entry(305, 2, software_bytes.len() as u32, software_offset);
@@ -620,7 +639,7 @@ fn encode_tiff_16_rgb(width: usize, height: usize, rgba8: &[u8], color_space: &s
             px[0] as f32 / 255.0,
             px[1] as f32 / 255.0,
             px[2] as f32 / 255.0,
-            color_space,
+            &cs,
         );
         let r16 = (r * 65535.0).round().clamp(0.0, 65535.0) as u16;
         let g16 = (g * 65535.0).round().clamp(0.0, 65535.0) as u16;
@@ -1242,10 +1261,77 @@ pub fn export_target_allowed(input: &Path, output: &Path, format: &str) -> Resul
     if output == input {
         return Err("Export would overwrite the original photograph");
     }
-    if output.parent().is_none() {
+    if let Ok(meta) = std::fs::symlink_metadata(output) {
+        if meta.file_type().is_symlink() {
+            return Err("Refusing to write export through a symlink");
+        }
+    }
+    let Some(parent) = output.parent() else {
         return Err("Export path must specify a valid destination directory");
+    };
+    let in_canon = std::fs::canonicalize(input).ok();
+    let out_canon = if output.exists() {
+        std::fs::canonicalize(output).ok()
+    } else if let (Ok(p_canon), Some(name)) = (std::fs::canonicalize(parent), output.file_name()) {
+        Some(p_canon.join(name))
+    } else {
+        None
+    };
+    if let (Some(a), Some(b)) = (in_canon, out_canon) {
+        if a == b {
+            return Err("Export would overwrite the original photograph");
+        }
     }
     Ok(())
+}
+
+fn encode_rendered_export(
+    mut img: lightcraft_raster::Rgba8,
+    settings: &serde_json::Value,
+    bokeh_params: Option<&LensBlurPostParams>,
+    options: &ExportFormatOptions,
+    fmt: &str,
+) -> Result<Vec<u8>, String> {
+    {
+        let (w, h) = (img.width, img.height);
+        let pixels_mut: &mut [u8] = bytemuck::cast_slice_mut(&mut img.data);
+        if let Some(bp) = bokeh_params {
+            apply_shape_bokeh_rgba(pixels_mut, w, h, bp);
+        }
+        apply_export_lut_rgba(pixels_mut, settings);
+    }
+
+    let color_space = normalize_color_space(options.color_space.as_deref());
+
+    // 16-bit TIFF handles color space conversion at full 16-bit precision directly
+    if (fmt == "tiff" || fmt == "tif") && options.bit_depth == Some(16) {
+        let pixels: &[u8] = bytemuck::cast_slice(&img.data);
+        return encode_tiff_16_rgb(img.width, img.height, pixels, &color_space);
+    }
+
+    {
+        let pixels_mut: &mut [u8] = bytemuck::cast_slice_mut(&mut img.data);
+        apply_color_space_rgba8(pixels_mut, &color_space);
+    }
+
+    let enc = EncodeImage::rgba8(&img);
+    let meta = EncodeMeta::default();
+    let quality = options.quality.clamp(1, 100);
+    let subsampling = if quality >= 90 {
+        ChromaSubsampling::S444
+    } else {
+        ChromaSubsampling::S422
+    };
+
+    match fmt {
+        "jpeg" | "jpg" => encode::encode_jpeg(&enc, quality, subsampling, &meta),
+        "png" => encode::encode_png(&enc, &meta),
+        "webp" => encode::encode_webp_lossless(&enc, &meta),
+        "tiff" | "tif" => encode::encode_tiff(&enc, TiffCompression::Deflate, &meta),
+        "avif" => encode::encode_avif(&enc, quality, 6, &meta),
+        other => return Err(format!("Unsupported export format: {other}")),
+    }
+    .map_err(|e| format!("Encode error: {e}"))
 }
 
 impl DevelopSession {
@@ -1518,54 +1604,28 @@ impl DevelopSession {
             let (nw, nh) = lightcraft_pipeline::native_output_size(src.width, src.height, &s);
             RenderRequest::fit(nw.round().max(1.0) as usize, nh.round().max(1.0) as usize)
         };
-        let mut img = render(&src, &info, &s, &req).image;
-        {
-            let (w, h) = (img.width, img.height);
-            let pixels_mut: &mut [u8] = bytemuck::cast_slice_mut(&mut img.data);
-            if let Some(ref bp) = bokeh_params {
-                apply_shape_bokeh_rgba(pixels_mut, w, h, bp);
-            }
-            apply_export_lut_rgba(pixels_mut, settings);
+        let img = render(&src, &info, &s, &req).image;
+        let bytes = encode_rendered_export(
+            img,
+            settings,
+            bokeh_params.as_ref(),
+            options,
+            &fmt,
+        )?;
+        let out_parent = out.parent().unwrap_or_else(|| Path::new("."));
+        let tmp_name = format!(
+            ".{}.galleria-tmp-{}",
+            out.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("export"),
+            std::process::id()
+        );
+        let tmp_path = out_parent.join(tmp_name);
+        std::fs::write(&tmp_path, bytes).map_err(|e| format!("Export write error: {e}"))?;
+        if let Err(e) = std::fs::rename(&tmp_path, out) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(format!("Export finalize error: {e}"));
         }
-
-        let color_space = options
-            .color_space
-            .as_deref()
-            .unwrap_or("srgb")
-            .to_ascii_lowercase();
-
-        // 16-bit TIFF handles color space conversion at full 16-bit precision directly
-        if (fmt == "tiff" || fmt == "tif") && options.bit_depth == Some(16) {
-            let pixels: &[u8] = bytemuck::cast_slice(&img.data);
-            let bytes = encode_tiff_16_rgb(img.width, img.height, pixels, &color_space)?;
-            std::fs::write(output_path, bytes).map_err(|e| format!("Export write error: {e}"))?;
-            return Ok(());
-        }
-
-        {
-            let pixels_mut: &mut [u8] = bytemuck::cast_slice_mut(&mut img.data);
-            apply_color_space_rgba8(pixels_mut, &color_space);
-        }
-
-        let enc = EncodeImage::rgba8(&img);
-        let meta = EncodeMeta::default();
-        let subsampling = if options.quality >= 90 {
-            ChromaSubsampling::S444
-        } else {
-            ChromaSubsampling::S422
-        };
-
-        let bytes = match fmt.as_str() {
-            "jpeg" | "jpg" => encode::encode_jpeg(&enc, options.quality, subsampling, &meta),
-            "png" => encode::encode_png(&enc, &meta),
-            "webp" => encode::encode_webp_lossless(&enc, &meta),
-            "tiff" | "tif" => encode::encode_tiff(&enc, TiffCompression::Deflate, &meta),
-            "avif" => encode::encode_avif(&enc, options.quality.clamp(1, 100), 6, &meta),
-            other => return Err(format!("Unsupported export format: {other}")),
-        }
-        .map_err(|e| format!("Encode error: {e}"))?;
-
-        std::fs::write(output_path, bytes).map_err(|e| format!("Export write error: {e}"))?;
         Ok(())
     }
 
@@ -1777,30 +1837,8 @@ impl DevelopSession {
             RenderRequest::fit(nw.round().max(1.0) as usize, nh.round().max(1.0) as usize)
         };
 
-        let mut img = render(&src, &info, &s, &req).image;
-        if let Some(ref bp) = bokeh_params {
-            let (w, h) = (img.width, img.height);
-            let pixels_mut: &mut [u8] = bytemuck::cast_slice_mut(&mut img.data);
-            apply_shape_bokeh_rgba(pixels_mut, w, h, bp);
-        }
-        let enc = EncodeImage::rgba8(&img);
-        let meta = EncodeMeta::default();
-        let quality = options.quality.clamp(1, 100);
-        let subsampling = if quality >= 90 {
-            ChromaSubsampling::S444
-        } else {
-            ChromaSubsampling::S422
-        };
-
-        match fmt.as_str() {
-            "jpeg" | "jpg" => encode::encode_jpeg(&enc, quality, subsampling, &meta),
-            "png" => encode::encode_png(&enc, &meta),
-            "webp" => encode::encode_webp_lossless(&enc, &meta),
-            "tiff" | "tif" => encode::encode_tiff(&enc, TiffCompression::Deflate, &meta),
-            "avif" => encode::encode_avif(&enc, quality, 6, &meta),
-            other => return Err(format!("Unsupported export format: {other}")),
-        }
-        .map_err(|e| format!("Encode error: {e}"))
+        let img = render(&src, &info, &s, &req).image;
+        encode_rendered_export(img, settings, bokeh_params.as_ref(), options, &fmt)
     }
 
     /// Serialize LightCraft v0.21 DevelopSettings into an XMP sidecar string for SAF/Share export.

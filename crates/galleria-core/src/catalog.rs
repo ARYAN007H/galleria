@@ -599,8 +599,8 @@ impl LibraryCatalog {
                 continue;
             }
             let src = p.captured.as_deref().unwrap_or(&p.imported);
-            if src.len() >= 7 {
-                *counts.entry(src[..7].to_string()).or_insert(0) += 1;
+            if let Some(ym) = extract_year_month(src) {
+                *counts.entry(ym).or_insert(0) += 1;
             }
         }
         counts
@@ -1303,4 +1303,34 @@ fn probe_fast_raster_dimensions(data: &[u8]) -> Option<(u32, u32)> {
         }
     }
     None
+}
+
+fn extract_year_month(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 7
+        && bytes[0..4].iter().all(|b| b.is_ascii_digit())
+        && matches!(bytes[4], b'-' | b':' | b'/')
+        && bytes[5..7].iter().all(|b| b.is_ascii_digit())
+    {
+        let y = std::str::from_utf8(&bytes[0..4]).ok()?;
+        let m = std::str::from_utf8(&bytes[5..7]).ok()?;
+        return Some(format!("{y}-{m}"));
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_year_month;
+
+    #[test]
+    fn extract_year_month_handles_multibyte_utf8_without_panicking() {
+        assert_eq!(extract_year_month("2026-08-19T12:00:00Z").as_deref(), Some("2026-08"));
+        assert_eq!(extract_year_month("2026:12:08 10:20:30").as_deref(), Some("2026-12"));
+        assert_eq!(extract_year_month("  🔥abc2026 "), None);
+        assert_eq!(extract_year_month("été2026"), None);
+        assert_eq!(extract_year_month("abcd-ef"), None);
+        assert_eq!(extract_year_month(""), None);
+    }
 }

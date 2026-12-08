@@ -12,7 +12,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -23,12 +24,15 @@ pub const DISCOVERY_UDP_PORT: u16 = 47832;
 pub const DEFAULT_TCP_PORT: u16 = 47831;
 pub const DISCOVERY_PROBE_MAGIC: &[u8] = b"GALLERIA_DISCOVER_V1";
 pub const MAX_BUNDLE_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_MEDIA_UPLOAD_BYTES: usize = 50 * 1024 * 1024;
 pub const MAX_HEADER_BYTES: usize = 16 * 1024;
 pub const IO_TIMEOUT_SECS: u64 = 15;
 pub const SESSION_TTL_SECS: u64 = 600;
 pub const MAX_AUTH_FAILURES_PER_IP: u32 = 6;
 pub const AUTH_LOCKOUT_SECS: u64 = 300;
 pub const MAX_TRACKED_AUTH_IPS: usize = 256;
+pub const MAX_ACTIVE_CONNS: usize = 32;
+pub const MAX_QUEUED_BUNDLES: usize = 32;
 
 #[derive(Debug, Clone)]
 pub struct IncomingSyncEvent {
@@ -60,10 +64,19 @@ struct SessionShared {
     pin: String,
     token: String,
     local_bundle_json: String,
+    media_inbox_dir: Option<PathBuf>,
     connected_peer: Option<String>,
     incoming_bundles: VecDeque<IncomingSyncEvent>,
+    incoming_uploads: VecDeque<PathBuf>,
     failed_attempts_by_ip: HashMap<IpAddr, (u32, Instant)>,
     expires_at: Instant,
+}
+
+struct ConnGuard(Arc<AtomicUsize>);
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 pub struct ActiveLanServer {
@@ -111,29 +124,50 @@ impl ActiveLanServer {
             pin: pin.clone(),
             token: token.clone(),
             local_bundle_json,
+            media_inbox_dir: None,
             connected_peer: None,
             incoming_bundles: VecDeque::new(),
+            incoming_uploads: VecDeque::new(),
             failed_attempts_by_ip: HashMap::new(),
             expires_at: Instant::now() + Duration::from_secs(SESSION_TTL_SECS),
         }));
 
-        // TCP HTTP/1.1 worker thread
+        // TCP HTTP/1.1 worker thread (bounded active connection count)
         let tcp_stop = Arc::clone(&stop_flag);
         let tcp_shared = Arc::clone(&shared);
+        let active_conns = Arc::new(AtomicUsize::new(0));
         std::thread::Builder::new()
             .name("galleria-lan-tcp".into())
             .spawn(move || {
                 while !tcp_stop.load(Ordering::Relaxed) {
                     match listener.accept() {
-                        Ok((stream, addr)) => {
+                        Ok((mut stream, addr)) => {
                             if !is_allowed_peer_ip(addr.ip()) {
                                 continue;
                             }
+                            if active_conns.load(Ordering::Relaxed) >= MAX_ACTIVE_CONNS {
+                                write_json_resp(
+                                    &mut stream,
+                                    503,
+                                    "Service Unavailable",
+                                    r#"{"error":"too many concurrent LAN sync connections"}"#,
+                                );
+                                continue;
+                            }
+                            active_conns.fetch_add(1, Ordering::Relaxed);
+                            let guard = ConnGuard(Arc::clone(&active_conns));
                             let conn_shared = Arc::clone(&tcp_shared);
                             let peer_ip = addr.ip();
-                            std::thread::spawn(move || {
-                                let _ = handle_client(stream, peer_ip, &conn_shared);
-                            });
+                            if std::thread::Builder::new()
+                                .name("galleria-lan-conn".into())
+                                .spawn(move || {
+                                    let _guard = guard;
+                                    let _ = handle_client(stream, peer_ip, &conn_shared);
+                                })
+                                .is_err()
+                            {
+                                // guard drops and decrements counter
+                            }
                         }
                         Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                             std::thread::sleep(Duration::from_millis(60));
@@ -205,6 +239,20 @@ impl ActiveLanServer {
             .lock()
             .ok()
             .and_then(|g| g.connected_peer.clone())
+    }
+
+    pub fn set_media_inbox_dir(&self, dir: PathBuf) {
+        if let Ok(mut guard) = self.shared.lock() {
+            guard.media_inbox_dir = Some(dir);
+        }
+    }
+
+    pub fn drain_uploads(&self) -> Vec<PathBuf> {
+        if let Ok(mut guard) = self.shared.lock() {
+            guard.incoming_uploads.drain(..).collect()
+        } else {
+            Vec::new()
+        }
     }
 
     pub fn drain_incoming(&self) -> Vec<IncomingSyncEvent> {
@@ -283,14 +331,19 @@ fn handle_client(
     shared: &Arc<Mutex<SessionShared>>,
 ) -> Result<(), ()> {
     let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(IO_TIMEOUT_SECS)));
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(IO_TIMEOUT_SECS)));
 
     let mut buf = Vec::with_capacity(4096);
-    let mut chunk = [0u8; 2048];
+    let mut chunk = [0u8; 4096];
+    let mut header_deadline = Instant::now() + Duration::from_secs(IO_TIMEOUT_SECS);
     let header_end = loop {
         if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
             break pos + 4;
+        }
+        if Instant::now() > header_deadline {
+            write_json_resp(&mut stream, 408, "Request Timeout", r#"{"error":"header deadline exceeded"}"#);
+            return Ok(());
         }
         if buf.len() >= MAX_HEADER_BYTES {
             write_json_resp(&mut stream, 431, "Request Header Fields Too Large", r#"{"error":"headers too large"}"#);
@@ -317,8 +370,13 @@ fn handle_client(
     let mut hdr_token = String::new();
     let mut hdr_pin = String::new();
     let mut hdr_device = String::new();
-    let mut content_length = 0usize;
+    let mut hdr_filename = String::new();
+    let mut parsed_content_length: Option<usize> = None;
+    let mut has_transfer_encoding = false;
     for line in lines {
+        if line.is_empty() {
+            continue;
+        }
         if let Some((k, v)) = line.split_once(':') {
             let k_low = k.trim().to_ascii_lowercase();
             let val = v.trim();
@@ -326,18 +384,43 @@ fn handle_client(
                 "x-galleria-token" => hdr_token = val.to_string(),
                 "x-galleria-pin" => hdr_pin = val.to_string(),
                 "x-galleria-device" => hdr_device = val.chars().take(48).collect(),
-                "content-length" => content_length = val.parse::<usize>().unwrap_or(0),
+                "x-galleria-filename" => hdr_filename = val.to_string(),
+                "transfer-encoding" => has_transfer_encoding = true,
+                "content-length" => {
+                    let Ok(n) = val.parse::<usize>() else {
+                        write_json_resp(&mut stream, 400, "Bad Request", r#"{"error":"invalid Content-Length"}"#);
+                        return Ok(());
+                    };
+                    if let Some(prev) = parsed_content_length {
+                        if prev != n {
+                            write_json_resp(&mut stream, 400, "Bad Request", r#"{"error":"conflicting Content-Length"}"#);
+                            return Ok(());
+                        }
+                    }
+                    parsed_content_length = Some(n);
+                }
                 _ => {}
             }
         }
     }
 
-    if content_length > MAX_BUNDLE_BYTES {
-        write_json_resp(&mut stream, 413, "Payload Too Large", r#"{"error":"bundle exceeds 2 MiB limit"}"#);
+    if has_transfer_encoding {
+        write_json_resp(&mut stream, 501, "Not Implemented", r#"{"error":"Transfer-Encoding unsupported"}"#);
+        return Ok(());
+    }
+    let content_length = parsed_content_length.unwrap_or(0);
+    let max_body = if path == "/api/lan-sync/media/upload" {
+        header_deadline = Instant::now() + Duration::from_secs(45);
+        MAX_MEDIA_UPLOAD_BYTES
+    } else {
+        MAX_BUNDLE_BYTES
+    };
+    if content_length > max_body {
+        write_json_resp(&mut stream, 413, "Payload Too Large", r#"{"error":"payload exceeds safety limit"}"#);
         return Ok(());
     }
 
-    // Auth check with TTL & brute-force lockout
+    // Auth check with TTL, non-empty credentials & brute-force lockout
     {
         let Ok(mut sess) = shared.lock() else {
             return Ok(());
@@ -361,8 +444,12 @@ fn handle_client(
                 return Ok(());
             }
         }
-        let ok_tok = constant_time_eq(hdr_token.as_bytes(), sess.token.as_bytes());
-        let ok_pin = constant_time_eq(hdr_pin.as_bytes(), sess.pin.as_bytes());
+        let ok_tok = !hdr_token.is_empty()
+            && !sess.token.is_empty()
+            && constant_time_eq(hdr_token.as_bytes(), sess.token.as_bytes());
+        let ok_pin = !hdr_pin.is_empty()
+            && !sess.pin.is_empty()
+            && constant_time_eq(hdr_pin.as_bytes(), sess.pin.as_bytes());
         if !(ok_tok && ok_pin) {
             let entry = sess
                 .failed_attempts_by_ip
@@ -401,6 +488,10 @@ fn handle_client(
         ("POST", "/api/lan-sync/exchange") => {
             let mut body = buf[header_end..].to_vec();
             while body.len() < content_length {
+                if Instant::now() > header_deadline {
+                    write_json_resp(&mut stream, 408, "Request Timeout", r#"{"error":"body deadline exceeded"}"#);
+                    return Ok(());
+                }
                 let remain = content_length - body.len();
                 let to_read = remain.min(chunk.len());
                 match stream.read(&mut chunk[..to_read]) {
@@ -440,6 +531,10 @@ fn handle_client(
                 let Ok(mut sess) = shared.lock() else {
                     return Ok(());
                 };
+                if sess.incoming_bundles.len() >= MAX_QUEUED_BUNDLES {
+                    write_json_resp(&mut stream, 429, "Too Many Requests", r#"{"error":"sync queue full"}"#);
+                    return Ok(());
+                }
                 sess.connected_peer = Some(peer_name.clone());
                 sess.incoming_bundles.push_back(IncomingSyncEvent {
                     peer_ip: peer_ip.to_string(),
@@ -450,12 +545,114 @@ fn handle_client(
             };
             write_json_resp(&mut stream, 200, "OK", &outgoing_json);
         }
+        ("GET", "/api/lan-sync/media/list") => {
+            let files: Vec<String> = {
+                let Ok(sess) = shared.lock() else {
+                    return Ok(());
+                };
+                sess.media_inbox_dir
+                    .as_ref()
+                    .and_then(|dir| std::fs::read_dir(dir).ok())
+                    .map(|rd| {
+                        rd.flatten()
+                            .filter_map(|e| e.file_name().to_str().map(|s| s.to_string()))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            let body = serde_json::json!({ "ok": true, "files": files }).to_string();
+            write_json_resp(&mut stream, 200, "OK", &body);
+        }
+        ("POST", "/api/lan-sync/media/upload") => {
+            let inbox = {
+                let Ok(sess) = shared.lock() else {
+                    return Ok(());
+                };
+                if sess.incoming_uploads.len() >= MAX_QUEUED_BUNDLES {
+                    write_json_resp(&mut stream, 429, "Too Many Requests", r#"{"error":"upload queue full"}"#);
+                    return Ok(());
+                }
+                sess.media_inbox_dir.clone()
+            };
+            let Some(dir) = inbox else {
+                write_json_resp(&mut stream, 503, "Service Unavailable", r#"{"error":"media inbox unconfigured"}"#);
+                return Ok(());
+            };
+            if content_length == 0 {
+                write_json_resp(&mut stream, 400, "Bad Request", r#"{"error":"empty upload"}"#);
+                return Ok(());
+            }
+            let _ = std::fs::create_dir_all(&dir);
+            let safe_name = sanitize_upload_filename(&hdr_filename);
+            let mut dest = dir.join(&safe_name);
+            if dest.exists() {
+                let stem = dest.file_stem().and_then(|s| s.to_str()).unwrap_or("mobile");
+                let ext = dest.extension().and_then(|s| s.to_str()).unwrap_or("jpg");
+                dest = dir.join(format!("{stem}_{}.{ext}", entropy_u64(9) & 0xffff));
+            }
+            let mut body = buf[header_end..].to_vec();
+            while body.len() < content_length {
+                if Instant::now() > header_deadline {
+                    write_json_resp(&mut stream, 408, "Request Timeout", r#"{"error":"upload deadline exceeded"}"#);
+                    return Ok(());
+                }
+                let remain = content_length - body.len();
+                let to_read = remain.min(chunk.len());
+                match stream.read(&mut chunk[..to_read]) {
+                    Ok(0) | Err(_) => {
+                        write_json_resp(&mut stream, 408, "Request Timeout", r#"{"error":"incomplete upload body"}"#);
+                        return Ok(());
+                    }
+                    Ok(n) => body.extend_from_slice(&chunk[..n]),
+                }
+            }
+            body.truncate(content_length);
+            let tmp_name = format!(
+                ".upload_{}_{}.tmp",
+                std::process::id(),
+                entropy_u64(11) & 0xffff_ffff
+            );
+            let tmp_dest = dir.join(tmp_name);
+            if std::fs::write(&tmp_dest, &body)
+                .and_then(|_| std::fs::rename(&tmp_dest, &dest))
+                .is_err()
+            {
+                let _ = std::fs::remove_file(&tmp_dest);
+                write_json_resp(&mut stream, 500, "Internal Server Error", r#"{"error":"failed saving mobile media"}"#);
+                return Ok(());
+            }
+            if let Ok(mut sess) = shared.lock() {
+                if sess.incoming_uploads.len() < MAX_QUEUED_BUNDLES {
+                    sess.incoming_uploads.push_back(dest.clone());
+                }
+            }
+            let resp = serde_json::json!({
+                "ok": true,
+                "filename": dest.file_name().and_then(|n| n.to_str()).unwrap_or("photo.jpg"),
+            })
+            .to_string();
+            write_json_resp(&mut stream, 200, "OK", &resp);
+        }
         _ => {
             write_json_resp(&mut stream, 404, "Not Found", r#"{"error":"unknown lan-sync route"}"#);
         }
     }
 
     Ok(())
+}
+
+fn sanitize_upload_filename(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or("photo.jpg").trim();
+    let cleaned: String = base
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+        .take(96)
+        .collect();
+    if cleaned.is_empty() || cleaned.starts_with('.') {
+        "mobile_upload.jpg".to_string()
+    } else {
+        cleaned
+    }
 }
 
 fn write_json_resp(stream: &mut TcpStream, status: u16, reason: &str, body: &str) {
@@ -482,10 +679,8 @@ fn pct_encode(raw: &str) -> String {
 
 fn entropy_u64(salt: u64) -> u64 {
     let mut buf = [0u8; 8];
-    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-        if std::io::Read::read_exact(&mut f, &mut buf).is_ok() {
-            return u64::from_le_bytes(buf) ^ salt;
-        }
+    if getrandom::getrandom(&mut buf).is_ok() {
+        return u64::from_le_bytes(buf) ^ salt;
     }
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)

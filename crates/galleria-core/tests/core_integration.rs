@@ -576,3 +576,127 @@ fn domain_models_board_layouts_and_atomic_persistence() {
         Err(DomainError::NewerSchema { found: 99, .. })
     ));
 }
+
+#[test]
+fn develop_export_bytes_parity_color_spaces_and_symlink_safety() {
+    let dir = tempdir().unwrap();
+    let img_path = dir.path().join("grade_src.png");
+    write_test_png(&img_path, 96, 64);
+
+    let session = DevelopSession::default();
+    let settings = serde_json::json!({
+        "light": { "exposure": 0.4, "contrast": 15.0 },
+        "color": { "saturation": 20.0 }
+    });
+
+    // Display P3 normalization: `display_p3` (UI snake_case) and `display-p3` (kebab-case) match
+    let srgb_png = session
+        .export_bytes(
+            img_path.to_str().unwrap(),
+            &settings,
+            &ExportFormatOptions {
+                format: "png".into(),
+                quality: 100,
+                max_long_edge: 0,
+                bit_depth: None,
+                hdr_output: None,
+                color_space: Some("srgb".into()),
+            },
+        )
+        .expect("export_bytes srgb");
+    let p3_kebab = session
+        .export_bytes(
+            img_path.to_str().unwrap(),
+            &settings,
+            &ExportFormatOptions {
+                format: "png".into(),
+                quality: 100,
+                max_long_edge: 0,
+                bit_depth: None,
+                hdr_output: None,
+                color_space: Some("display-p3".into()),
+            },
+        )
+        .expect("export_bytes display-p3");
+    let p3_snake = session
+        .export_bytes(
+            img_path.to_str().unwrap(),
+            &settings,
+            &ExportFormatOptions {
+                format: "png".into(),
+                quality: 100,
+                max_long_edge: 0,
+                bit_depth: None,
+                hdr_output: None,
+                color_space: Some("display_p3".into()),
+            },
+        )
+        .expect("export_bytes display_p3");
+    assert_ne!(srgb_png, p3_kebab, "Display P3 export must differ from sRGB");
+    assert_eq!(p3_kebab, p3_snake, "display_p3 and display-p3 must normalize identically");
+
+    // 16-bit TIFF export via export_bytes produces valid little-endian TIFF header
+    let tif16 = session
+        .export_bytes(
+            img_path.to_str().unwrap(),
+            &settings,
+            &ExportFormatOptions {
+                format: "tiff".into(),
+                quality: 100,
+                max_long_edge: 0,
+                bit_depth: Some(16),
+                hdr_output: None,
+                color_space: Some("adobe_rgb".into()),
+            },
+        )
+        .expect("export_bytes 16-bit tiff");
+    assert!(tif16.starts_with(b"II\x2a\x00"));
+    assert!(tif16.len() > 96 * 64 * 6);
+
+    // Atomic export_full writes clean target without leaving leftover .tmp files
+    let out_jpg = dir.path().join("atomic_out.jpg");
+    session
+        .export_full(
+            img_path.to_str().unwrap(),
+            &settings,
+            &ExportFormatOptions {
+                format: "jpeg".into(),
+                quality: 90,
+                max_long_edge: 0,
+                bit_depth: None,
+                hdr_output: None,
+                color_space: Some("srgb".into()),
+            },
+            out_jpg.to_str().unwrap(),
+        )
+        .expect("atomic export_full");
+    assert!(out_jpg.exists());
+    for entry in std::fs::read_dir(dir.path()).unwrap().flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        assert!(!name.contains(".tmp"), "leftover temp export file: {name}");
+    }
+
+    // Symlink target escape must be refused
+    #[cfg(unix)]
+    {
+        let real_target = dir.path().join("real_target.jpg");
+        std::fs::write(&real_target, b"original").unwrap();
+        let sym_out = dir.path().join("symlink_out.jpg");
+        std::os::unix::fs::symlink(&real_target, &sym_out).unwrap();
+        let err = session.export_full(
+            img_path.to_str().unwrap(),
+            &settings,
+            &ExportFormatOptions {
+                format: "jpeg".into(),
+                quality: 90,
+                max_long_edge: 0,
+                bit_depth: None,
+                hdr_output: None,
+                color_space: Some("srgb".into()),
+            },
+            sym_out.to_str().unwrap(),
+        );
+        assert!(err.is_err(), "export_full must refuse symlink overwrite");
+        assert_eq!(std::fs::read(&real_target).unwrap(), b"original");
+    }
+}

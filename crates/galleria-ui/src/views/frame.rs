@@ -227,7 +227,18 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
     let right_panel = container(
         column![
             tabs_shell,
-            scrollable(tab_body).height(Length::Fill).width(Length::Fill),
+            scrollable(
+                container(tab_body)
+                    .width(Length::Fill)
+                    .padding(Padding {
+                        top: 0.0,
+                        right: 10.0,
+                        bottom: 4.0,
+                        left: 0.0,
+                    }),
+            )
+            .height(Length::Fill)
+            .width(Length::Fill),
         ]
         .spacing(12)
         .padding(14),
@@ -258,8 +269,6 @@ fn build_archival_print_stage<'a>(
 
     let is_borderless = rec.template == FrameTemplateId::None;
     let is_polaroid = rec.template == FrameTemplateId::PolaroidSx70;
-    let is_film_strip = rec.template == FrameTemplateId::FilmStrip35mm;
-    let is_museum = rec.template == FrameTemplateId::MuseumMat;
     let is_fuji = rec.template == FrameTemplateId::FujiRecipe;
 
     let photo_w = if is_polaroid {
@@ -315,52 +324,9 @@ fn build_archival_print_stage<'a>(
         (pad_side * 0.9 + rec.bottom_chin_extra * 0.25).clamp(16.0, 46.0)
     };
 
-    let framed_inner: Element<'_, Message> = if is_museum {
-        // Double-bevel museum mat
-        container(photo_img)
-            .padding(8)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(Color::from_rgba(
-                    ink_col.r, ink_col.g, ink_col.b, 0.04,
-                ))),
-                border: Border {
-                    color: Color::from_rgba(ink_col.r, ink_col.g, ink_col.b, 0.22),
-                    width: 1.5,
-                    radius: Radius::from(2.0),
-                },
-                ..Default::default()
-            })
-            .into()
-    } else if is_film_strip {
-        // Classic 35mm sprocket perforation strips top & bottom
-        let sprockets = || {
-            let mut r = row![].spacing(18).align_y(Alignment::Center);
-            for _ in 0..14 {
-                r = r.push(
-                    container(Space::new().width(16).height(10)).style(|_| container::Style {
-                        background: Some(Background::Color(hex(0x0A0A0C))),
-                        border: Border {
-                            color: rgba(255, 255, 255, 0.16),
-                            width: 1.0,
-                            radius: Radius::from(2.0),
-                        },
-                        ..Default::default()
-                    }),
-                );
-            }
-            r
-        };
-        column![
-            container(sprockets()).padding(Padding::from([4, 8])),
-            photo_img,
-            container(sprockets()).padding(Padding::from([4, 8])),
-        ]
-        .spacing(8)
-        .align_x(Alignment::Center)
-        .into()
-    } else {
-        photo_img
-    };
+    // Inner bevel / sprockets / keyline are rendered inside `app.frame_preview` by `compositor.rs`
+    // so we avoid duplicating mat bevels or sprocket perforations around the preview frame.
+    let framed_inner: Element<'_, Message> = photo_img;
 
     let mut card_col = column![framed_inner]
         .spacing(if is_polaroid { 18 } else { 14 })
@@ -652,6 +618,7 @@ fn frame_tab_frames(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
         stock_row2,
         frame_slider(t, "Border Width", rec.border_width, 0.0..=96.0, format!("{:.0}", rec.border_width), Message::SetFrameBorderWidth),
         frame_slider(t, "Bottom Chin", rec.bottom_chin_extra, 0.0..=140.0, format!("{:.0}", rec.bottom_chin_extra), Message::SetFrameBottomChin),
+        frame_slider(t, "Inner Keyline", rec.inner_border_width, 0.0..=6.0, format!("{:.1}px", rec.inner_border_width), Message::SetFrameInnerBorder),
         frame_slider(t, "Print Drop Shadow", rec.shadow_strength, 0.0..=100.0, format!("{:.0}%", rec.shadow_strength), Message::SetFrameShadow),
         frame_slider(t, "Photo Corner Radius", rec.photo_corner_radius, 0.0..=28.0, format!("{:.0}px", rec.photo_corner_radius), Message::SetFrameCornerRadius),
         frame_slider(t, "Paper Grain", rec.paper_grain, 0.0..=100.0, format!("{:.0}%", rec.paper_grain), Message::SetFrameGrain),

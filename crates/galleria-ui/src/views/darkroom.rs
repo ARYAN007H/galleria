@@ -1218,7 +1218,14 @@ fn tab_recipes(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
                 app.sliders
                     .custom_cube
                     .as_ref()
-                    .map(|c| format!("✓ {}", c.title))
+                    .map(|c| {
+                        let short: String = c.title.chars().take(18).collect();
+                        if c.title.chars().count() > 18 {
+                            format!("✓ {short}…")
+                        } else {
+                            format!("✓ {short}")
+                        }
+                    })
                     .unwrap_or_else(|| "+ Load .cube LUT…".to_string()),
             )
             .font(FONT_UI_MEDIUM)

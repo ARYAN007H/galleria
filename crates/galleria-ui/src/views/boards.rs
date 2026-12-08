@@ -333,13 +333,14 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
                             .color(t.text_primary),
                         text(tm.description).size(10).color(t.text_muted),
                     ]
-                    .spacing(2),
-                    Space::new().width(Length::Fill),
+                    .spacing(2)
+                    .width(Length::Fill),
                     text(format!("{}F", tm.slot_count))
                         .font(FONT_MONO)
                         .size(10)
                         .color(if active { t.accent } else { t.text_muted }),
                 ]
+                .spacing(10)
                 .align_y(Alignment::Center),
             )
             .width(Length::Fill)

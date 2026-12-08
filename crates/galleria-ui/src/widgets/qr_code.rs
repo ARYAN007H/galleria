@@ -3,8 +3,8 @@
 
 use iced::mouse::Cursor;
 use iced::widget::canvas::{self, Frame, Geometry};
-use iced::widget::Canvas;
-use iced::{Color, Element, Length, Point, Rectangle, Size, Theme};
+use iced::widget::{container, text, Canvas};
+use iced::{Alignment, Border, Color, Element, Length, Point, Rectangle, Size, Theme};
 
 use crate::state::Message;
 
@@ -96,23 +96,63 @@ fn version_bits(version: usize) -> u32 {
     ((version as u32) << 12) | rem
 }
 
-pub fn generate_qr(text: &str) -> QrMatrix {
+fn qr_spec_max_payload(spec: (usize, usize, usize, usize, usize, usize, usize)) -> usize {
+    let (ver, _, _, g1_blocks, g1_data, g2_blocks, g2_data) = spec;
+    let total_data = g1_blocks * g1_data + g2_blocks * g2_data;
+    let char_count_bits = if ver <= 9 { 8 } else { 16 };
+    (total_data * 8 - 4 - char_count_bits) / 8
+}
+
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let end = s
+        .char_indices()
+        .map(|(idx, ch)| idx + ch.len_utf8())
+        .take_while(|&end| end <= max_bytes)
+        .last()
+        .unwrap_or(0);
+    &s[..end]
+}
+
+/// Encodes `text` into a scannable Byte-mode Level-L QR matrix, returning an explicit error when
+/// the payload exceeds QR Version 10 capacity instead of silently truncating data.
+pub fn try_generate_qr(text: &str) -> Result<QrMatrix, String> {
     let bytes = text.as_bytes();
+    let max_spec = VERSION_TABLE[VERSION_TABLE.len() - 1];
+    let max_capacity = qr_spec_max_payload(max_spec);
     let spec = VERSION_TABLE
         .iter()
         .copied()
-        .find(|&(ver, _, _, g1b, g1d, g2b, g2d)| {
-            let total_data = g1b * g1d + g2b * g2d;
-            let char_count_bits = if ver <= 9 { 8 } else { 16 };
-            4 + char_count_bits + bytes.len() * 8 <= total_data * 8
-        })
-        .unwrap_or(VERSION_TABLE[VERSION_TABLE.len() - 1]);
+        .find(|&candidate| bytes.len() <= qr_spec_max_payload(candidate))
+        .ok_or_else(|| {
+            format!(
+                "Payload ({} bytes) exceeds max QR v10 capacity ({} bytes)",
+                bytes.len(),
+                max_capacity
+            )
+        })?;
+    Ok(generate_qr_with_spec(bytes, spec))
+}
 
+/// Encodes `text` into a QR matrix, clamping safely on a UTF-8 boundary only as a legacy fallback.
+pub fn generate_qr(text: &str) -> QrMatrix {
+    if let Ok(matrix) = try_generate_qr(text) {
+        return matrix;
+    }
+    let max_spec = VERSION_TABLE[VERSION_TABLE.len() - 1];
+    let clamped = truncate_utf8_bytes(text, qr_spec_max_payload(max_spec));
+    generate_qr_with_spec(clamped.as_bytes(), max_spec)
+}
+
+fn generate_qr_with_spec(
+    payload: &[u8],
+    spec: (usize, usize, usize, usize, usize, usize, usize),
+) -> QrMatrix {
     let (version, _, ec_per_block, g1_blocks, g1_data, g2_blocks, g2_data) = spec;
     let total_data = g1_blocks * g1_data + g2_blocks * g2_data;
     let char_count_bits = if version <= 9 { 8 } else { 16 };
-    let max_payload = (total_data * 8 - 4 - char_count_bits) / 8;
-    let payload = &bytes[..bytes.len().min(max_payload)];
 
     let mut bits: Vec<u8> = Vec::with_capacity(total_data * 8);
     let push_bits = |bits: &mut Vec<u8>, val: usize, len: usize| {
@@ -322,9 +362,24 @@ pub fn generate_qr(text: &str) -> QrMatrix {
     }
 }
 
+/// Rasterizes a validated QR code into an RGBA buffer for PNG export, failing cleanly on overflow.
+pub fn try_render_qr_rgba(
+    payload: &str,
+    module_px: u32,
+    quiet_modules: u32,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    let qr = try_generate_qr(payload)?;
+    Ok(rasterize_qr_matrix(&qr, module_px, quiet_modules))
+}
+
 /// Rasterizes the generated QR code into an RGBA buffer for PNG/clipboard export.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn render_qr_rgba(payload: &str, module_px: u32, quiet_modules: u32) -> (u32, u32, Vec<u8>) {
     let qr = generate_qr(payload);
+    rasterize_qr_matrix(&qr, module_px, quiet_modules)
+}
+
+fn rasterize_qr_matrix(qr: &QrMatrix, module_px: u32, quiet_modules: u32) -> (u32, u32, Vec<u8>) {
     let m = module_px.max(2);
     let q = quiet_modules;
     let total_mods = qr.size as u32 + q * 2;
@@ -391,9 +446,30 @@ impl canvas::Program<Message> for QrCanvas {
 }
 
 pub fn qr_code_canvas(payload: &str, px: f32) -> Element<'static, Message> {
-    let matrix = generate_qr(payload);
-    Canvas::new(QrCanvas { matrix })
+    match try_generate_qr(payload) {
+        Ok(matrix) => Canvas::new(QrCanvas { matrix })
+            .width(Length::Fixed(px))
+            .height(Length::Fixed(px))
+            .into(),
+        Err(err) => container(
+            text(format!("QR unavailable\n{err}"))
+                .size(11)
+                .color(Color::from_rgb8(0xF5, 0xA8, 0xAD)),
+        )
         .width(Length::Fixed(px))
         .height(Length::Fixed(px))
-        .into()
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .padding(10)
+        .style(|_t| container::Style {
+            background: Some(iced::Background::Color(Color::from_rgb8(0x28, 0x16, 0x19))),
+            border: Border {
+                color: Color::from_rgb8(0xD9, 0x5B, 0x66),
+                width: 1.5,
+                radius: 8.0.into(),
+            },
+            ..Default::default()
+        })
+        .into(),
+    }
 }

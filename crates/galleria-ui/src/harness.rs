@@ -940,4 +940,185 @@ LUT_3D_SIZE 2
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn qr_overflow_rejected_and_recipe_uri_matches_android() {
+        let too_long = "a".repeat(300);
+        assert!(
+            crate::widgets::qr_code::try_generate_qr(&too_long).is_err(),
+            "oversized QR payload must return explicit Err instead of silent truncation"
+        );
+        // Non-ASCII multi-byte payload must clamp on valid UTF-8 boundaries in legacy helper
+        let utf8_long = "é".repeat(200);
+        let fallback_qr = generate_qr(&utf8_long);
+        assert_eq!(fallback_qr.version, 10);
+
+        let dir = std::env::temp_dir().join(format!("galleria-ui-qr-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg = LaunchConfig {
+            library_dir: Some(dir.clone()),
+            ..Default::default()
+        };
+        let (mut app, _) = AppState::boot_with(cfg);
+        app.recipe_card_title = "Portra 400".to_string();
+        app.sliders.temp = 6850.0;
+        app.sliders.tint = 8.0;
+        app.sliders.exposure = 0.45;
+        app.sliders.contrast = 18.0;
+        app.sliders.saturation = 12.0;
+        app.sliders.clarity = 10.0;
+        app.sliders.bw = true;
+        let uri = app.recipe_qr_uri();
+        assert!(uri.starts_with("galleria://recipe/v1?n=Portra+400"), "uri: {uri}");
+        assert!(uri.contains("&bw=1"), "uri: {uri}");
+        assert!(uri.contains("&e=0.45"), "uri: {uri}");
+        assert!(uri.contains("&a=12"), "uri: {uri}");
+        assert!(
+            crate::widgets::qr_code::try_generate_qr(&uri).is_ok(),
+            "compact recipe QR URI must fit comfortably in QR capacity"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compositor_split_preview_handles_mismatched_dimensions() {
+        use crate::compositor::{compose_split_preview, RgbaBuffer};
+        let orig = RgbaBuffer {
+            width: 120,
+            height: 80,
+            bytes: [220u8, 20, 20, 255].repeat(120 * 80),
+        };
+        let dev = RgbaBuffer {
+            width: 80,
+            height: 100,
+            bytes: [20u8, 40, 220, 255].repeat(80 * 100),
+        };
+        let split = compose_split_preview(&orig, &dev, 0.5);
+        assert_eq!(split.width, 80);
+        assert_eq!(split.height, 100);
+        // Left quarter must contain resampled red `orig`, right quarter blue `dev`
+        assert!(split.bytes[0] > 180 && split.bytes[2] < 60, "left pixel should be orig red");
+        let right_idx = (50 * 80 + 70) * 4;
+        assert!(split.bytes[right_idx + 2] > 180, "right pixel should be dev blue");
+    }
+
+    #[test]
+    fn lan_server_rejects_smuggling_and_accepts_media_upload() {
+        let dir = std::env::temp_dir().join(format!("galleria-ui-lan-sec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let srv = ActiveLanServer::start(
+            0,
+            "UnitStudio".into(),
+            r#"{"schema":"galleria-lan-sync-v1","records":{}}"#.into(),
+        )
+        .expect("start server");
+        srv.set_media_inbox_dir(dir.clone());
+
+        let send_http = |req: &[u8]| -> String {
+            let mut stream = TcpStream::connect(("127.0.0.1", srv.port)).expect("tcp connect");
+            stream.write_all(req).unwrap();
+            let mut out = String::new();
+            let _ = stream.read_to_string(&mut out);
+            out
+        };
+
+        // Transfer-Encoding must be rejected with 501
+        let te_resp = send_http(
+            format!(
+                "POST /api/lan-sync/exchange HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\nX-Galleria-Token: {}\r\nX-Galleria-Pin: {}\r\n\r\n0\r\n\r\n",
+                srv.token, srv.pin
+            ).as_bytes()
+        );
+        assert!(te_resp.starts_with("HTTP/1.1 501"), "te_resp: {te_resp}");
+
+        // Conflicting Content-Length must be rejected with 400
+        let cl_resp = send_http(
+            format!(
+                "POST /api/lan-sync/exchange HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\nContent-Length: 4\r\nX-Galleria-Token: {}\r\nX-Galleria-Pin: {}\r\n\r\n{{}}",
+                srv.token, srv.pin
+            ).as_bytes()
+        );
+        assert!(cl_resp.starts_with("HTTP/1.1 400"), "cl_resp: {cl_resp}");
+
+        // Valid mobile media upload saves sanitized filename inside inbox
+        let payload = b"FAKEJPEGDATA";
+        let up_resp = send_http(
+            format!(
+                "POST /api/lan-sync/media/upload HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nX-Galleria-Token: {}\r\nX-Galleria-Pin: {}\r\nX-Galleria-Filename: ../../../etc/pixel_shot.jpg\r\n\r\nFAKEJPEGDATA",
+                payload.len(),
+                srv.token,
+                srv.pin
+            ).as_bytes()
+        );
+        assert!(up_resp.starts_with("HTTP/1.1 200 OK"), "up_resp: {up_resp}");
+        assert!(dir.join("pixel_shot.jpg").exists());
+        assert_eq!(srv.drain_uploads().len(), 1);
+
+        let list_resp = send_http(
+            format!(
+                "GET /api/lan-sync/media/list HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Galleria-Token: {}\r\nX-Galleria-Pin: {}\r\n\r\n",
+                srv.token, srv.pin
+            ).as_bytes()
+        );
+        assert!(list_resp.starts_with("HTTP/1.1 200 OK"));
+        assert!(list_resp.contains("pixel_shot.jpg"));
+
+        srv.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn app_state_board_bounds_auto_enhance_masks_and_reset() {
+        let dir = std::env::temp_dir().join(format!("galleria-ui-fixes-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg = LaunchConfig {
+            library_dir: Some(dir.clone()),
+            ..Default::default()
+        };
+        let (mut app, _) = AppState::boot_with(cfg);
+        let p0_id = app.photos[0].id;
+        app.active_photo_id = Some(p0_id);
+
+        // Board active slot out-of-bounds must never panic after template change
+        app.board_config.template = galleria_core::StoryboardTemplateId::DiptychH;
+        app.board_slot_ids = vec![Some(p0_id); 12];
+        app.board_active_slot = 10;
+        let _ = app.update(Message::AssignPhotoToActiveSlot(p0_id));
+        let _ = app.update(Message::SwapBoardSlots);
+        assert!(app.board_active_slot < 2);
+
+        // Add Subject, Sky, and Luminance masks and verify LightCraft JSON fidelity
+        let _ = app.update(Message::AddMask("Subject"));
+        let _ = app.update(Message::AddMask("Sky"));
+        let _ = app.update(Message::AddMask("Luminance"));
+        let json = app.sliders.to_lightcraft_json();
+        let masks_arr = json["masks"].as_array().unwrap();
+        assert_eq!(masks_arr.len(), 3);
+        assert_eq!(masks_arr[0]["components"][0]["shape"]["kind"], "ai_subject");
+        assert_eq!(masks_arr[1]["components"][0]["shape"]["kind"], "ai_sky");
+        assert_eq!(masks_arr[2]["components"][0]["shape"]["kind"], "luminance_range");
+        let parsed_back = DevelopSliders::from_lightcraft_json(&json);
+        assert_eq!(parsed_back.masks.len(), 3);
+        assert_eq!(parsed_back.masks[0].shape_kind, crate::widgets::darkroom_stage::MaskToolKind::Subject);
+        assert_eq!(parsed_back.masks[1].shape_kind, crate::widgets::darkroom_stage::MaskToolKind::Sky);
+        assert_eq!(parsed_back.masks[2].shape_kind, crate::widgets::darkroom_stage::MaskToolKind::Luminance);
+
+        // AutoEnhance preserves non-tone edits (vignette, grain, masks)
+        app.sliders.vignette = -32.0;
+        app.sliders.grain_amount = 24.0;
+        let _ = app.update(Message::AutoEnhance);
+        assert!((app.sliders.vignette - (-32.0)).abs() < 0.01);
+        assert!((app.sliders.grain_amount - 24.0).abs() < 0.01);
+        assert_eq!(app.sliders.masks.len(), 3);
+
+        // ResetAllEdits clears per-photo LUT entry from domain store
+        let _ = app.update(Message::SetDarkroomLut(LutPresetId::KodakGold200));
+        assert!(!app.core.domain.state().photo_luts.is_empty());
+        let _ = app.update(Message::ResetAllEdits);
+        assert!(app.core.domain.state().photo_luts.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

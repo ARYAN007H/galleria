@@ -673,16 +673,7 @@ fn modal_recipe_qr_card(app: &AppState, t: PaletteTokens) -> Element<'_, Message
             .unwrap_or_else(|| "Custom LightCraft Recipe".to_string())
     };
 
-    let payload = serde_json::to_string(&serde_json::json!({
-        "t": display_title,
-        "exp": (s.exposure * 100.0).round() / 100.0,
-        "con": s.contrast,
-        "temp": s.temp,
-        "sat": s.saturation,
-        "vib": s.vibrance,
-        "lut": app.darkroom_lut.core_id(),
-    }))
-    .unwrap_or_else(|_| "galleria://recipe".to_string());
+    let payload = app.recipe_qr_uri();
 
     container(
         column![
@@ -1132,8 +1123,8 @@ fn modal_export(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
     let mut cs_row = row![].spacing(6);
     for (id, lbl) in [
         ("srgb", "sRGB"),
-        ("display_p3", "Display P3"),
-        ("adobe_rgb", "Adobe RGB"),
+        ("display-p3", "Display P3"),
+        ("adobe-rgb", "Adobe RGB"),
     ] {
         let active = app.export_color_space == id;
         cs_row = cs_row.push(

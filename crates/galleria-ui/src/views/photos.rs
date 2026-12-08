@@ -456,10 +456,10 @@ fn empty_gallery_state(t: PaletteTokens) -> Element<'static, Message> {
 fn parse_month_year(photo: &PhotoSummary) -> (String, String) {
     let raw = photo.captured.as_deref().unwrap_or(&photo.imported);
     let clean = raw.trim();
-    if clean.len() >= 7 {
-        let year = &clean[0..4];
-        let mon_str = &clean[5..7];
-        if year.chars().all(|c| c.is_ascii_digit()) {
+    if let (Some(year_b), Some(mon_b)) = (clean.as_bytes().get(0..4), clean.as_bytes().get(5..7)) {
+        if year_b.iter().all(|b| b.is_ascii_digit()) && mon_b.iter().all(|b| b.is_ascii_digit()) {
+            let year = std::str::from_utf8(year_b).unwrap_or("Plates");
+            let mon_str = std::str::from_utf8(mon_b).unwrap_or("");
             let month_name = match mon_str {
                 "01" => "January",
                 "02" => "February",
@@ -524,7 +524,12 @@ fn view_expressive_grid(app: &AppState, t: PaletteTokens) -> Element<'_, Message
             text(year).font(FONT_MONO).size(12).color(t.text_muted),
         ]
         .align_y(Alignment::End)
-        .padding(Padding::from([2, 4]));
+        .padding(Padding {
+            top: 2.0,
+            right: 16.0,
+            bottom: 2.0,
+            left: 4.0,
+        });
 
         let mut sec_col = column![hdr].spacing(14);
         for pair in items.chunks(2) {
@@ -1603,21 +1608,25 @@ fn detail_info_drawer<'a>(
                 .on_press(Message::DetailAddKeyword),
         ]
         .spacing(6),
-        if !albums_list.is_empty() {
-            column![
-                text("ASSIGN TO ALBUM")
-                    .font(FONT_MONO)
-                    .size(10)
-                    .color(dt.text_muted),
-                scrollable(album_picker)
-                    .direction(scrollable::Direction::Horizontal(
+        column![
+            text("ASSIGN TO ALBUM")
+                .font(FONT_MONO)
+                .size(10)
+                .color(dt.text_muted),
+            if !albums_list.is_empty() {
+                Element::from(
+                    scrollable(album_picker).direction(scrollable::Direction::Horizontal(
                         scrollable::Scrollbar::new().width(3).scroller_width(3),
                     )),
-            ]
-            .spacing(6)
-        } else {
-            column![]
-        },
+                )
+            } else {
+                text("No albums yet — create one from Library Manager (Cmd/Ctrl+L).")
+                    .size(11)
+                    .color(dt.text_muted)
+                    .into()
+            },
+        ]
+        .spacing(6),
         Space::new().height(Length::Fill),
         button(
             row![
