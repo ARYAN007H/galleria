@@ -772,7 +772,7 @@ pub struct SavedCustomLut {
     pub size: usize,
     pub domain_min: [f32; 3],
     pub domain_max: [f32; 3],
-    pub table: Vec<[f32; 3]>,
+    pub table: Vec<f32>,
 }
 
 /// Versioned Atomic Domain Store ─────────────────────────────────────────────

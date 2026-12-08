@@ -3328,7 +3328,7 @@ impl AppState {
         };
         let apply_crop = self.darkroom_tab != DarkroomTab::Crop;
         let geo_sig = self.sliders.geo_signature(apply_crop);
-        if self.darkroom_orig_geo_sig != Some(geo_sig) || self.darkroom_orig_rgba.is_none() {
+        if self.darkroom_orig_geo_sig.as_ref() != Some(&geo_sig) || self.darkroom_orig_rgba.is_none() {
             let geo_json = self.sliders.geometry_only_json(apply_crop);
             let t0 = self.core.develop.next_ticket();
             if let Ok(Some(orig)) = self.core.develop.render_frame(

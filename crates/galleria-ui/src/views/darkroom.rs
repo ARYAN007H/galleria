@@ -23,7 +23,7 @@ use crate::theme::{
     FONT_MONO, FONT_UI_MEDIUM, FONT_UI_SEMIBOLD,
 };
 use crate::widgets::color_wheel::color_wheel_canvas;
-use crate::widgets::darkroom_stage::{darkroom_stage_overlay, StageOverlayMode};
+use crate::widgets::darkroom_stage::{darkroom_stage_overlay, MaskToolKind, StageOverlayMode};
 use crate::widgets::histogram::live_histogram;
 use crate::widgets::tone_curve::tone_curve_canvas;
 
