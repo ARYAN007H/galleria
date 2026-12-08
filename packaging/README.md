@@ -8,7 +8,7 @@ the published `v0.27.9` release assets and pins the same checksums as
 | --- | --- | --- |
 | Flathub | `flatpak/` | PR to [`flathub/flathub`](https://github.com/flathub/flathub), branch `io.github.aryan007h.Galleria` |
 | Arch User Repository | `aur/` | `galleria-bin` AUR repo (push `PKGBUILD` + `.SRCINFO`) |
-| Homebrew | `homebrew/` | PR to [`Homebrew/homebrew-cask`](https://github.com/Homebrew/homebrew-cask) at `Casks/g/galleria-expressive.rb` |
+| Homebrew | `homebrew/` | PR to [`Homebrew/homebrew-cask`](https://github.com/Homebrew/homebrew-cask) at `Casks/g/galleria.rb` (closed on notability; tap fallback below) |
 | winget | `winget/` | PR to [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs) at `manifests/a/ARYAN007H/GalleriaExpressive/0.27.9/` |
 
 ## Install
@@ -46,6 +46,25 @@ flatpak-cargo-generator src-tauri/Cargo.lock -o packaging/flatpak/cargo-sources.
 flatpak-node-generator npm package-lock.json -o packaging/flatpak/node-sources.json
 ```
 
+The generator emits `storytold/craft-libs` (a LightCraft dependency) as a
+`type: git` source. Its history is ~140 MB and flatpak-builder clones it in full,
+which is slow and fragile; the checked-in `cargo-sources.json` replaces that one
+entry with the commit tarball. Re-apply the override after regenerating:
+
+```json
+{
+    "type": "archive",
+    "archive-type": "tar-gzip",
+    "url": "https://codeload.github.com/storytold/craft-libs/tar.gz/1e6f127844ec61b3b8afdcc2bb76e7cfe470153f",
+    "sha256": "5be82f41533d33b7c44a22f6515587ac4474e5bcdb4ebad434e96b37745609ac",
+    "strip-components": 1,
+    "dest": "flatpak-cargo/git/craft-libs-1e6f127"
+}
+```
+
+`strip-components: 1` keeps the `flatpak-cargo/git/craft-libs-1e6f127/crates/docpath`
+path intact for the generator's copy command.
+
 `flathub.json` restricts the build to `x86_64` because no Linux `aarch64`
 artifact is shipped upstream.
 
@@ -74,6 +93,19 @@ cd galleria-bin && git add PKGBUILD .SRCINFO && git commit -m 'Initial import: 0
 The cask is per-architecture (`on_arm` / `on_intel`) because upstream ships two
 separate DMGs with different hashes. The Tauri updater endpoint is declared, so
 `auto_updates true` is accurate.
+
+The new-cask PR was closed by a maintainer (no comment) because of the
+[notability rule](https://docs.brew.sh/Package-Acceptance-Policy#notability):
+a self-submission needs 90 forks, 90 watchers or 225 stars, and the repo has
+far fewer. The unsigned DMGs also fail Homebrew's Gatekeeper check. Until both
+are addressed, publish the same cask in a tap:
+
+```sh
+brew install --cask ARYAN007H/tap/galleria
+```
+
+`Casks/galleria.rb` is ready to drop into an `ARYAN007H/homebrew-tap` repo
+unchanged.
 
 ## winget
 
