@@ -1,0 +1,72 @@
+# Maintainer: Aryan <ARYAN007H@users.noreply.github.com>
+pkgname=galleria-expressive-bin
+pkgver=0.27.9
+pkgrel=1
+pkgdesc='Offline-first photo library with a non-destructive RAW darkroom and print atelier'
+arch=('x86_64')
+url='https://github.com/ARYAN007H/galleria'
+license=('Apache-2.0')
+depends=('gtk3' 'webkit2gtk-4.1')
+provides=('galleria-expressive')
+conflicts=('galleria-expressive')
+options=('!strip' '!debug')
+_deb="Galleria.Expressive_${pkgver}_amd64.deb"
+_lightcraft='662df66f1c08bdb1b1f1d0c1c638c4cef936d0b0'
+
+source_x86_64=(
+    "${_deb}::https://github.com/ARYAN007H/galleria/releases/download/v${pkgver}/${_deb}"
+    "galleria-LICENSE::https://raw.githubusercontent.com/ARYAN007H/galleria/v${pkgver}/LICENSE"
+    "galleria-icon.png::https://raw.githubusercontent.com/ARYAN007H/galleria/v${pkgver}/src-tauri/icons/icon.png"
+    "lightcraft-LICENSE-MIT::https://raw.githubusercontent.com/storytold/lightcraft/${_lightcraft}/LICENSE-MIT"
+    "lightcraft-LICENSE-APACHE::https://raw.githubusercontent.com/storytold/lightcraft/${_lightcraft}/LICENSE-APACHE"
+    "lightcraft-NOTICE::https://raw.githubusercontent.com/storytold/lightcraft/${_lightcraft}/NOTICE"
+    'io.github.aryan007h.Galleria.desktop'
+    'io.github.aryan007h.Galleria.metainfo.xml'
+)
+sha256sums_x86_64=(
+    '0a0e8cc9795989374c38527a6bda65995899e19ab6c302e8ffd013bead439682'
+    '436cc0ba7f51760ae1cb103d65884f8fb8430e0cea3c819e21e31d905bd51b28'
+    'a9c3a4279f8bcf8e8bde8d4485ab0ad07bc0da0b9df31282410257f65433c724'
+    '1470a5d44a88a9d385d9530763ea411ca199670d07f561a61d54256323972b92'
+    '0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594'
+    '3f441009b57339b31404e8b56ea4e2d32b74a0c1c9aa0276b947c8f1452adc09'
+    '560dd3a447f0b6203ff023a331ca56fc243aedee21a6ad19fbcc15786491e382'
+    '558f11b089af2c5d3fbda4665d5453e5e9518551aaaac11b9b8e91124e57b2c1'
+)
+noextract=("${_deb}")
+
+package() {
+    local data
+    data=$(bsdtar -tf "${srcdir}/${_deb}" | grep -E '^data\.tar')
+    bsdtar -xf "${srcdir}/${_deb}" -C "${srcdir}" "${data}"
+    bsdtar -xf "${srcdir}/${data}" -C "${pkgdir}"
+
+    # Ship our own app-id desktop entry instead of the generic upstream one.
+    rm -f "${pkgdir}/usr/share/applications/Galleria Expressive.desktop"
+    install -Dm644 "${srcdir}/io.github.aryan007h.Galleria.desktop" \
+        "${pkgdir}/usr/share/applications/io.github.aryan007h.Galleria.desktop"
+    install -Dm644 "${srcdir}/io.github.aryan007h.Galleria.metainfo.xml" \
+        "${pkgdir}/usr/share/metainfo/io.github.aryan007h.Galleria.metainfo.xml"
+
+    # Normalise the icons to the app id and fill in the missing 512px size.
+    install -Dm644 "${pkgdir}/usr/share/icons/hicolor/32x32/apps/galleria_expressive.png" \
+        "${pkgdir}/usr/share/icons/hicolor/32x32/apps/io.github.aryan007h.Galleria.png"
+    install -Dm644 "${pkgdir}/usr/share/icons/hicolor/128x128/apps/galleria_expressive.png" \
+        "${pkgdir}/usr/share/icons/hicolor/128x128/apps/io.github.aryan007h.Galleria.png"
+    install -Dm644 "${pkgdir}/usr/share/icons/hicolor/256x256@2/apps/galleria_expressive.png" \
+        "${pkgdir}/usr/share/icons/hicolor/256x256/apps/io.github.aryan007h.Galleria.png"
+    install -Dm644 "${srcdir}/galleria-icon.png" \
+        "${pkgdir}/usr/share/icons/hicolor/512x512/apps/io.github.aryan007h.Galleria.png"
+    rm -rf "${pkgdir}/usr/share/icons/hicolor/32x32/apps/galleria_expressive.png" \
+        "${pkgdir}/usr/share/icons/hicolor/128x128/apps/galleria_expressive.png" \
+        "${pkgdir}/usr/share/icons/hicolor/256x256@2"
+
+    # Apache-2.0 text plus the notice for the statically linked LightCraft engine.
+    install -Dm644 "${srcdir}/galleria-LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+    install -Dm644 "${srcdir}/lightcraft-LICENSE-MIT" \
+        "${pkgdir}/usr/share/licenses/${pkgname}/LIGHTCRAFT-LICENSE-MIT"
+    install -Dm644 "${srcdir}/lightcraft-LICENSE-APACHE" \
+        "${pkgdir}/usr/share/licenses/${pkgname}/LIGHTCRAFT-LICENSE-APACHE"
+    install -Dm644 "${srcdir}/lightcraft-NOTICE" \
+        "${pkgdir}/usr/share/licenses/${pkgname}/LIGHTCRAFT-NOTICE"
+}
