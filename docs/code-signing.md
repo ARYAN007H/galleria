@@ -8,10 +8,14 @@ signing, and what the app does (and does not do) over the network.
 
 ## Which artifacts are signed
 
+**Status:** the SignPath Foundation application is in review. Until it is approved and the
+repository variable `SIGNPATH_ENABLED` is set, the installers published on the releases page
+are **unsigned** — the table below describes the release process once signing is live.
+
 | Platform | Artifact | Signature |
 | --- | --- | --- |
-| Windows | `Galleria.Expressive_<version>_x64_en-US.msi` | Authenticode (SignPath Foundation) |
-| Windows | `Galleria.Expressive_<version>_x64-setup.exe` (NSIS) | Authenticode (SignPath Foundation) |
+| Windows | `Galleria.Expressive_<version>_x64_en-US.msi` | Authenticode (SignPath Foundation), once signing is enabled |
+| Windows | `Galleria.Expressive_<version>_x64-setup.exe` (NSIS) | Authenticode (SignPath Foundation), once signing is enabled |
 | macOS | `.dmg` (Apple Silicon, Intel) | not signed / not notarized |
 | Linux | `.AppImage`, `.deb`, `.rpm` | not signed |
 | Android | universal `.apk` | debug key, not a production key |
@@ -54,8 +58,10 @@ Get-AuthenticodeSignature .\Galleria.Expressive_0.27.9_x64-setup.exe | Format-Li
 ```
 
 Expected: `Status: Valid` and a signer certificate whose subject is **SignPath Foundation**.
-On Windows 10/11 you can also right-click the installer → **Properties** → **Digital
-Signatures** and check that the signature is timestamped and valid.
+Before signing is enabled the same command reports `Status: NotSigned`, and Windows shows
+the usual SmartScreen warning on first launch. On Windows 10/11 you can also right-click the
+installer → **Properties** → **Digital Signatures** and check that the signature is
+timestamped and valid.
 
 Linux and macOS, compare the SHA-256 published with the release:
 

@@ -77,7 +77,8 @@ Everything ships from the same tag on **[GitHub Releases](https://github.com/ARY
 **Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).**
 
 The Windows `.msi` and `.exe` installers are built by GitHub Actions from the tagged
-commit and signed through SignPath.io, with one manual approval per release:
+commit. Once the SignPath Foundation application is approved, every release is signed
+through SignPath.io with one manual approval per release:
 
 - **Committers and reviewers** — [ARYAN007H](https://github.com/ARYAN007H) (repository owner)
 - **Approvers** — [ARYAN007H](https://github.com/ARYAN007H)
