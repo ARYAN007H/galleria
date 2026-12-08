@@ -46,6 +46,11 @@ flatpak-cargo-generator src-tauri/Cargo.lock -o packaging/flatpak/cargo-sources.
 flatpak-node-generator npm package-lock.json -o packaging/flatpak/node-sources.json
 ```
 
+Install both tools from [`flatpak/flatpak-builder-tools`](https://github.com/flatpak/flatpak-builder-tools)
+(`pip install ./node ./cargo`). The `flatpak-node-generator` release on PyPI is
+stale: it emits only the optional platform packages (152 sources instead of 732)
+and `npm ci --offline` then fails on the first regular dependency.
+
 The generator emits `storytold/craft-libs` (a LightCraft dependency) as a
 `type: git` source. Its history is ~140 MB and flatpak-builder clones it in full,
 which is slow and fragile; the checked-in `cargo-sources.json` replaces that one
