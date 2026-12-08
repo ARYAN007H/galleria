@@ -574,9 +574,18 @@ fn darkroom_sidebar(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
         column![
             hist_card,
             tabs_shell,
-            scrollable(tab_body)
-                .height(Length::Fill)
-                .width(Length::Fill),
+            scrollable(
+                container(tab_body)
+                    .width(Length::Fill)
+                    .padding(Padding {
+                        top: 0.0,
+                        right: 10.0,
+                        bottom: 0.0,
+                        left: 0.0,
+                    }),
+            )
+            .height(Length::Fill)
+            .width(Length::Fill),
             footer,
         ]
         .spacing(10)
@@ -1282,7 +1291,7 @@ fn tab_recipes(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
                     row![
                         text(rec.name)
                             .font(FONT_UI_MEDIUM)
-                            .size(11)
+                            .size(10)
                             .color(t.text_primary),
                         Space::new().width(Length::Fill),
                         text(rec.stock_code)
@@ -1292,10 +1301,10 @@ fn tab_recipes(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
                     ]
                     .align_y(Alignment::Center),
                 ]
-                .spacing(6),
+                .spacing(5),
             )
             .width(Length::Fill)
-            .padding(7)
+            .padding(6)
             .style(move |_, st| card_select_btn(t, active, 12.0, st))
             .on_press(Message::ApplyFilmRecipe(rec.id.to_string()));
 
