@@ -1114,7 +1114,7 @@ LUT_3D_SIZE 2
         assert_eq!(app.sliders.masks.len(), 3);
 
         // ResetAllEdits clears per-photo LUT entry from domain store
-        let _ = app.update(Message::SetDarkroomLut(LutPresetId::KodakGold200));
+        let _ = app.update(Message::SetDarkroomLut(LutPresetId::Kodak2383));
         assert!(!app.core.domain.state().photo_luts.is_empty());
         let _ = app.update(Message::ResetAllEdits);
         assert!(app.core.domain.state().photo_luts.is_empty());

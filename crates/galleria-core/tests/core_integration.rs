@@ -584,6 +584,7 @@ fn develop_export_bytes_parity_color_spaces_and_symlink_safety() {
     write_test_png(&img_path, 96, 64);
 
     let session = DevelopSession::default();
+    let src_bytes = std::fs::read(&img_path).unwrap();
     let settings = serde_json::json!({
         "light": { "exposure": 0.4, "contrast": 15.0 },
         "color": { "saturation": 20.0 }
@@ -592,7 +593,7 @@ fn develop_export_bytes_parity_color_spaces_and_symlink_safety() {
     // Display P3 normalization: `display_p3` (UI snake_case) and `display-p3` (kebab-case) match
     let srgb_png = session
         .export_bytes(
-            img_path.to_str().unwrap(),
+            &src_bytes,
             &settings,
             &ExportFormatOptions {
                 format: "png".into(),
@@ -606,7 +607,7 @@ fn develop_export_bytes_parity_color_spaces_and_symlink_safety() {
         .expect("export_bytes srgb");
     let p3_kebab = session
         .export_bytes(
-            img_path.to_str().unwrap(),
+            &src_bytes,
             &settings,
             &ExportFormatOptions {
                 format: "png".into(),
@@ -620,7 +621,7 @@ fn develop_export_bytes_parity_color_spaces_and_symlink_safety() {
         .expect("export_bytes display-p3");
     let p3_snake = session
         .export_bytes(
-            img_path.to_str().unwrap(),
+            &src_bytes,
             &settings,
             &ExportFormatOptions {
                 format: "png".into(),
@@ -638,7 +639,7 @@ fn develop_export_bytes_parity_color_spaces_and_symlink_safety() {
     // 16-bit TIFF export via export_bytes produces valid little-endian TIFF header
     let tif16 = session
         .export_bytes(
-            img_path.to_str().unwrap(),
+            &src_bytes,
             &settings,
             &ExportFormatOptions {
                 format: "tiff".into(),
