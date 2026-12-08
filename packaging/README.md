@@ -10,6 +10,7 @@ the published `v0.27.9` release assets and pins the same checksums as
 | Arch User Repository | `aur/` | `galleria-bin` AUR repo (push `PKGBUILD` + `.SRCINFO`) |
 | Homebrew | `homebrew/` | cask `galleria` in the [`ARYAN007H/homebrew-tap`](https://github.com/ARYAN007H/homebrew-tap) tap; upstream PR closed on notability |
 | winget | `winget/` | PR to [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs) at `manifests/a/ARYAN007H/GalleriaExpressive/0.27.9/` |
+| Nix / NixOS | `nix/` + root `flake.nix` | flake (`nix run github:ARYAN007H/galleria`) and a nixpkgs PR at `pkgs/by-name/ga/galleria/` |
 
 ## Install
 
@@ -18,6 +19,7 @@ flatpak install flathub io.github.aryan007h.Galleria
 yay -S galleria-bin
 brew tap ARYAN007H/tap && brew trust ARYAN007H/tap && brew install --cask galleria
 winget install galleria
+nix run github:ARYAN007H/galleria
 ```
 
 `winget install galleria` resolves through the `galleria` moniker declared in the
@@ -120,6 +122,43 @@ brew install --cask galleria
 Homebrew refuses casks from third-party taps until the tap is trusted. Keep
 `packaging/homebrew/Casks/galleria.rb` in sync with the tap copy; both pass
 `brew style` and `brew info --cask` resolves the 0.27.9 URLs and hashes.
+
+## Nix
+
+`nix/galleria.nix` repackages the released Linux AppImage with
+`appimageTools.wrapType2` (the Tauri/LightCraft stack is not vendored into this
+repository, so a from-source Nix build would need the sibling checkout). Music0
+has its own package in the
+[Music0 repository](https://github.com/ARYAN007H/music0/blob/main/packaging/nix/music0.nix),
+so each app is installed from its own flake:
+
+```sh
+# Flake (no channel needed)
+nix run github:ARYAN007H/galleria   # Galleria
+nix run github:ARYAN007H/music0     # Music0 (its own repo flake)
+nix build github:ARYAN007H/galleria#galleria
+
+# NixOS configuration / flake overlay
+inputs.galleria.url = "github:ARYAN007H/galleria";
+inputs.music0.url = "github:ARYAN007H/music0";
+# nixpkgs.overlays = [ galleria.overlays.default music0.overlays.default ];
+environment.systemPackages = [ pkgs.galleria pkgs.music0 ];
+
+# Classic nix-build with a channel
+nix-build -E 'with import <nixpkgs> {}; callPackage ./packaging/nix/galleria.nix {}'
+```
+
+Only `x86_64-linux` is packaged: the released AppImages are `amd64` binaries and
+there is no `aarch64` Linux build upstream. The flakes expose the short names
+`galleria`/`music0`; the nixpkgs submission uses the prebuilt-binary naming
+`galleria-bin`/`music0-bin`. Bump the `version` and hash
+when a release changes; hashes are the SRI form of the checksums in the release
+`SHA256SUMS.txt`:
+
+```sh
+nix hash convert --hash-algo sha256 --from hex --to sri \
+  "$(sha256sum Galleria.Expressive_0.27.9_amd64.AppImage | cut -d' ' -f1)"
+```
 
 ## winget
 
