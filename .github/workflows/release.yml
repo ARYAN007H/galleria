@@ -75,10 +75,88 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: 'Galleria Expressive ${{ github.ref_name }}'
-          releaseBody: 'See the attached binaries for the release.'
+          releaseBody: |
+            See the attached binaries for the release.
+
+            Free code signing provided by SignPath.io, certificate by SignPath Foundation. [Code signing policy](https://github.com/ARYAN007H/galleria/blob/main/docs/code-signing.md)
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
+
+      # ── Authenticode signing (SignPath Foundation) ────────────────────────
+      # Inert until SignPath approves the project. Then set the repository
+      # variable SIGNPATH_ENABLED=true, the secret SIGNPATH_API_TOKEN and the
+      # variables SIGNPATH_ORGANIZATION_ID / SIGNPATH_PROJECT_SLUG.
+      #
+      # Every release needs a manual approval inside SignPath, so the submit
+      # step can wait up to an hour for a team member to approve the request.
+      # The signed installers keep their file names, so the updater and the
+      # winget manifests resolve the same URLs. Their hashes differ from the
+      # unsigned ones; the `checksums` job below runs after this one and
+      # regenerates SHA256SUMS.txt from the signed assets.
+      - name: read the release version for signing
+        if: matrix.platform == 'windows-latest' && vars.SIGNPATH_ENABLED == 'true'
+        id: signpath-version
+        shell: pwsh
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_NAME -ne "v$version") {
+            throw "Tag $env:GITHUB_REF_NAME does not match the version in tauri.conf.json ($version)"
+          }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: stage the unsigned installers for signing
+        if: matrix.platform == 'windows-latest' && vars.SIGNPATH_ENABLED == 'true'
+        id: signpath-stage
+        shell: pwsh
+        # Both bundle directories have to be flattened into one folder first:
+        # `upload-artifact` uses the inputs' common ancestor as the archive
+        # root, so two path patterns would land under msi/ and nsis/, while the
+        # SignPath artifact configuration expects both files at the ZIP root.
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP 'signpath-unsigned'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item src-tauri/target/release/bundle/msi/*.msi $stage
+          Copy-Item src-tauri/target/release/bundle/nsis/*.exe $stage
+          Get-ChildItem $stage | ForEach-Object { Write-Host "Staged $($_.Name)" }
+
+      - name: upload unsigned installers to the workflow run
+        if: matrix.platform == 'windows-latest' && vars.SIGNPATH_ENABLED == 'true'
+        id: signpath-upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: galleria-windows-unsigned
+          if-no-files-found: error
+          path: ${{ runner.temp }}/signpath-unsigned
+
+      - name: sign the Windows installers with SignPath
+        if: matrix.platform == 'windows-latest' && vars.SIGNPATH_ENABLED == 'true'
+        id: signpath-sign
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'galleria' }}
+          # `test-signing` until the Foundation imports the production
+          # certificate, then `release-signing`.
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'test-signing' }}
+          github-artifact-id: ${{ steps.signpath-upload.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: ${{ runner.temp }}/signpath-signed
+          parameters: |
+            version: ${{ toJSON(steps.signpath-version.outputs.version) }}
+
+      - name: replace the unsigned installers with the signed ones
+        if: matrix.platform == 'windows-latest' && vars.SIGNPATH_ENABLED == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          Get-ChildItem "${{ runner.temp }}/signpath-signed" -Recurse -File | ForEach-Object {
+            Write-Host "Uploading signed $($_.Name)"
+            gh release upload "${{ github.ref_name }}" $_.FullName --clobber
+          }
 
       # The AppImage bundles Ubuntu 22.04's libwayland-*, which fails EGL display
       # creation against newer host Wayland/EGL stacks (e.g. Arch + Hyprland):

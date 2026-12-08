@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Default artifact configuration of the SignPath project "galleria".
+
+  SignPath reads this from the project settings in the web UI, not from the
+  repository, so after changing it paste the file into
+  SignPath -> Projects -> galleria -> Artifact configurations and publish it.
+
+  The restrictions are deliberate: only files whose PE/MSI metadata says
+  "Galleria Expressive" at the version passed in the signing request can be
+  signed with our certificate. If tauri-bundler ever changes the product name
+  or drops the version resources, signing fails loudly instead of silently
+  signing an unverified binary.
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <!-- Supplied by the release workflow as the version from tauri.conf.json. -->
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+
+  <!-- GitHub Actions artifacts arrive zipped. Both installers are at the root. -->
+  <zip-file>
+    <pe-file path="Galleria.Expressive_${version}_x64-setup.exe"
+             product-name="Galleria Expressive"
+             product-version="${version}"
+             file-version="${version}">
+      <authenticode-sign />
+    </pe-file>
+
+    <msi-file path="Galleria.Expressive_${version}_x64_en-US.msi"
+              subject="Galleria Expressive">
+      <authenticode-sign />
+    </msi-file>
+  </zip-file>
+</artifact-configuration>

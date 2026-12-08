@@ -64,13 +64,32 @@ Everything ships from the same tag on **[GitHub Releases](https://github.com/ARY
 | **Windows** | `.exe` (NSIS) and `.msi` |
 | **Linux** | `.AppImage`, `.deb`, `.rpm` |
 
-> Desktop binaries are unsigned, so macOS Gatekeeper and Windows SmartScreen will warn on first launch. The Android APK is currently signed with a debug key — sideloadable and updateable in place, but not a production signing key yet.
+> Windows installers are signed with a SignPath Foundation certificate once the project's signing application is approved (see [Code signing policy](#code-signing-policy)). macOS and Linux binaries are unsigned, so Gatekeeper warns on first launch and the Linux packages rely on the published checksums. The Android APK is signed with a debug key — sideloadable and updateable in place, but not a production signing key yet.
 
 ### Install on Android
 
 1. Download the universal APK from the latest release.
 2. Allow installs from your browser or file manager when prompted.
 3. Open the APK and install. The app indexes your library through MediaStore and keeps its catalogue in Room — locally.
+
+## Code signing policy
+
+**Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).**
+
+The Windows `.msi` and `.exe` installers are built by GitHub Actions from the tagged
+commit. Once the SignPath Foundation application is approved, every release is signed
+through SignPath.io with one manual approval per release:
+
+- **Committers and reviewers** — [ARYAN007H](https://github.com/ARYAN007H) (repository owner)
+- **Approvers** — [ARYAN007H](https://github.com/ARYAN007H)
+
+**Privacy policy** — this program will not transfer any information to other networked
+systems unless specifically requested by the user or the person installing or operating it.
+The only automatic request is an unauthenticated update check against the GitHub Releases
+API; update downloads, offline model packs and LAN sync all happen only when you ask for
+them. No account, no telemetry, no analytics, and your photos never leave the machine.
+
+Full policy, verification steps and the list of signed artifacts: **[docs/code-signing.md](./docs/code-signing.md)**.
 
 ---
 
