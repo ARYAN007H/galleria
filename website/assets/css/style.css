@@ -1030,6 +1030,7 @@ html[data-theme="dark"] .theme-toggle .ic-moon { display: block; }
   color: var(--ink-3); text-align: right;
 }
 .colophon .fineprint { margin-top: 16px; }
+.fineprint a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 
 .colophon-grid {
   display: grid; grid-template-columns: repeat(5, 1fr); gap: 26px;
