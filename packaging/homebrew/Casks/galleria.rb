@@ -4,14 +4,12 @@ cask "galleria" do
   on_arm do
     sha256 "903b53b05e76afb9120caa58ff45a74e2c761ddf0276af9c423462791bdf49f2"
 
-    url "https://github.com/ARYAN007H/galleria/releases/download/v#{version}/Galleria.Expressive_#{version}_aarch64.dmg",
-        verified: "github.com/ARYAN007H/galleria/"
+    url "https://github.com/ARYAN007H/galleria/releases/download/v#{version}/Galleria.Expressive_#{version}_aarch64.dmg"
   end
   on_intel do
     sha256 "165e704fe8d6ce5b49dfba59205fa7abeb920e13505a35a55ae578961071ef51"
 
-    url "https://github.com/ARYAN007H/galleria/releases/download/v#{version}/Galleria.Expressive_#{version}_x64.dmg",
-        verified: "github.com/ARYAN007H/galleria/"
+    url "https://github.com/ARYAN007H/galleria/releases/download/v#{version}/Galleria.Expressive_#{version}_x64.dmg"
   end
 
   name "Galleria Expressive"

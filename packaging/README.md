@@ -8,7 +8,7 @@ the published `v0.27.9` release assets and pins the same checksums as
 | --- | --- | --- |
 | Flathub | `flatpak/` | PR to [`flathub/flathub`](https://github.com/flathub/flathub), branch `io.github.aryan007h.Galleria` |
 | Arch User Repository | `aur/` | `galleria-bin` AUR repo (push `PKGBUILD` + `.SRCINFO`) |
-| Homebrew | `homebrew/` | PR to [`Homebrew/homebrew-cask`](https://github.com/Homebrew/homebrew-cask) at `Casks/g/galleria.rb` (closed on notability; tap fallback below) |
+| Homebrew | `homebrew/` | cask `galleria` in the [`ARYAN007H/homebrew-tap`](https://github.com/ARYAN007H/homebrew-tap) tap; upstream PR closed on notability |
 | winget | `winget/` | PR to [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs) at `manifests/a/ARYAN007H/GalleriaExpressive/0.27.9/` |
 
 ## Install
@@ -16,7 +16,7 @@ the published `v0.27.9` release assets and pins the same checksums as
 ```sh
 flatpak install flathub io.github.aryan007h.Galleria
 yay -S galleria-bin
-brew install --cask galleria
+brew tap ARYAN007H/tap && brew trust ARYAN007H/tap && brew install --cask galleria
 winget install galleria
 ```
 
@@ -107,17 +107,23 @@ separate DMGs with different hashes. The Tauri updater endpoint is declared, so
 The new-cask PR was closed by a maintainer (no comment) because of the
 [notability rule](https://docs.brew.sh/Package-Acceptance-Policy#notability):
 a self-submission needs 90 forks, 90 watchers or 225 stars, and the repo has
-far fewer. The unsigned DMGs also fail Homebrew's Gatekeeper check. Until both
-are addressed, publish the same cask in a tap:
+far fewer. The unsigned DMGs also fail Homebrew's Gatekeeper check. The cask
+therefore lives in the [`ARYAN007H/homebrew-tap`](https://github.com/ARYAN007H/homebrew-tap)
+tap, which is the same file:
 
 ```sh
-brew install --cask ARYAN007H/tap/galleria
+brew tap ARYAN007H/tap
+brew trust ARYAN007H/tap
+brew install --cask galleria
 ```
 
-`Casks/galleria.rb` is ready to drop into an `ARYAN007H/homebrew-tap` repo
-unchanged.
+Homebrew refuses casks from third-party taps until the tap is trusted. Keep
+`packaging/homebrew/Casks/galleria.rb` in sync with the tap copy; both pass
+`brew style` and `brew info --cask` resolves the 0.27.9 URLs and hashes.
 
 ## winget
 
 Three manifests (`version`, `installer`, `defaultLocale`) targeting the NSIS
-installer, validated against the winget-cli 1.6.0 JSON schemas.
+installer, validated against the winget-cli 1.28.0 JSON schemas (the previous
+1.6.0 target and the missing `yaml-language-server` schema headers both failed
+the repository validation pipeline).
