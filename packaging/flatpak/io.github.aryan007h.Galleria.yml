@@ -2,7 +2,7 @@ app-id: io.github.aryan007h.Galleria
 runtime: org.gnome.Platform
 runtime-version: '50'
 sdk: org.gnome.Sdk
-command: galleria_expressive
+command: galleria
 
 sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
@@ -49,6 +49,7 @@ modules:
       - cd galleria && npm run build
       - cd galleria/src-tauri && cargo build --release --offline --locked
       - install -Dm755 galleria/src-tauri/target/release/galleria_expressive /app/bin/galleria_expressive
+      - ln -s galleria_expressive /app/bin/galleria
       - install -Dm644 io.github.aryan007h.Galleria.desktop /app/share/applications/io.github.aryan007h.Galleria.desktop
       - install -Dm644 io.github.aryan007h.Galleria.metainfo.xml /app/share/metainfo/io.github.aryan007h.Galleria.metainfo.xml
       - install -Dm644 galleria/src-tauri/icons/icon.png /app/share/icons/hicolor/512x512/apps/io.github.aryan007h.Galleria.png

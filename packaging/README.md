@@ -7,9 +7,21 @@ the published `v0.27.9` release assets and pins the same checksums as
 | Store | Directory | Submission target |
 | --- | --- | --- |
 | Flathub | `flatpak/` | PR to [`flathub/flathub`](https://github.com/flathub/flathub), branch `io.github.aryan007h.Galleria` |
-| Arch User Repository | `aur/` | `galleria-expressive-bin` AUR repo (push `PKGBUILD` + `.SRCINFO`) |
+| Arch User Repository | `aur/` | `galleria-bin` AUR repo (push `PKGBUILD` + `.SRCINFO`) |
 | Homebrew | `homebrew/` | PR to [`Homebrew/homebrew-cask`](https://github.com/Homebrew/homebrew-cask) at `Casks/g/galleria-expressive.rb` |
 | winget | `winget/` | PR to [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs) at `manifests/a/ARYAN007H/GalleriaExpressive/0.27.9/` |
+
+## Install
+
+```sh
+flatpak install flathub io.github.aryan007h.Galleria
+yay -S galleria-bin
+brew install --cask galleria
+winget install galleria
+```
+
+`winget install galleria` resolves through the `galleria` moniker declared in the
+defaultLocale manifest.
 
 ## Assets
 
@@ -39,9 +51,10 @@ artifact is shipped upstream.
 
 ## Arch User Repository
 
-`PKGBUILD` repackages the released `.deb` (no rebuild) and installs the app-id
-desktop entry, AppStream metadata, hicolor icons and the Apache-2.0 text plus the
-LightCraft MIT/Apache notices. Regenerate `.SRCINFO` after every PKGBUILD change:
+`PKGBUILD` repackages the released `.deb` (no rebuild) as `galleria-bin`, installs
+the app-id desktop entry, AppStream metadata, hicolor icons, a `galleria` command
+symlink and the Apache-2.0 text plus the LightCraft MIT/Apache notices. Regenerate
+`.SRCINFO` after every PKGBUILD change:
 
 ```sh
 makepkg --printsrcinfo > .SRCINFO
@@ -51,9 +64,9 @@ The first push must be made with an AUR account that has the local SSH key
 registered:
 
 ```sh
-git clone ssh://aur@aur.archlinux.org/galleria-expressive-bin.git
-cp PKGBUILD .SRCINFO galleria-expressive-bin/
-cd galleria-expressive-bin && git add PKGBUILD .SRCINFO && git commit -m 'Initial import: 0.27.9' && git push
+git clone ssh://aur@aur.archlinux.org/galleria-bin.git
+cp PKGBUILD .SRCINFO galleria-bin/
+cd galleria-bin && git add PKGBUILD .SRCINFO && git commit -m 'Initial import: 0.27.9' && git push
 ```
 
 ## Homebrew

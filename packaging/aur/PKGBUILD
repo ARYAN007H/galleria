@@ -1,5 +1,5 @@
 # Maintainer: Aryan <ARYAN007H@users.noreply.github.com>
-pkgname=galleria-expressive-bin
+pkgname=galleria-bin
 pkgver=0.27.9
 pkgrel=1
 pkgdesc='Offline-first photo library with a non-destructive RAW darkroom and print atelier'
@@ -7,8 +7,8 @@ arch=('x86_64')
 url='https://github.com/ARYAN007H/galleria'
 license=('Apache-2.0')
 depends=('gtk3' 'webkit2gtk-4.1')
-provides=('galleria-expressive')
-conflicts=('galleria-expressive')
+provides=('galleria' 'galleria-expressive')
+conflicts=('galleria' 'galleria-expressive')
 options=('!strip' '!debug')
 _deb="Galleria.Expressive_${pkgver}_amd64.deb"
 _lightcraft='662df66f1c08bdb1b1f1d0c1c638c4cef936d0b0'
@@ -30,7 +30,7 @@ sha256sums_x86_64=(
     '1470a5d44a88a9d385d9530763ea411ca199670d07f561a61d54256323972b92'
     '0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594'
     '3f441009b57339b31404e8b56ea4e2d32b74a0c1c9aa0276b947c8f1452adc09'
-    '560dd3a447f0b6203ff023a331ca56fc243aedee21a6ad19fbcc15786491e382'
+    '3ea0455193142720dcb91915f1f80f8852aa34f18f04e7dec5d31efd7e5ed58b'
     '558f11b089af2c5d3fbda4665d5453e5e9518551aaaac11b9b8e91124e57b2c1'
 )
 noextract=("${_deb}")
@@ -40,6 +40,9 @@ package() {
     data=$(bsdtar -tf "${srcdir}/${_deb}" | grep -E '^data\.tar')
     bsdtar -xf "${srcdir}/${_deb}" -C "${srcdir}" "${data}"
     bsdtar -xf "${srcdir}/${data}" -C "${pkgdir}"
+
+    # Short command name, matching the desktop entry.
+    ln -s galleria_expressive "${pkgdir}/usr/bin/galleria"
 
     # Ship our own app-id desktop entry instead of the generic upstream one.
     rm -f "${pkgdir}/usr/share/applications/Galleria Expressive.desktop"

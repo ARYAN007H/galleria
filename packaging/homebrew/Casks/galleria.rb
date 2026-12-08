@@ -1,4 +1,4 @@
-cask "galleria-expressive" do
+cask "galleria" do
   version "0.27.9"
 
   on_arm do
