@@ -84,8 +84,13 @@ symlink and the Apache-2.0 text plus the LightCraft MIT/Apache notices. Regenera
 makepkg --printsrcinfo > .SRCINFO
 ```
 
-The first push must be made with an AUR account that has the local SSH key
-registered:
+`galleria-bin` cannot be created yet: **AUR account creation is closed** (new
+accounts are on hold, as of 2026-12), so there is no way to perform the first
+push. Until it reopens, the sanctioned path is a request on `aur-general`
+asking a Trusted User to create the package and hand it over (or to add the
+account as co-maintainer later); `REQUEST-aur-general.md` holds the mail text.
+
+Once an account with the local SSH key registered exists, the first push is:
 
 ```sh
 git clone ssh://aur@aur.archlinux.org/galleria-bin.git
