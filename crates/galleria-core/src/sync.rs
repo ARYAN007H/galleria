@@ -93,7 +93,7 @@ pub fn is_private_lan_ipv4(raw: &str) -> bool {
 
 /// Constant-time byte slice equality check for pairing PIN/token verification.
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
+    if a.is_empty() || b.is_empty() || a.len() != b.len() {
         return false;
     }
     let mut diff = 0u8;

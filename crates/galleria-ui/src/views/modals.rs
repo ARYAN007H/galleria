@@ -530,7 +530,7 @@ fn modal_settings(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
                 .padding(Padding {
                     top: 2.0,
                     right: 6.0,
-                    bottom: 4.0,
+                    bottom: 22.0,
                     left: 0.0,
                 }),
         )

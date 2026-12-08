@@ -51,7 +51,7 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
     });
 
     let mut tray_col = column![slot_pill].spacing(10).align_x(Alignment::Center);
-    for p in app.photos.iter().take(96) {
+    for p in &app.photos {
         let assigned_idx = app.board_slot_ids.iter().position(|opt| *opt == Some(p.id));
         let thumb: Element<'_, Message> = if let Some(h) = app
             .square_thumbs

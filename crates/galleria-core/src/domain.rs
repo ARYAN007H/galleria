@@ -764,7 +764,18 @@ pub struct GearAnalytics {
     pub lenses: Vec<(String, usize)>,
 }
 
-// ── Versioned Atomic Domain Store ─────────────────────────────────────────────
+/// Persisted custom 3D LUT `.cube` data stored per-photo inside `galleria-domain.json`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedCustomLut {
+    pub title: String,
+    pub size: usize,
+    pub domain_min: [f32; 3],
+    pub domain_max: [f32; 3],
+    pub table: Vec<[f32; 3]>,
+}
+
+/// Versioned Atomic Domain Store ─────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -790,9 +801,15 @@ pub struct DomainState {
     /// Persisted native UI preferences (theme, palette, accent, view mode, tour, LAN port).
     #[serde(default)]
     pub ui_preferences: UiPreferences,
-    /// Per-photo active LUT selection (either built-in LUT id or inline .cube path/data marker).
+    /// Per-photo active built-in LUT selection.
     #[serde(default)]
     pub photo_luts: HashMap<String, String>,
+    /// Per-photo LUT mix strength (0..100).
+    #[serde(default)]
+    pub photo_lut_strengths: HashMap<String, f32>,
+    /// Per-photo custom 3D `.cube` LUT tables.
+    #[serde(default)]
+    pub photo_custom_luts: HashMap<String, SavedCustomLut>,
 }
 
 /// Persisted UI aesthetic & workspace settings stored inside `galleria-domain.json`.
@@ -837,6 +854,8 @@ impl Default for DomainState {
             develop_recipes: Vec::new(),
             ui_preferences: UiPreferences::default(),
             photo_luts: HashMap::new(),
+            photo_lut_strengths: HashMap::new(),
+            photo_custom_luts: HashMap::new(),
         }
     }
 }

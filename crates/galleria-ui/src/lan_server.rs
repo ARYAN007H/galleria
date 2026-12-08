@@ -146,6 +146,7 @@ impl ActiveLanServer {
                                 continue;
                             }
                             if active_conns.load(Ordering::Relaxed) >= MAX_ACTIVE_CONNS {
+                                let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
                                 write_json_resp(
                                     &mut stream,
                                     503,
@@ -371,6 +372,7 @@ fn handle_client(
     let mut hdr_pin = String::new();
     let mut hdr_device = String::new();
     let mut hdr_filename = String::new();
+    let mut hdr_sha256 = String::new();
     let mut parsed_content_length: Option<usize> = None;
     let mut has_transfer_encoding = false;
     for line in lines {
@@ -385,6 +387,7 @@ fn handle_client(
                 "x-galleria-pin" => hdr_pin = val.to_string(),
                 "x-galleria-device" => hdr_device = val.chars().take(48).collect(),
                 "x-galleria-filename" => hdr_filename = val.to_string(),
+                "x-galleria-sha256" => hdr_sha256 = val.to_ascii_lowercase(),
                 "transfer-encoding" => has_transfer_encoding = true,
                 "content-length" => {
                     let Ok(n) = val.parse::<usize>() else {
@@ -582,6 +585,12 @@ fn handle_client(
                 write_json_resp(&mut stream, 400, "Bad Request", r#"{"error":"empty upload"}"#);
                 return Ok(());
             }
+            if !hdr_sha256.is_empty()
+                && (hdr_sha256.len() != 64 || !hdr_sha256.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                write_json_resp(&mut stream, 400, "Bad Request", r#"{"error":"invalid X-Galleria-Sha256 header"}"#);
+                return Ok(());
+            }
             let _ = std::fs::create_dir_all(&dir);
             let safe_name = sanitize_upload_filename(&hdr_filename);
             let mut dest = dir.join(&safe_name);
@@ -590,35 +599,62 @@ fn handle_client(
                 let ext = dest.extension().and_then(|s| s.to_str()).unwrap_or("jpg");
                 dest = dir.join(format!("{stem}_{}.{ext}", entropy_u64(9) & 0xffff));
             }
-            let mut body = buf[header_end..].to_vec();
-            while body.len() < content_length {
-                if Instant::now() > header_deadline {
-                    write_json_resp(&mut stream, 408, "Request Timeout", r#"{"error":"upload deadline exceeded"}"#);
-                    return Ok(());
-                }
-                let remain = content_length - body.len();
-                let to_read = remain.min(chunk.len());
-                match stream.read(&mut chunk[..to_read]) {
-                    Ok(0) | Err(_) => {
-                        write_json_resp(&mut stream, 408, "Request Timeout", r#"{"error":"incomplete upload body"}"#);
-                        return Ok(());
-                    }
-                    Ok(n) => body.extend_from_slice(&chunk[..n]),
-                }
-            }
-            body.truncate(content_length);
             let tmp_name = format!(
                 ".upload_{}_{}.tmp",
                 std::process::id(),
                 entropy_u64(11) & 0xffff_ffff
             );
             let tmp_dest = dir.join(tmp_name);
-            if std::fs::write(&tmp_dest, &body)
-                .and_then(|_| std::fs::rename(&tmp_dest, &dest))
-                .is_err()
-            {
+            let Ok(mut out_file) = std::fs::File::create(&tmp_dest) else {
+                write_json_resp(&mut stream, 500, "Internal Server Error", r#"{"error":"failed opening upload temp file"}"#);
+                return Ok(());
+            };
+            let mut hasher = Sha256::new();
+            let initial = &buf[header_end..];
+            let take0 = initial.len().min(content_length);
+            if take0 > 0 {
+                if out_file.write_all(&initial[..take0]).is_err() {
+                    let _ = std::fs::remove_file(&tmp_dest);
+                    write_json_resp(&mut stream, 500, "Internal Server Error", r#"{"error":"failed writing mobile media"}"#);
+                    return Ok(());
+                }
+                hasher.update(&initial[..take0]);
+            }
+            let mut written = take0;
+            let mut stream_buf = [0u8; 32 * 1024];
+            while written < content_length {
+                if Instant::now() > header_deadline {
+                    let _ = std::fs::remove_file(&tmp_dest);
+                    write_json_resp(&mut stream, 408, "Request Timeout", r#"{"error":"upload deadline exceeded"}"#);
+                    return Ok(());
+                }
+                let remain = content_length - written;
+                let to_read = remain.min(stream_buf.len());
+                match stream.read(&mut stream_buf[..to_read]) {
+                    Ok(0) | Err(_) => {
+                        let _ = std::fs::remove_file(&tmp_dest);
+                        write_json_resp(&mut stream, 408, "Request Timeout", r#"{"error":"incomplete upload body"}"#);
+                        return Ok(());
+                    }
+                    Ok(n) => {
+                        if out_file.write_all(&stream_buf[..n]).is_err() {
+                            let _ = std::fs::remove_file(&tmp_dest);
+                            write_json_resp(&mut stream, 500, "Internal Server Error", r#"{"error":"failed saving mobile media"}"#);
+                            return Ok(());
+                        }
+                        hasher.update(&stream_buf[..n]);
+                        written += n;
+                    }
+                }
+            }
+            if !hdr_sha256.is_empty() && hasher.finish_hex() != hdr_sha256 {
                 let _ = std::fs::remove_file(&tmp_dest);
-                write_json_resp(&mut stream, 500, "Internal Server Error", r#"{"error":"failed saving mobile media"}"#);
+                write_json_resp(&mut stream, 422, "Unprocessable Entity", r#"{"error":"upload SHA-256 mismatch"}"#);
+                return Ok(());
+            }
+            if out_file.flush().is_err() || std::fs::rename(&tmp_dest, &dest).is_err() {
+                let _ = std::fs::remove_file(&tmp_dest);
+                write_json_resp(&mut stream, 500, "Internal Server Error", r#"{"error":"failed finalizing mobile media"}"#);
                 return Ok(());
             }
             if let Ok(mut sess) = shared.lock() {
@@ -719,3 +755,111 @@ fn generate_token() -> String {
 
 #[allow(dead_code)]
 fn _keep_ipv4_type(_ip: Ipv4Addr) {}
+
+struct Sha256 {
+    state: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    bit_len: u64,
+}
+
+impl Sha256 {
+    fn new() -> Self {
+        Self {
+            state: [
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+            ],
+            buf: [0u8; 64],
+            buf_len: 0,
+            bit_len: 0,
+        }
+    }
+
+    fn update(&mut self, data: &[u8]) {
+        self.bit_len = self.bit_len.wrapping_add((data.len() as u64).wrapping_mul(8));
+        for &b in data {
+            self.buf[self.buf_len] = b;
+            self.buf_len += 1;
+            if self.buf_len == 64 {
+                let block = self.buf;
+                Self::compress(&mut self.state, &block);
+                self.buf_len = 0;
+            }
+        }
+    }
+
+    fn finish_hex(mut self) -> String {
+        let len_bits = self.bit_len;
+        self.update_pad(&[0x80]);
+        while self.buf_len != 56 {
+            self.update_pad(&[0x00]);
+        }
+        self.update_pad(&len_bits.to_be_bytes());
+        let mut out = String::with_capacity(64);
+        for w in self.state {
+            out.push_str(&format!("{w:08x}"));
+        }
+        out
+    }
+
+    fn update_pad(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.buf[self.buf_len] = b;
+            self.buf_len += 1;
+            if self.buf_len == 64 {
+                let block = self.buf;
+                Self::compress(&mut self.state, &block);
+                self.buf_len = 0;
+            }
+        }
+    }
+
+    fn compress(s: &mut [u32; 8], block: &[u8; 64]) {
+        const K: [u32; 64] = [
+            0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+            0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+            0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+            0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+            0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+            0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+            0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+            0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+        ];
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            let j = i * 4;
+            w[i] = u32::from_be_bytes([block[j], block[j + 1], block[j + 2], block[j + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *s;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = h.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        s[0] = s[0].wrapping_add(a);
+        s[1] = s[1].wrapping_add(b);
+        s[2] = s[2].wrapping_add(c);
+        s[3] = s[3].wrapping_add(d);
+        s[4] = s[4].wrapping_add(e);
+        s[5] = s[5].wrapping_add(f);
+        s[6] = s[6].wrapping_add(g);
+        s[7] = s[7].wrapping_add(h);
+    }
+}

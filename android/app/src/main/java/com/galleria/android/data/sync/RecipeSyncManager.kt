@@ -22,6 +22,7 @@ import java.io.ByteArrayOutputStream
 data class RecipeBundleItem(
     val name: String,
     val settings: DevelopSettings,
+    val lutId: String? = null,
 )
 
 @Serializable
@@ -206,7 +207,8 @@ object RecipeSyncManager {
                 amount = fParam("r", "grn", 0f),
             ),
         ).sanitized()
-        return RecipeBundleItem(name = name, settings = settings)
+        val lutId = params["lut"]?.trim()?.takeIf { it.isNotEmpty() }
+        return RecipeBundleItem(name = name, settings = settings, lutId = lutId)
     }
 
     /**

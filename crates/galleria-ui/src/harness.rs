@@ -943,15 +943,21 @@ LUT_3D_SIZE 2
 
     #[test]
     fn qr_overflow_rejected_and_recipe_uri_matches_android() {
-        let too_long = "a".repeat(300);
+        let too_long = "a".repeat(400);
         assert!(
             crate::widgets::qr_code::try_generate_qr(&too_long).is_err(),
             "oversized QR payload must return explicit Err instead of silent truncation"
         );
+        // v11/v12 supports long pairing URIs (up to 367 bytes) cleanly
+        let long_valid = format!("galleria-sync://v1?peer=desk-12345678&name={}", "Studio".repeat(40));
+        assert!(
+            crate::widgets::qr_code::try_generate_qr(&long_valid).is_ok(),
+            "300+ byte URI must fit cleanly in QR v11/v12"
+        );
         // Non-ASCII multi-byte payload must clamp on valid UTF-8 boundaries in legacy helper
         let utf8_long = "é".repeat(200);
         let fallback_qr = generate_qr(&utf8_long);
-        assert_eq!(fallback_qr.version, 10);
+        assert_eq!(fallback_qr.version, 12);
 
         let dir = std::env::temp_dir().join(format!("galleria-ui-qr-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1042,12 +1048,11 @@ LUT_3D_SIZE 2
         );
         assert!(cl_resp.starts_with("HTTP/1.1 400"), "cl_resp: {cl_resp}");
 
-        // Valid mobile media upload saves sanitized filename inside inbox
-        let payload = b"FAKEJPEGDATA";
+        // Valid mobile media upload with valid SHA-256 succeeds and saves sanitized filename inside inbox
+        let hello_sha256 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
         let up_resp = send_http(
             format!(
-                "POST /api/lan-sync/media/upload HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nX-Galleria-Token: {}\r\nX-Galleria-Pin: {}\r\nX-Galleria-Filename: ../../../etc/pixel_shot.jpg\r\n\r\nFAKEJPEGDATA",
-                payload.len(),
+                "POST /api/lan-sync/media/upload HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5\r\nX-Galleria-Token: {}\r\nX-Galleria-Pin: {}\r\nX-Galleria-Filename: ../../../etc/pixel_shot.jpg\r\nX-Galleria-Sha256: {hello_sha256}\r\n\r\nhello",
                 srv.token,
                 srv.pin
             ).as_bytes()
@@ -1055,6 +1060,18 @@ LUT_3D_SIZE 2
         assert!(up_resp.starts_with("HTTP/1.1 200 OK"), "up_resp: {up_resp}");
         assert!(dir.join("pixel_shot.jpg").exists());
         assert_eq!(srv.drain_uploads().len(), 1);
+
+        // Mismatched SHA-256 must be rejected with 422 and clean up temp files
+        let bad_sha = send_http(
+            format!(
+                "POST /api/lan-sync/media/upload HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5\r\nX-Galleria-Token: {}\r\nX-Galleria-Pin: {}\r\nX-Galleria-Filename: bad.jpg\r\nX-Galleria-Sha256: {}\r\n\r\nhello",
+                srv.token,
+                srv.pin,
+                "0".repeat(64)
+            ).as_bytes()
+        );
+        assert!(bad_sha.starts_with("HTTP/1.1 422"), "expected 422: {bad_sha}");
+        assert!(!dir.join("bad.jpg").exists());
 
         let list_resp = send_http(
             format!(
@@ -1118,6 +1135,34 @@ LUT_3D_SIZE 2
         assert!(!app.core.domain.state().photo_luts.is_empty());
         let _ = app.update(Message::ResetAllEdits);
         assert!(app.core.domain.state().photo_luts.is_empty());
+        assert!(app.core.domain.state().photo_custom_luts.is_empty());
+
+        // Split Before/After crop alignment: orig and dev must match dimensions under active crop
+        let _ = app.update(Message::SwitchRoom(Room::Darkroom));
+        let _ = app.update(Message::SetDarkroomTab(crate::state::DarkroomTab::Adjust));
+        let _ = app.update(Message::SetCropRect([0.2, 0.25, 0.8, 0.75]));
+        let _ = app.update(Message::CommitDarkroomRender);
+        let orig_dims = app.darkroom_orig_rgba.as_ref().map(|b| (b.width, b.height));
+        let dev_dims = app.darkroom_dev_rgba.as_ref().map(|b| (b.width, b.height));
+        assert_eq!(orig_dims, dev_dims, "Split orig and dev dims must match under active crop");
+
+        // Dynamic Photo Accent must ONLY apply in Detail or Exhibit, never Photos/Boards
+        app.dynamic_photo_accent = true;
+        let _ = app.update(Message::SwitchRoom(Room::Photos));
+        app.detail_photo_id = None;
+        let base_tok = crate::theme::PaletteTokens::resolve(app.theme_mode, app.surface_palette, app.accent);
+        assert_eq!(app.tokens().accent, base_tok.accent);
+
+        // Custom .cube LUT domain persistence roundtrip
+        let cube = crate::compositor::parse_cube_lut(
+            "TITLE \"Test Grade\"\nLUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n"
+        ).unwrap();
+        app.sliders.custom_cube = Some(cube);
+        app.sliders.lut_id = Some("custom".into());
+        app.sliders.lut_strength = 62.0;
+        let _ = app.update(Message::SaveDarkroomEdits);
+        assert!(!app.core.domain.state().photo_custom_luts.is_empty());
+        assert!((app.core.domain.state().photo_lut_strengths.values().next().copied().unwrap() - 62.0).abs() < 0.01);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

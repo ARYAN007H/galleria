@@ -262,12 +262,25 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
             && (app.mask_overlay || !app.sliders.masks.is_empty())
         {
             let active_m = app.sliders.masks.get(app.active_mask_idx);
-            let linear = active_m.map(|m| m.linear);
-            let radial = active_m.map(|m| m.radial);
-            let strokes = active_m.map(|m| m.strokes.clone()).unwrap_or_default();
+            let tool = active_m.map(|m| m.shape_kind).unwrap_or(app.active_mask_tool);
+            let linear = if tool == MaskToolKind::Linear {
+                active_m.map(|m| m.linear)
+            } else {
+                None
+            };
+            let radial = if tool == MaskToolKind::Radial {
+                active_m.map(|m| m.radial)
+            } else {
+                None
+            };
+            let strokes = if tool == MaskToolKind::Brush {
+                active_m.map(|m| m.strokes.clone()).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             Some(darkroom_stage_overlay(
                 StageOverlayMode::Mask {
-                    tool: app.active_mask_tool,
+                    tool,
                     linear,
                     radial,
                     strokes,
@@ -403,7 +416,7 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
 
     // Bottom Filmstrip
     let mut strip_row = row![].spacing(8).align_y(Alignment::Center);
-    for p in app.photos.iter().take(96) {
+    for p in &app.photos {
         let is_cur = app.active_photo_id == Some(p.id);
         let th: Element<'_, Message> = if let Some(h) = app
             .strip_thumbs
@@ -1493,40 +1506,56 @@ fn tab_masks(app: &AppState, t: PaletteTokens) -> Element<'_, Message> {
         }
 
         if let Some(active_m) = app.sliders.masks.get(app.active_mask_idx) {
+            let mut adj_col = column![
+                text("LOCAL ADJUSTMENTS")
+                    .font(FONT_MONO)
+                    .size(9)
+                    .color(t.accent),
+                raw_slider_row(t, "Exposure", active_m.exposure * 25.0, -100.0..=100.0, |v| {
+                    Message::SetMaskSlider(0, v / 25.0)
+                }),
+                raw_slider_row(t, "Contrast", active_m.contrast, -100.0..=100.0, |v| {
+                    Message::SetMaskSlider(1, v)
+                }),
+                raw_slider_row(t, "Highlights", active_m.highlights, -100.0..=100.0, |v| {
+                    Message::SetMaskSlider(2, v)
+                }),
+                raw_slider_row(t, "Shadows", active_m.shadows, -100.0..=100.0, |v| {
+                    Message::SetMaskSlider(3, v)
+                }),
+                raw_slider_row(t, "Clarity", active_m.clarity, -100.0..=100.0, |v| {
+                    Message::SetMaskSlider(4, v)
+                }),
+                raw_slider_row(t, "Saturation", active_m.saturation, -100.0..=100.0, |v| {
+                    Message::SetMaskSlider(5, v)
+                }),
+                raw_slider_row(t, "Temp", active_m.temp, -100.0..=100.0, |v| {
+                    Message::SetMaskSlider(6, v)
+                }),
+                raw_slider_row(t, "Feather", active_m.feather, 0.0..=100.0, |v| {
+                    Message::SetMaskSlider(9, v)
+                }),
+            ]
+            .spacing(6);
+            if active_m.shape_kind == MaskToolKind::Luminance {
+                adj_col = adj_col
+                    .push(raw_slider_row(t, "Luma Min", active_m.range_min, 0.0..=100.0, |v| {
+                        Message::SetMaskSlider(10, v)
+                    }))
+                    .push(raw_slider_row(t, "Luma Max", active_m.range_max, 0.0..=100.0, |v| {
+                        Message::SetMaskSlider(11, v)
+                    }));
+            } else if active_m.shape_kind == MaskToolKind::Color {
+                adj_col = adj_col
+                    .push(raw_slider_row(t, "Target Hue", active_m.range_hue, 0.0..=360.0, |v| {
+                        Message::SetMaskSlider(12, v)
+                    }))
+                    .push(raw_slider_row(t, "Tolerance", active_m.range_tolerance, 5.0..=100.0, |v| {
+                        Message::SetMaskSlider(13, v)
+                    }));
+            }
             col = col.push(
-                container(
-                    column![
-                        text("LOCAL ADJUSTMENTS")
-                            .font(FONT_MONO)
-                            .size(9)
-                            .color(t.accent),
-                        raw_slider_row(t, "Exposure", active_m.exposure * 25.0, -100.0..=100.0, |v| {
-                            Message::SetMaskSlider(0, v / 25.0)
-                        }),
-                        raw_slider_row(t, "Contrast", active_m.contrast, -100.0..=100.0, |v| {
-                            Message::SetMaskSlider(1, v)
-                        }),
-                        raw_slider_row(t, "Highlights", active_m.highlights, -100.0..=100.0, |v| {
-                            Message::SetMaskSlider(2, v)
-                        }),
-                        raw_slider_row(t, "Shadows", active_m.shadows, -100.0..=100.0, |v| {
-                            Message::SetMaskSlider(3, v)
-                        }),
-                        raw_slider_row(t, "Clarity", active_m.clarity, -100.0..=100.0, |v| {
-                            Message::SetMaskSlider(4, v)
-                        }),
-                        raw_slider_row(t, "Saturation", active_m.saturation, -100.0..=100.0, |v| {
-                            Message::SetMaskSlider(5, v)
-                        }),
-                        raw_slider_row(t, "Temp", active_m.temp, -100.0..=100.0, |v| {
-                            Message::SetMaskSlider(6, v)
-                        }),
-                        raw_slider_row(t, "Feather", active_m.feather, 0.0..=100.0, |v| {
-                            Message::SetMaskSlider(9, v)
-                        }),
-                    ]
-                    .spacing(6),
-                )
+                container(adj_col)
                 .padding(10)
                 .style(move |_| surface_box(t, 10.0)),
             );

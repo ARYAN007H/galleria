@@ -35,8 +35,8 @@ pub use domain::{
     compute_board_slots, AutoWalkConfig, BoardConfig, BoardProject, BoardSlot, ChronicleBucket,
     DomainError, DomainState, DomainStore, ExhibitionMood, ExhibitionScene, FrameAspectPreset,
     FrameRecipe, FrameTemplateDescriptor, FrameTemplateId, GearAnalytics, GeoCluster,
-    PortableRecipeFile, Room, SlotTransform, SmartAlbum, SmartAlbumOrientation, SmartAlbumRule,
-    StoryboardTemplateId, StoryboardTemplateMeta, UiPreferences, WatermarkLayer,
+    PortableRecipeFile, Room, SavedCustomLut, SlotTransform, SmartAlbum, SmartAlbumOrientation,
+    SmartAlbumRule, StoryboardTemplateId, StoryboardTemplateMeta, UiPreferences, WatermarkLayer,
     DOMAIN_SCHEMA_VERSION, FRAME_TEMPLATES, PORTABLE_RECIPE_SCHEMA_VERSION, STORYBOARD_TEMPLATES,
 };
 #[cfg(feature = "sqlite-migrate")]

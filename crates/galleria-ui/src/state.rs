@@ -16,8 +16,8 @@ use galleria_core::{
     apply_peer_bundle, build_photo_sync_key, export_bundle, migrate_sqlite_to_catalog, BoardConfig,
     BoardProject, ChronicleBucket, ExhibitionMood, ExportFormatOptions, FrameAspectPreset,
     FrameRecipe, FrameTemplateId, GalleriaCore, GearAnalytics, GeoCluster, HistogramSnapshot,
-    LanSyncBundle, LibraryQuery, LibrarySort, LibrarySortField, PhotoSummary, Room, SlotTransform,
-    StoryboardTemplateId, UiPreferences, FRAME_TEMPLATES, STORYBOARD_TEMPLATES,
+    LanSyncBundle, LibraryQuery, LibrarySort, LibrarySortField, PhotoSummary, Room, SavedCustomLut,
+    SlotTransform, StoryboardTemplateId, UiPreferences, FRAME_TEMPLATES, STORYBOARD_TEMPLATES,
 };
 use iced::widget::image;
 use iced::Task;
@@ -38,6 +38,76 @@ use crate::widgets::darkroom_stage::MaskToolKind;
 use crate::widgets::qr_code::try_render_qr_rgba;
 
 const MAX_CACHED_THUMB_PHOTOS: usize = 160;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GeoSignature {
+    apply_crop: bool,
+    rect_q: [i32; 4],
+    straighten_q: i32,
+    rotation_90: i32,
+    flip_h: bool,
+    flip_v: bool,
+    upright_mode: String,
+    geom_q: [i32; 7],
+}
+
+fn spawn_blocking_task<T, F, M>(work: F, map: M) -> Task<Message>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+    M: FnOnce(T) -> Message + Send + 'static,
+{
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context, Poll, Waker};
+
+    struct ThreadResult<U> {
+        value: Option<U>,
+        waker: Option<Waker>,
+    }
+
+    struct BlockingFuture<U> {
+        shared: Arc<Mutex<ThreadResult<U>>>,
+    }
+
+    impl<U> Future for BlockingFuture<U> {
+        type Output = U;
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            let mut lock = self.shared.lock().unwrap();
+            if let Some(v) = lock.value.take() {
+                Poll::Ready(v)
+            } else {
+                lock.waker = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        }
+    }
+
+    let shared = Arc::new(Mutex::new(ThreadResult {
+        value: None,
+        waker: None,
+    }));
+    let bg = Arc::clone(&shared);
+    if std::thread::Builder::new()
+        .name("galleria-worker".into())
+        .spawn(move || {
+            let result = work();
+            let waker = {
+                let mut lock = bg.lock().unwrap();
+                lock.value = Some(result);
+                lock.waker.take()
+            };
+            if let Some(w) = waker {
+                w.wake();
+            }
+        })
+        .is_err()
+    {
+        return Task::none();
+    }
+    Task::perform(BlockingFuture { shared }, map)
+}
 
 fn url_encode_qr_param(input: &str) -> String {
     let mut out = String::with_capacity(input.len() + 8);
@@ -841,15 +911,26 @@ impl DevelopSliders {
         })
     }
 
-    pub fn geo_signature(&self, apply_crop: bool) -> (bool, [i32; 4], i32, i32, bool, bool) {
-        (
+    pub fn geo_signature(&self, apply_crop: bool) -> GeoSignature {
+        let q = |v: f32| (v * 100.0).round() as i32;
+        GeoSignature {
             apply_crop,
-            self.crop_rect.map(|v| (v * 10000.0).round() as i32),
-            (self.straighten * 100.0).round() as i32,
-            self.rotation_90.rem_euclid(360),
-            self.flip_h,
-            self.flip_v,
-        )
+            rect_q: self.crop_rect.map(|v| (v * 10000.0).round() as i32),
+            straighten_q: q(self.straighten),
+            rotation_90: self.rotation_90.rem_euclid(360),
+            flip_h: self.flip_h,
+            flip_v: self.flip_v,
+            upright_mode: self.upright_mode.clone(),
+            geom_q: [
+                q(self.geom_vertical),
+                q(self.geom_horizontal),
+                q(self.geom_rotate),
+                q(self.geom_aspect),
+                q(self.geom_scale),
+                q(self.geom_offset_x),
+                q(self.geom_offset_y),
+            ],
+        }
     }
 
     /// Serializes to exact LightCraft v0.22.0 DevelopSettings JSON wire format (including custom LUT data).
@@ -1999,6 +2080,7 @@ pub enum Message {
     // Command Palette & Toast
     CommandQueryChanged(String),
     DismissToast,
+    BgTaskFinished(Result<String, String>),
 }
 
 // ── Main Application State ────────────────────────────────────────────────────
@@ -2076,7 +2158,7 @@ pub struct AppState {
     pub copied_sliders: Option<DevelopSliders>,
     pub batch_sync_flags: BatchSyncFlags,
     pub darkroom_orig_rgba: Option<RgbaBuffer>,
-    pub darkroom_orig_geo_sig: Option<(bool, [i32; 4], i32, i32, bool, bool)>,
+    pub darkroom_orig_geo_sig: Option<GeoSignature>,
     pub darkroom_dev_rgba: Option<RgbaBuffer>,
     pub darkroom_preview: Option<image::Handle>,
     pub darkroom_original: Option<image::Handle>,
@@ -2403,11 +2485,80 @@ impl AppState {
         if let Some(id) = self.detail_photo_id {
             return Some(id);
         }
-        match self.room {
-            Room::Frame => self.frame_photo_id,
-            Room::Exhibit => self.photos.get(self.exhibit_index).map(|p| p.id),
-            Room::Darkroom => self.active_photo_id,
-            Room::Photos | Room::Boards => self.frame_photo_id.or(self.active_photo_id),
+        if self.room == Room::Exhibit {
+            return self.photos.get(self.exhibit_index).map(|p| p.id);
+        }
+        None
+    }
+
+    fn sync_photo_lut_to_domain(&mut self) {
+        let Some(photo) = self.active_photo().cloned() else {
+            return;
+        };
+        let key = build_photo_sync_key(&photo.filename, Some(&photo.folder_rel));
+        if let Some(ref cube) = self.sliders.custom_cube {
+            self.core.domain.state_mut().photo_luts.remove(&key);
+            self.core.domain.state_mut().photo_custom_luts.insert(
+                key.clone(),
+                SavedCustomLut {
+                    title: cube.title.clone(),
+                    size: cube.size,
+                    domain_min: cube.domain_min,
+                    domain_max: cube.domain_max,
+                    table: cube.table.clone(),
+                },
+            );
+            self.core
+                .domain
+                .state_mut()
+                .photo_lut_strengths
+                .insert(key, self.sliders.lut_strength);
+        } else if let Some(lid) = self.darkroom_lut.core_id() {
+            self.core.domain.state_mut().photo_custom_luts.remove(&key);
+            self.core
+                .domain
+                .state_mut()
+                .photo_luts
+                .insert(key.clone(), lid.to_string());
+            self.core
+                .domain
+                .state_mut()
+                .photo_lut_strengths
+                .insert(key, self.sliders.lut_strength);
+        } else {
+            self.core.domain.state_mut().photo_luts.remove(&key);
+            self.core.domain.state_mut().photo_custom_luts.remove(&key);
+            self.core.domain.state_mut().photo_lut_strengths.remove(&key);
+        }
+        let _ = self.core.domain.save();
+    }
+
+    fn apply_domain_lut_for_sync_key(&self, sync_key: &str, px: &mut [u8], develop: &serde_json::Value) {
+        let dom = self.core.domain.state();
+        let strength = dom
+            .photo_lut_strengths
+            .get(sync_key)
+            .copied()
+            .or_else(|| {
+                develop
+                    .get("lut")
+                    .and_then(|l| l.get("strength"))
+                    .and_then(|v| v.as_f64())
+                    .map(|v| v as f32)
+            })
+            .unwrap_or(100.0)
+            .clamp(0.0, 100.0);
+        if let Some(saved) = dom.photo_custom_luts.get(sync_key) {
+            let cube = CubeLut3d {
+                title: saved.title.clone(),
+                size: saved.size,
+                domain_min: saved.domain_min,
+                domain_max: saved.domain_max,
+                table: saved.table.clone(),
+            };
+            apply_cube_lut_rgba(px, &cube, strength);
+        } else if let Some(lid) = dom.photo_luts.get(sync_key) {
+            apply_builtin_lut_rgba(px, LutPresetId::from_core_id(lid), strength);
         }
     }
 
@@ -2819,6 +2970,10 @@ impl AppState {
     }
 
     pub fn refresh_photos(&mut self) {
+        self.refresh_photos_with_warm(32);
+    }
+
+    pub fn refresh_photos_with_warm(&mut self, warm_limit: usize) {
         let mut q = LibraryQuery::default();
         if !self.search_text.trim().is_empty() {
             q.text = Some(self.search_text.trim().to_string());
@@ -2841,7 +2996,7 @@ impl AppState {
         if self.exhibit_index >= self.photos.len() {
             self.exhibit_index = 0;
         }
-        self.warm_visible_thumbnails(120);
+        self.warm_visible_thumbnails(warm_limit);
     }
 
     fn warm_visible_thumbnails(&mut self, limit: usize) {
@@ -2869,9 +3024,16 @@ impl AppState {
         {
             return;
         }
-        // Render edited photos via LightCraft pipeline so thumbnails show live non-destructive grades
+        // Render edited or LUT-graded photos via LightCraft pipeline so thumbnails show live looks
         let edited_raw_buf = if let Some(detail) = self.core.catalog.get_photo(id) {
-            if detail.summary.has_edits {
+            let sync_key = build_photo_sync_key(
+                &detail.summary.filename,
+                Some(&detail.summary.folder_rel),
+            );
+            let dom = self.core.domain.state();
+            let has_dom_lut = dom.photo_luts.contains_key(&sync_key)
+                || dom.photo_custom_luts.contains_key(&sync_key);
+            if detail.summary.has_edits || has_dom_lut {
                 let ticket = self.core.develop.next_ticket();
                 if let Ok(Some(frame)) = self.core.develop.render_frame(
                     ticket,
@@ -2882,20 +3044,7 @@ impl AppState {
                     false,
                 ) {
                     let mut px = (*frame.rgba).clone();
-                    let sync_key = build_photo_sync_key(
-                        &detail.summary.filename,
-                        Some(&detail.summary.folder_rel),
-                    );
-                    if let Some(lid) = self.core.domain.state().photo_luts.get(&sync_key) {
-                        let lut_strength = detail
-                            .develop
-                            .get("lut")
-                            .and_then(|l| l.get("strength"))
-                            .and_then(|v| v.as_f64())
-                            .map(|v| (v as f32).clamp(0.0, 100.0))
-                            .unwrap_or(100.0);
-                        apply_builtin_lut_rgba(&mut px, LutPresetId::from_core_id(lid), lut_strength);
-                    }
+                    self.apply_domain_lut_for_sync_key(&sync_key, &mut px, &detail.develop);
                     Some(RgbaBuffer {
                         width: frame.width,
                         height: frame.height,
@@ -3006,9 +3155,40 @@ impl AppState {
                 &detail.summary.filename,
                 Some(&detail.summary.folder_rel),
             );
-            if let Some(lid) = self.core.domain.state().photo_luts.get(&sync_key) {
+            let dom_strength = self
+                .core
+                .domain
+                .state()
+                .photo_lut_strengths
+                .get(&sync_key)
+                .copied();
+            if let Some(saved_cube) = self
+                .core
+                .domain
+                .state()
+                .photo_custom_luts
+                .get(&sync_key)
+                .cloned()
+            {
+                self.sliders.custom_cube = Some(CubeLut3d {
+                    title: saved_cube.title,
+                    size: saved_cube.size,
+                    domain_min: saved_cube.domain_min,
+                    domain_max: saved_cube.domain_max,
+                    table: saved_cube.table,
+                });
+                self.sliders.lut_id = Some("custom".to_string());
+                self.darkroom_lut = LutPresetId::None;
+                if let Some(st) = dom_strength {
+                    self.sliders.lut_strength = st.clamp(0.0, 100.0);
+                }
+            } else if let Some(lid) = self.core.domain.state().photo_luts.get(&sync_key) {
                 self.darkroom_lut = LutPresetId::from_core_id(lid);
                 self.sliders.lut_id = Some(lid.clone());
+                self.sliders.custom_cube = None;
+                if let Some(st) = dom_strength {
+                    self.sliders.lut_strength = st.clamp(0.0, 100.0);
+                }
             } else {
                 self.darkroom_lut = self
                     .sliders
@@ -3036,7 +3216,7 @@ impl AppState {
                 &geo_json,
                 false,
                 1400,
-                false,
+                apply_crop,
             ) {
                 let orig_buf = RgbaBuffer {
                     width: orig.width,
@@ -3157,7 +3337,7 @@ impl AppState {
                 &geo_json,
                 draft,
                 if draft { 680 } else { 1400 },
-                false,
+                apply_crop,
             ) {
                 let orig_buf = RgbaBuffer {
                     width: orig.width,
@@ -3387,7 +3567,7 @@ impl AppState {
             // ── Photos Room & Detail Lightbox ────────────────────────────────
             Message::SearchChanged(txt) => {
                 self.search_text = txt;
-                self.refresh_photos();
+                self.refresh_photos_with_warm(8);
             }
             Message::ToggleFilterPopover => {
                 self.filter_popover_open = !self.filter_popover_open;
@@ -4252,11 +4432,7 @@ impl AppState {
                 self.sliders = DevelopSliders::default();
                 self.darkroom_lut = LutPresetId::None;
                 self.darkroom_soft_proof = SoftProofProfileId::Off;
-                if let Some(photo) = self.active_photo().cloned() {
-                    let key = build_photo_sync_key(&photo.filename, Some(&photo.folder_rel));
-                    self.core.domain.state_mut().photo_luts.remove(&key);
-                    let _ = self.core.domain.save();
-                }
+                self.sync_photo_lut_to_domain();
                 self.render_darkroom_frame(false);
                 self.push_history("Reset All");
                 self.set_toast("Reset all darkroom adjustments");
@@ -4271,6 +4447,7 @@ impl AppState {
                         .as_deref()
                         .map(LutPresetId::from_core_id)
                         .unwrap_or(LutPresetId::None);
+                    self.sync_photo_lut_to_domain();
                     self.render_darkroom_frame(false);
                     self.push_history(format!("Recipe: {}", rec.name));
                     self.set_toast(format!("Applied {} ({})", rec.name, rec.stock_code));
@@ -4281,6 +4458,7 @@ impl AppState {
                 if let Some(ref rid) = self.sliders.active_recipe_id.clone() {
                     if let Some(rec) = self.film_recipes.iter().find(|r| r.id == rid).cloned() {
                         self.sliders.apply_recipe(&rec, pct);
+                        self.sync_photo_lut_to_domain();
                         self.render_darkroom_frame(true);
                     }
                 }
@@ -4289,19 +4467,7 @@ impl AppState {
                 self.darkroom_lut = lut;
                 self.sliders.custom_cube = None;
                 self.sliders.lut_id = lut.core_id().map(|s| s.to_string());
-                if let Some(photo) = self.active_photo().cloned() {
-                    let key = build_photo_sync_key(&photo.filename, Some(&photo.folder_rel));
-                    if let Some(id) = lut.core_id() {
-                        self.core
-                            .domain
-                            .state_mut()
-                            .photo_luts
-                            .insert(key, id.to_string());
-                    } else {
-                        self.core.domain.state_mut().photo_luts.remove(&key);
-                    }
-                    let _ = self.core.domain.save();
-                }
+                self.sync_photo_lut_to_domain();
                 self.render_darkroom_frame(false);
                 self.push_history(format!("LUT: {}", lut.label()));
             }
@@ -4320,6 +4486,7 @@ impl AppState {
                             self.sliders.custom_cube = Some(cube);
                             self.sliders.lut_id = Some("custom".to_string());
                             self.darkroom_lut = LutPresetId::None;
+                            self.sync_photo_lut_to_domain();
                             self.render_darkroom_frame(false);
                             self.push_history(format!("LUT: {title}"));
                             self.set_toast(format!("Loaded .cube LUT \"{title}\""));
@@ -4332,6 +4499,7 @@ impl AppState {
                 self.sliders.custom_cube = None;
                 self.sliders.lut_id = None;
                 self.darkroom_lut = LutPresetId::None;
+                self.sync_photo_lut_to_domain();
                 self.render_darkroom_frame(false);
             }
             Message::SetDarkroomSoftProof(sp) => {
@@ -4439,6 +4607,10 @@ impl AppState {
                         6 => m.temp = val,
                         7 => m.tint = val,
                         8 => m.dehaze = val,
+                        10 => m.range_min = val.clamp(0.0, 100.0),
+                        11 => m.range_max = val.clamp(0.0, 100.0),
+                        12 => m.range_hue = val.clamp(0.0, 360.0),
+                        13 => m.range_tolerance = val.clamp(5.0, 100.0),
                         _ => {
                             m.feather = val.clamp(0.0, 100.0);
                             m.radial[4] = m.feather;
@@ -4708,6 +4880,7 @@ impl AppState {
             }
             Message::SaveDarkroomEdits => {
                 if let Some(id) = self.active_photo_id {
+                    self.sync_photo_lut_to_domain();
                     let json = self.sliders.to_lightcraft_json();
                     match self
                         .core
@@ -4808,27 +4981,35 @@ impl AppState {
                             color_space: Some(self.export_color_space.clone()),
                         };
                         let json = self.sliders.to_lightcraft_json();
-                        match self.core.develop.export_full(
-                            &photo.path,
-                            &json,
-                            &opts,
-                            &out_path.to_string_lossy(),
-                        ) {
-                            Ok(()) => {
-                                if self.export_write_xmp {
-                                    let _ = self.core.develop.write_xmp_sidecar(&photo.path, &json);
+                        let src_path = photo.path.clone();
+                        let write_xmp = self.export_write_xmp;
+                        let out_name = out_path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("photograph")
+                            .to_string();
+                        self.modal = None;
+                        self.set_toast(format!("Exporting {out_name} in background…"));
+                        return spawn_blocking_task(
+                            move || {
+                                let dev = galleria_core::DevelopSession::default();
+                                match dev.export_full(
+                                    &src_path,
+                                    &json,
+                                    &opts,
+                                    &out_path.to_string_lossy(),
+                                ) {
+                                    Ok(()) => {
+                                        if write_xmp {
+                                            let _ = dev.write_xmp_sidecar(&src_path, &json);
+                                        }
+                                        Ok(format!("Exported {out_name} via LightCraft v0.22.0"))
+                                    }
+                                    Err(e) => Err(format!("Export failed: {e}")),
                                 }
-                                self.modal = None;
-                                self.set_toast(format!(
-                                    "Exported {} via LightCraft v0.22.0",
-                                    out_path
-                                        .file_name()
-                                        .and_then(|n| n.to_str())
-                                        .unwrap_or("photograph")
-                                ));
-                            }
-                            Err(e) => self.set_toast(format!("Export failed: {e}")),
-                        }
+                            },
+                            Message::BgTaskFinished,
+                        );
                     }
                 }
             }
@@ -5084,46 +5265,89 @@ impl AppState {
                     .set_title("Select Output Folder for Batch Framed Prints")
                     .pick_folder()
                 {
-                    let mut exported = 0usize;
-                    let list: Vec<PhotoSummary> = self.photos.iter().take(24).cloned().collect();
-                    let wm = self.frame_watermark_text.clone();
-                    for p in list {
-                        self.ensure_thumbnail(p.id, &p.path, 1600);
-                        let exif_line = self.build_frame_exif_line(&p);
-                        if let Some(src) = self.rgba_cache.get(&p.id) {
-                            let meta = FramePrintMeta {
-                                exif_line: &exif_line,
-                                watermark_text: &wm,
-                                film_badge: "",
-                                include_bleed: self.frame_include_bleed,
-                                crop_marks: self.frame_include_bleed,
-                            };
-                            let buf = compose_framed_print_with_meta(
-                                src,
-                                &self.frame_recipe,
-                                1600,
-                                &meta,
-                            );
+                    let total_photos = self.photos.len();
+                    let list: Vec<(String, String, String, Option<RgbaBuffer>)> = self
+                        .photos
+                        .iter()
+                        .take(24)
+                        .map(|p| {
+                            let exif_line = self.build_frame_exif_line(p);
                             let stem = Path::new(&p.filename)
                                 .file_stem()
                                 .and_then(|s| s.to_str())
-                                .unwrap_or("plate");
-                            if buf
-                                .save_jpeg(&dir.join(format!("{stem}-framed.jpg")), 92)
-                                .is_ok()
-                            {
-                                exported += 1;
+                                .unwrap_or("plate")
+                                .to_string();
+                            (
+                                p.path.clone(),
+                                exif_line,
+                                stem,
+                                self.rgba_cache.get(&p.id).cloned(),
+                            )
+                        })
+                        .collect();
+                    let wm = self.frame_watermark_text.clone();
+                    let recipe = self.frame_recipe.clone();
+                    let bleed = self.frame_include_bleed;
+                    let soft_proof = self.frame_soft_proof;
+                    self.set_toast(format!("Batch framing {} plates in background…", list.len()));
+                    return spawn_blocking_task(
+                        move || {
+                            let dev = galleria_core::DevelopSession::default();
+                            let empty_json = serde_json::json!({});
+                            let mut exported = 0usize;
+                            for (path, exif_line, stem, cached) in list {
+                                let src_opt = if let Some(buf) = cached {
+                                    Some(buf)
+                                } else {
+                                    let t = dev.next_ticket();
+                                    dev.render_frame(t, &path, &empty_json, false, 1600, false)
+                                        .ok()
+                                        .flatten()
+                                        .map(|f| RgbaBuffer {
+                                            width: f.width,
+                                            height: f.height,
+                                            bytes: (*f.rgba).clone(),
+                                        })
+                                };
+                                if let Some(mut work) = src_opt {
+                                    if soft_proof != SoftProofProfileId::Off {
+                                        let _ = apply_soft_proof_rgba(
+                                            &mut work.bytes,
+                                            soft_proof,
+                                            false,
+                                        );
+                                    }
+                                    let meta = FramePrintMeta {
+                                        exif_line: &exif_line,
+                                        watermark_text: &wm,
+                                        film_badge: "",
+                                        include_bleed: bleed,
+                                        crop_marks: bleed,
+                                    };
+                                    let buf = compose_framed_print_with_meta(
+                                        &work,
+                                        &recipe,
+                                        1600,
+                                        &meta,
+                                    );
+                                    if buf
+                                        .save_jpeg(&dir.join(format!("{stem}-framed.jpg")), 92)
+                                        .is_ok()
+                                    {
+                                        exported += 1;
+                                    }
+                                }
                             }
-                        }
-                    }
-                    if self.photos.len() > 24 {
-                        self.set_toast(format!(
-                            "Batch framed {exported} prints (capped at first 24 of {})",
-                            self.photos.len()
-                        ));
-                    } else {
-                        self.set_toast(format!("Batch framed {exported} archival prints"));
-                    }
+                            if total_photos > 24 {
+                                Ok(format!(
+                                    "Batch framed {exported} prints (capped at first 24 of {total_photos})"
+                                ))
+                            } else {
+                                Ok(format!("Batch framed {exported} archival prints"))
+                            }
+                        },
+                        Message::BgTaskFinished,
+                    );
                 }
             }
 
@@ -5322,38 +5546,45 @@ impl AppState {
                     .set_title("Export 3-Slide 4:5 Instagram Carousel")
                     .pick_folder()
                 {
-                    let refs: Vec<Option<&RgbaBuffer>> = self
+                    let owned_srcs: Vec<Option<RgbaBuffer>> = self
                         .board_slot_ids
                         .iter()
-                        .map(|opt| opt.and_then(|id| self.rgba_cache.get(&id)))
+                        .map(|opt| opt.and_then(|id| self.rgba_cache.get(&id).cloned()))
                         .collect();
-                    let full = compose_board_image(
-                        &self.board_config,
-                        &refs,
-                        &self.board_transforms,
-                        None,
-                        3240,
+                    let cfg = self.board_config.clone();
+                    let tfs = self.board_transforms.clone();
+                    self.set_toast("Rendering 4:5 Instagram carousel slides in background…");
+                    return spawn_blocking_task(
+                        move || {
+                            let refs: Vec<Option<&RgbaBuffer>> =
+                                owned_srcs.iter().map(|o| o.as_ref()).collect();
+                            let full = compose_board_image(&cfg, &refs, &tfs, None, 3240);
+                            let slide_w = full.width / 3;
+                            let mut ok = 0;
+                            for s in 0..3u32 {
+                                let mut slide = RgbaBuffer::filled(
+                                    slide_w,
+                                    full.height,
+                                    [255, 255, 255, 255],
+                                );
+                                for y in 0..full.height {
+                                    let src_row = ((y * full.width + s * slide_w) * 4) as usize;
+                                    let dst_row = (y * slide_w * 4) as usize;
+                                    let len = (slide_w * 4) as usize;
+                                    slide.bytes[dst_row..dst_row + len]
+                                        .copy_from_slice(&full.bytes[src_row..src_row + len]);
+                                }
+                                if slide
+                                    .save_png(&dir.join(format!("carousel-slide-0{}.png", s + 1)))
+                                    .is_ok()
+                                {
+                                    ok += 1;
+                                }
+                            }
+                            Ok(format!("Exported {ok}/3 seamless 4:5 carousel slides"))
+                        },
+                        Message::BgTaskFinished,
                     );
-                    let slide_w = full.width / 3;
-                    let mut ok = 0;
-                    for s in 0..3u32 {
-                        let mut slide =
-                            RgbaBuffer::filled(slide_w, full.height, [255, 255, 255, 255]);
-                        for y in 0..full.height {
-                            let src_row = ((y * full.width + s * slide_w) * 4) as usize;
-                            let dst_row = (y * slide_w * 4) as usize;
-                            let len = (slide_w * 4) as usize;
-                            slide.bytes[dst_row..dst_row + len]
-                                .copy_from_slice(&full.bytes[src_row..src_row + len]);
-                        }
-                        if slide
-                            .save_png(&dir.join(format!("carousel-slide-0{}.png", s + 1)))
-                            .is_ok()
-                        {
-                            ok += 1;
-                        }
-                    }
-                    self.set_toast(format!("Exported {ok}/3 seamless 4:5 carousel slides"));
                 }
             }
 
@@ -5375,86 +5606,111 @@ impl AppState {
                     .set_file_name("galleria-monograph.html")
                     .save_file()
                 {
-                    let esc = |s: &str| -> String {
-                        s.replace('&', "&amp;")
-                            .replace('<', "&lt;")
-                            .replace('>', "&gt;")
-                            .replace('"', "&quot;")
-                            .replace('\'', "&#39;")
-                    };
-                    let mut items = String::new();
-                    let list: Vec<PhotoSummary> = self.photos.iter().take(24).cloned().collect();
-                    let rendered_count = list.len();
-                    for (i, p) in list.iter().enumerate() {
-                        self.ensure_thumbnail(p.id, &p.path, 960);
-                        let b64_img = self
-                            .rgba_cache
-                            .get(&p.id)
-                            .and_then(|buf| buf.to_jpeg_bytes(88).ok())
-                            .map(|bytes| {
-                                format!(
-                                    "<img src=\"data:image/jpeg;base64,{}\" alt=\"{}\" style=\"width:100%;height:auto;border-radius:6px;display:block;margin-bottom:20px\"/>",
-                                    BASE64_STD.encode(bytes),
-                                    esc(&p.filename)
-                                )
-                            })
-                            .unwrap_or_default();
-                        let stem = Path::new(&p.filename)
-                            .file_stem()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or(&p.filename);
-                        let meta_line = format!(
-                            "{} · {} × {}{}",
-                            esc(&p.folder_rel),
-                            p.width,
-                            p.height,
-                            p.camera
-                                .as_deref()
-                                .map(|c| format!(" · {}", esc(c)))
-                                .unwrap_or_default()
-                        );
-                        items.push_str(&format!(
-                            "<article class='plate' id='plate-{}' style='margin:48px 0;padding:32px;background:#fff;border-radius:12px;box-shadow:0 16px 40px rgba(0,0,0,.08)'>\
-                            <div style='font-family:monospace;font-size:11px;letter-spacing:.18em;color:#888;margin-bottom:14px'>PLATE {:02}</div>\
-                            {b64_img}\
-                            <h2 style='font-family:Georgia,serif;margin:8px 0 6px'>{}</h2>\
-                            <p style='font-family:monospace;font-size:12px;color:#666'>{meta_line}</p></article>\n",
-                            i + 1,
-                            i + 1,
-                            esc(stem),
-                        ));
-                    }
-                    let subtitle = if self.photos.len() > rendered_count {
-                        format!(
-                            "{rendered_count} Plates (first 24 of {}) · Curated in Galleria Expressive · Use ← / → keys",
-                            self.photos.len()
-                        )
-                    } else {
-                        format!(
-                            "{rendered_count} Plates · Curated in Galleria Expressive · Use ← / → keys"
-                        )
-                    };
-                    let html = format!(
-                        "<!doctype html><html><head><meta charset='utf-8'><title>Galleria Exhibition Monograph</title></head>\
-                        <body style='max-width:860px;margin:64px auto;padding:0 24px;background:#f4f0e8;color:#1c1917'>\
-                        <h1 style='font-family:Georgia,serif;font-size:40px;font-weight:400'>Galleria Exhibition Monograph</h1>\
-                        <p style='font-family:monospace;font-size:12px;color:#666'>{subtitle}</p>{items}\
-                        <script>let idx=0;const p=[...document.querySelectorAll('.plate')];addEventListener('keydown',e=>{{if(e.key==='ArrowRight')idx=Math.min(p.length-1,idx+1);else if(e.key==='ArrowLeft')idx=Math.max(0,idx-1);else return;p[idx]?.scrollIntoView({{behavior:'smooth',block:'center'}});}});</script>\
-                        </body></html>"
-                    );
-                    match std::fs::write(&out, html) {
-                        Ok(()) => {
-                            if self.photos.len() > rendered_count {
-                                self.set_toast(format!(
-                                    "Exported Exhibition Monograph HTML (first {rendered_count} of {} plates)",
-                                    self.photos.len()
+                    let total_photos = self.photos.len();
+                    let list: Vec<(PhotoSummary, Option<RgbaBuffer>)> = self
+                        .photos
+                        .iter()
+                        .take(24)
+                        .map(|p| (p.clone(), self.rgba_cache.get(&p.id).cloned()))
+                        .collect();
+                    self.set_toast(format!(
+                        "Generating Exhibition Monograph ({} plates) in background…",
+                        list.len()
+                    ));
+                    return spawn_blocking_task(
+                        move || {
+                            let esc = |s: &str| -> String {
+                                s.replace('&', "&amp;")
+                                    .replace('<', "&lt;")
+                                    .replace('>', "&gt;")
+                                    .replace('"', "&quot;")
+                                    .replace('\'', "&#39;")
+                            };
+                            let dev = galleria_core::DevelopSession::default();
+                            let empty_json = serde_json::json!({});
+                            let rendered_count = list.len();
+                            let mut items = String::new();
+                            for (i, (p, cached)) in list.into_iter().enumerate() {
+                                let buf_opt = if let Some(b) = cached {
+                                    Some(b)
+                                } else {
+                                    let t = dev.next_ticket();
+                                    dev.render_frame(t, &p.path, &empty_json, false, 960, false)
+                                        .ok()
+                                        .flatten()
+                                        .map(|f| RgbaBuffer {
+                                            width: f.width,
+                                            height: f.height,
+                                            bytes: (*f.rgba).clone(),
+                                        })
+                                };
+                                let b64_img = buf_opt
+                                    .and_then(|buf| buf.to_jpeg_bytes(88).ok())
+                                    .map(|bytes| {
+                                        format!(
+                                            "<img src=\"data:image/jpeg;base64,{}\" alt=\"{}\" style=\"width:100%;height:auto;border-radius:6px;display:block;margin-bottom:20px\"/>",
+                                            BASE64_STD.encode(bytes),
+                                            esc(&p.filename)
+                                        )
+                                    })
+                                    .unwrap_or_default();
+                                let stem = Path::new(&p.filename)
+                                    .file_stem()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or(&p.filename);
+                                let meta_line = format!(
+                                    "{} · {} × {}{}",
+                                    esc(&p.folder_rel),
+                                    p.width,
+                                    p.height,
+                                    p.camera
+                                        .as_deref()
+                                        .map(|c| format!(" · {}", esc(c)))
+                                        .unwrap_or_default()
+                                );
+                                items.push_str(&format!(
+                                    "<article class='plate' id='plate-{}' style='margin:48px 0;padding:32px;background:#fff;border-radius:12px;box-shadow:0 16px 40px rgba(0,0,0,.08)'>\
+                                    <div style='font-family:monospace;font-size:11px;letter-spacing:.18em;color:#888;margin-bottom:14px'>PLATE {:02}</div>\
+                                    {b64_img}\
+                                    <h2 style='font-family:Georgia,serif;margin:8px 0 6px'>{}</h2>\
+                                    <p style='font-family:monospace;font-size:12px;color:#666'>{meta_line}</p></article>\n",
+                                    i + 1,
+                                    i + 1,
+                                    esc(stem),
                                 ));
-                            } else {
-                                self.set_toast("Exported self-contained Exhibition Monograph HTML");
                             }
-                        }
-                        Err(e) => self.set_toast(format!("Monograph export error: {e}")),
-                    }
+                            let subtitle = if total_photos > rendered_count {
+                                format!(
+                                    "{rendered_count} Plates (first 24 of {total_photos}) · Curated in Galleria Expressive · Use ← / → keys"
+                                )
+                            } else {
+                                format!(
+                                    "{rendered_count} Plates · Curated in Galleria Expressive · Use ← / → keys"
+                                )
+                            };
+                            let html = format!(
+                                "<!doctype html><html><head><meta charset='utf-8'><title>Galleria Exhibition Monograph</title></head>\
+                                <body style='max-width:860px;margin:64px auto;padding:0 24px;background:#f4f0e8;color:#1c1917'>\
+                                <h1 style='font-family:Georgia,serif;font-size:40px;font-weight:400'>Galleria Exhibition Monograph</h1>\
+                                <p style='font-family:monospace;font-size:12px;color:#666'>{subtitle}</p>{items}\
+                                <script>let idx=0;const p=[...document.querySelectorAll('.plate')];addEventListener('keydown',e=>{{if(e.key==='ArrowRight')idx=Math.min(p.length-1,idx+1);else if(e.key==='ArrowLeft')idx=Math.max(0,idx-1);else return;p[idx]?.scrollIntoView({{behavior:'smooth',block:'center'}});}});</script>\
+                                </body></html>"
+                            );
+                            match std::fs::write(&out, html) {
+                                Ok(()) => {
+                                    if total_photos > rendered_count {
+                                        Ok(format!(
+                                            "Exported Exhibition Monograph HTML (first {rendered_count} of {total_photos} plates)"
+                                        ))
+                                    } else {
+                                        Ok("Exported self-contained Exhibition Monograph HTML".into())
+                                    }
+                                }
+                                Err(e) => Err(format!("Monograph export error: {e}")),
+                            }
+                        },
+                        Message::BgTaskFinished,
+                    );
                 }
             }
             Message::ExhibitStep(delta) => {
@@ -5482,6 +5738,9 @@ impl AppState {
             // ── Command Palette & Toast ──────────────────────────────────────
             Message::CommandQueryChanged(q) => self.command_query = q,
             Message::DismissToast => self.toast = None,
+            Message::BgTaskFinished(res) => match res {
+                Ok(msg) | Err(msg) => self.set_toast(msg),
+            },
         }
 
         Task::none()

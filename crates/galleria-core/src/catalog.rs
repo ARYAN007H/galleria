@@ -1161,7 +1161,13 @@ fn probe_photo_from_path(
         height = hdr.height;
     } else if lightcraft_raw::probe(&head_bytes).is_some() {
         is_raw = true;
-        if let Ok(full) = std::fs::read(path) {
+        // Probe TIFF/EXIF dimensions from a bounded 2 MiB prefix first before full-file fallback.
+        let raw_prefix = read_prefix_bytes(path, 2 * 1024 * 1024).unwrap_or_default();
+        if let Ok(info) = lightcraft_raw::probe_info(&raw_prefix) {
+            let (w, h) = info.developed_size();
+            width = w as u32;
+            height = h as u32;
+        } else if let Ok(full) = std::fs::read(path) {
             if let Ok(info) = lightcraft_raw::probe_info(&full) {
                 let (w, h) = info.developed_size();
                 width = w as u32;

@@ -171,6 +171,42 @@ fn view_app(app: &AppState) -> Element<'_, Message> {
         layers.push(views::photos::filter_popover(app));
     }
 
+    // Persistent high-visibility warning if persistent catalog storage failed on launch
+    if let Some(ref warn_msg) = app.catalog_fallback_warning {
+        let warn_bar = container(
+            container(
+                row![
+                    text("TEMPORARY MEMORY MODE").font(FONT_UI_MEDIUM).size(11),
+                    text(warn_msg.as_str()).font(FONT_UI).size(11),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            )
+            .padding(Padding::from([8, 16]))
+            .style(|_| iced::widget::container::Style {
+                background: Some(iced::Background::Color(iced::Color::from_rgb8(0x9A, 0x2B, 0x2B))),
+                text_color: Some(iced::Color::WHITE),
+                border: iced::Border {
+                    radius: 999.0.into(),
+                    width: 1.0,
+                    color: iced::Color::from_rgb8(0xF8, 0x71, 0x71),
+                },
+                ..Default::default()
+            }),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Start)
+        .padding(Padding {
+            top: 8.0,
+            right: 16.0,
+            bottom: 0.0,
+            left: 16.0,
+        });
+        layers.push(warn_bar.into());
+    }
+
     // Modal overlay
     if let Some(modal_el) = views::modals::view(app) {
         layers.push(modal_el);

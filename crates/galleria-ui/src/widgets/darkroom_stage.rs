@@ -226,18 +226,48 @@ impl canvas::Program<Message> for StageOverlayCanvas {
                     if let Some(target_ar) = aspect {
                         if handle != CropDragHandle::Inside && *target_ar > 0.05 {
                             if matches!(handle, CropDragHandle::Top | CropDragHandle::Bottom) {
-                                let cur_h_px = (b - t) * h;
-                                let want_w = (cur_h_px * *target_ar / w).clamp(min_span, 1.0);
-                                let cx = ((l + r) * 0.5).clamp(want_w * 0.5, 1.0 - want_w * 0.5);
-                                l = (cx - want_w * 0.5).clamp(0.0, 1.0 - min_span);
-                                r = (l + want_w).clamp(l + min_span, 1.0);
-                            } else {
-                                let cur_w_px = (r - l) * w;
-                                let want_h = (cur_w_px / *target_ar / h).clamp(min_span, 1.0);
-                                if matches!(handle, CropDragHandle::TopLeft | CropDragHandle::TopRight) {
-                                    t = (b - want_h).clamp(0.0, b - min_span);
+                                let desired_h = (b - t).max(min_span);
+                                let raw_w = desired_h * h * *target_ar / w;
+                                let max_w = 1.0f32;
+                                let clamped_w = raw_w.clamp(min_span, max_w);
+                                let actual_h = (clamped_w * w / *target_ar / h).clamp(min_span, 1.0);
+                                let final_w = (actual_h * h * *target_ar / w).clamp(min_span, 1.0);
+                                let cx = ((l + r) * 0.5).clamp(final_w * 0.5, 1.0 - final_w * 0.5);
+                                l = cx - final_w * 0.5;
+                                r = cx + final_w * 0.5;
+                                if handle == CropDragHandle::Top {
+                                    t = (b - actual_h).max(0.0);
+                                    b = t + actual_h;
                                 } else {
-                                    b = (t + want_h).clamp(t + min_span, 1.0);
+                                    b = (t + actual_h).min(1.0);
+                                    t = b - actual_h;
+                                }
+                            } else {
+                                let anchor_right = matches!(
+                                    handle,
+                                    CropDragHandle::TopLeft | CropDragHandle::BottomLeft | CropDragHandle::Left
+                                );
+                                let anchor_bottom = matches!(
+                                    handle,
+                                    CropDragHandle::TopLeft | CropDragHandle::TopRight
+                                );
+                                let max_w = if anchor_right { r } else { 1.0 - l };
+                                let max_h = if anchor_bottom { b } else { 1.0 - t };
+                                let max_w_from_h = (max_h * h * *target_ar / w).max(min_span);
+                                let eff_max_w = max_w.min(max_w_from_h).max(min_span);
+                                let clamped_w = (r - l).clamp(min_span, eff_max_w);
+                                let clamped_h = (clamped_w * w / *target_ar / h).clamp(min_span, max_h);
+                                let final_w = (clamped_h * h * *target_ar / w).clamp(min_span, eff_max_w);
+                                if anchor_right {
+                                    l = r - final_w;
+                                } else {
+                                    r = l + final_w;
+                                }
+                                if anchor_bottom {
+                                    t = b - clamped_h;
+                                } else {
+                                    b = (t + clamped_h).min(1.0);
+                                    t = b - clamped_h;
                                 }
                             }
                         }
@@ -491,87 +521,112 @@ impl canvas::Program<Message> for StageOverlayCanvas {
                 });
             }
             StageOverlayMode::Mask {
+                tool,
                 linear,
                 radial,
                 strokes,
                 show_overlay,
-                ..
             } => {
                 let rubylith = rgba(224, 48, 48, 0.32);
-                if let Some([sx, sy, ex, ey]) = *linear {
-                    let p0 = Point::new(sx * w, sy * h);
-                    let p1 = Point::new(ex * w, ey * h);
-                    if *show_overlay {
-                        // Fill angled half-plane on the `p0` start side of the gradient line
-                        let vx = p1.x - p0.x;
-                        let vy = p1.y - p0.y;
-                        let len = vx.hypot(vy).max(1.0);
-                        let nx = -vy / len;
-                        let ny = vx / len;
-                        let back_x = -vx / len;
-                        let back_y = -vy / len;
-                        let diag = w.hypot(h) * 2.0;
-                        let a = Point::new(p0.x + nx * diag, p0.y + ny * diag);
-                        let b = Point::new(p0.x - nx * diag, p0.y - ny * diag);
-                        let c = Point::new(b.x + back_x * diag, b.y + back_y * diag);
-                        let d = Point::new(a.x + back_x * diag, a.y + back_y * diag);
-                        let poly = Path::new(|pb| {
-                            pb.move_to(a);
-                            pb.line_to(b);
-                            pb.line_to(c);
-                            pb.line_to(d);
-                            pb.close();
-                        });
-                        frame.fill(&poly, rubylith);
+                match tool {
+                    MaskToolKind::Linear => {
+                        if let Some([sx, sy, ex, ey]) = *linear {
+                            let p0 = Point::new(sx * w, sy * h);
+                            let p1 = Point::new(ex * w, ey * h);
+                            if *show_overlay {
+                                // Fill angled half-plane on the `p0` start side of the gradient line
+                                let vx = p1.x - p0.x;
+                                let vy = p1.y - p0.y;
+                                let len = vx.hypot(vy).max(1.0);
+                                let nx = -vy / len;
+                                let ny = vx / len;
+                                let back_x = -vx / len;
+                                let back_y = -vy / len;
+                                let diag = w.hypot(h) * 2.0;
+                                let a = Point::new(p0.x + nx * diag, p0.y + ny * diag);
+                                let b = Point::new(p0.x - nx * diag, p0.y - ny * diag);
+                                let c = Point::new(b.x + back_x * diag, b.y + back_y * diag);
+                                let d = Point::new(a.x + back_x * diag, a.y + back_y * diag);
+                                let poly = Path::new(|pb| {
+                                    pb.move_to(a);
+                                    pb.line_to(b);
+                                    pb.line_to(c);
+                                    pb.line_to(d);
+                                    pb.close();
+                                });
+                                frame.fill(&poly, rubylith);
+                            }
+                            frame.stroke(
+                                &Path::line(p0, p1),
+                                Stroke::default().with_color(Color::WHITE).with_width(2.0),
+                            );
+                            frame.fill(&Path::circle(p0, 5.5), hex(0xF87171));
+                            frame.stroke(&Path::circle(p0, 5.5), Stroke::default().with_color(Color::WHITE).with_width(1.5));
+                            frame.fill(&Path::circle(p1, 5.5), hex(0x7EB2FF));
+                            frame.stroke(&Path::circle(p1, 5.5), Stroke::default().with_color(Color::WHITE).with_width(1.5));
+                        }
                     }
-                    frame.stroke(
-                        &Path::line(p0, p1),
-                        Stroke::default().with_color(Color::WHITE).with_width(2.0),
-                    );
-                    frame.fill(&Path::circle(p0, 5.5), hex(0xF87171));
-                    frame.stroke(&Path::circle(p0, 5.5), Stroke::default().with_color(Color::WHITE).with_width(1.5));
-                    frame.fill(&Path::circle(p1, 5.5), hex(0x7EB2FF));
-                    frame.stroke(&Path::circle(p1, 5.5), Stroke::default().with_color(Color::WHITE).with_width(1.5));
-                }
-                if let Some([cx, cy, rx, ry, _feather]) = *radial {
-                    let c = Point::new(cx * w, cy * h);
-                    let rx_px = (rx * w).max(12.0);
-                    let ry_px = (ry * h).max(12.0);
-                    let ellipse = Path::new(|pb| {
-                        let steps = 40usize;
-                        for step in 0..steps {
-                            let theta = (step as f32 / steps as f32) * std::f32::consts::TAU;
-                            let pt = Point::new(c.x + rx_px * theta.cos(), c.y + ry_px * theta.sin());
-                            if step == 0 {
-                                pb.move_to(pt);
-                            } else {
-                                pb.line_to(pt);
+                    MaskToolKind::Radial => {
+                        if let Some([cx, cy, rx, ry, _feather]) = *radial {
+                            let c = Point::new(cx * w, cy * h);
+                            let rx_px = (rx * w).max(12.0);
+                            let ry_px = (ry * h).max(12.0);
+                            let ellipse = Path::new(|pb| {
+                                let steps = 40usize;
+                                for step in 0..steps {
+                                    let theta = (step as f32 / steps as f32) * std::f32::consts::TAU;
+                                    let pt = Point::new(c.x + rx_px * theta.cos(), c.y + ry_px * theta.sin());
+                                    if step == 0 {
+                                        pb.move_to(pt);
+                                    } else {
+                                        pb.line_to(pt);
+                                    }
+                                }
+                                pb.close();
+                            });
+                            if *show_overlay {
+                                frame.fill(&ellipse, rubylith);
+                            }
+                            frame.stroke(
+                                &ellipse,
+                                Stroke::default().with_color(Color::WHITE).with_width(1.8),
+                            );
+                            frame.fill(&Path::circle(c, 4.5), Color::WHITE);
+                        }
+                    }
+                    MaskToolKind::Brush => {
+                        for path_pts in strokes {
+                            if path_pts.is_empty() {
+                                continue;
+                            }
+                            for pt in path_pts {
+                                let c = Point::new(pt[0] * w, pt[1] * h);
+                                if *show_overlay {
+                                    frame.fill(&Path::circle(c, 16.0), rubylith);
+                                }
+                                frame.stroke(
+                                    &Path::circle(c, 16.0),
+                                    Stroke::default().with_color(rgba(255, 255, 255, 0.65)).with_width(1.0),
+                                );
                             }
                         }
-                        pb.close();
-                    });
-                    if *show_overlay {
-                        frame.fill(&ellipse, rubylith);
                     }
-                    frame.stroke(
-                        &ellipse,
-                        Stroke::default().with_color(Color::WHITE).with_width(1.8),
-                    );
-                    frame.fill(&Path::circle(c, 4.5), Color::WHITE);
-                }
-                for path_pts in strokes {
-                    if path_pts.is_empty() {
-                        continue;
-                    }
-                    for pt in path_pts {
-                        let c = Point::new(pt[0] * w, pt[1] * h);
+                    MaskToolKind::Luminance
+                    | MaskToolKind::Color
+                    | MaskToolKind::Subject
+                    | MaskToolKind::Sky
+                    | MaskToolKind::Background => {
                         if *show_overlay {
-                            frame.fill(&Path::circle(c, 16.0), rubylith);
+                            frame.stroke(
+                                &Path::rectangle(
+                                    Point::new(8.0, 8.0),
+                                    Size::new((w - 16.0).max(4.0), (h - 16.0).max(4.0)),
+                                ),
+                                Stroke::default()
+                                    .with_color(rgba(248, 113, 113, 0.72))
+                                    .with_width(2.0),
+                            );
                         }
-                        frame.stroke(
-                            &Path::circle(c, 16.0),
-                            Stroke::default().with_color(rgba(255, 255, 255, 0.65)).with_width(1.0),
-                        );
                     }
                 }
             }

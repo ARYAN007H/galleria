@@ -478,6 +478,7 @@ fn lan_sync_lww_translates_peer_bundle_into_linear_op_batch() {
     assert!(!is_private_lan_ipv4("172.32.0.1"));
     assert!(constant_time_eq(b"secret-pin-1234", b"secret-pin-1234"));
     assert!(!constant_time_eq(b"secret-pin-1234", b"secret-pin-1235"));
+    assert!(!constant_time_eq(b"", b""));
 }
 
 #[test]

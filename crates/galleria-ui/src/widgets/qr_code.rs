@@ -1,4 +1,4 @@
-//! Pure-Rust scannable QR Code Matrix Encoder (Byte Mode, ECC Level L, Versions 1..10)
+//! Pure-Rust scannable QR Code Matrix Encoder (Byte Mode, ECC Level L, Versions 1..12)
 //! and `iced::widget::Canvas` renderer for Zero-Cloud LAN Sync and Film Recipe QR Cards.
 
 use iced::mouse::Cursor;
@@ -9,7 +9,7 @@ use iced::{Alignment, Border, Color, Element, Length, Point, Rectangle, Size, Th
 use crate::state::Message;
 
 /// (version, total_codewords, ec_per_block, g1_blocks, g1_data, g2_blocks, g2_data)
-const VERSION_TABLE: [(usize, usize, usize, usize, usize, usize, usize); 10] = [
+const VERSION_TABLE: [(usize, usize, usize, usize, usize, usize, usize); 12] = [
     (1, 26, 7, 1, 19, 0, 0),
     (2, 44, 10, 1, 34, 0, 0),
     (3, 70, 15, 1, 55, 0, 0),
@@ -20,6 +20,8 @@ const VERSION_TABLE: [(usize, usize, usize, usize, usize, usize, usize); 10] = [
     (8, 242, 24, 2, 97, 0, 0),
     (9, 292, 30, 2, 116, 0, 0),
     (10, 346, 18, 2, 68, 2, 69),
+    (11, 404, 20, 4, 81, 0, 0),
+    (12, 466, 24, 2, 92, 2, 93),
 ];
 
 #[derive(Debug, Clone)]
@@ -128,7 +130,7 @@ pub fn try_generate_qr(text: &str) -> Result<QrMatrix, String> {
         .find(|&candidate| bytes.len() <= qr_spec_max_payload(candidate))
         .ok_or_else(|| {
             format!(
-                "Payload ({} bytes) exceeds max QR v10 capacity ({} bytes)",
+                "Payload ({} bytes) exceeds max QR v12 capacity ({} bytes)",
                 bytes.len(),
                 max_capacity
             )
@@ -264,6 +266,8 @@ fn generate_qr_with_spec(
         8 => &[6, 24, 42],
         9 => &[6, 26, 46],
         10 => &[6, 28, 50],
+        11 => &[6, 30, 54],
+        12 => &[6, 32, 58],
         _ => &[],
     };
     for &ar in align_pos {

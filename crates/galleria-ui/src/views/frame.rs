@@ -26,7 +26,7 @@ pub fn view(app: &AppState) -> Element<'_, Message> {
 
     // ── Left Vertical Filmstrip Tray ──────────────────────────────────────────
     let mut tray_col = column![].spacing(10).align_x(Alignment::Center);
-    for p in app.photos.iter().take(96) {
+    for p in &app.photos {
         let is_active = photo.map(|c| c.id) == Some(p.id);
         let thumb: Element<'_, Message> = if let Some(h) = app
             .square_thumbs
@@ -688,8 +688,8 @@ fn frame_tab_print_lab<'a>(
                     t.text_muted
                 }),
             ]
-            .spacing(2),
-            Space::new().width(Length::Fill),
+            .spacing(2)
+            .width(Length::Fill),
             button(
                 text(if app.frame_gamut_warning { "ON" } else { "OFF" })
                     .font(FONT_MONO)
@@ -699,6 +699,7 @@ fn frame_tab_print_lab<'a>(
             .style(move |_, s| card_select_btn(t, app.frame_gamut_warning, 999.0, s))
             .on_press(Message::ToggleFrameGamutWarning),
         ]
+        .spacing(8)
         .align_y(Alignment::Center),
     )
     .padding(10)
